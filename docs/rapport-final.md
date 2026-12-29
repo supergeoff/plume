@@ -2,7 +2,7 @@
 
 Plume est construit, signé avec le certificat local `Plume Local Code Signing` et installé dans `/Applications/Plume.app`
 (identifiant `com.plume.app`, `codesign --verify --deep --strict` valide, lancement vérifié le 29 décembre 2026).
-La vérification complète `./scripts/verify.sh` passe : 125 tests Blood, 14 tests du faux serveur, gouttelettes, aucune clé.
+La vérification complète `./scripts/verify.sh` passe : 127 tests Blood, 14 tests du faux serveur, gouttelettes, aucune clé.
 L'historique tient en une branche `palier-1` fusionnée dans `main` : l'application Blood étant un paquet unique
 qui contient les paliers 2 et 3 (dictée et réunions), leur code a été livré et validé ensemble plutôt que découpé en
 branches factices.
