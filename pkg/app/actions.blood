@@ -326,8 +326,7 @@ pub fn handle_msg(mut s: AppState, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { 
         }
         .Quit => { cmds.quit() }
         .Change { focused } => {
-            if focused {
-                s.window_visible = true
+            if focused && s.window_visible {
                 native_set_dock_visible(true)
                 native_status_set_enabled(s.settings.menu_bar_icon)
             }
@@ -1120,6 +1119,9 @@ fn parse_mic_processes(line: str) -> Vec<core.DetectedApp> {
 }
 
 fn handle_hotkey(mut s: AppState, slot: str, pressed: bool) needs { std.sys.Clock, std.sys.Fs } {
+    if s.hotkey_capture {
+        return
+    }
     if slot == "dictation" {
         let recording = s.dict_phase == 1u64
         let pending = s.dict_phase == 2u64
@@ -1142,6 +1144,58 @@ fn handle_hotkey(mut s: AppState, slot: str, pressed: bool) needs { std.sys.Cloc
 }
 
 // --- Actions natives (menu, notifications, sélecteurs) ---
+
+@derive(Copy, Eq)
+pub struct KeycapHotkey {
+    pub key: u32
+    pub mods: u32
+}
+
+priv fn parse_keycap_number(raw: str) -> Option<u32> {
+    if raw.is_empty() {
+        return .None
+    }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+    }
+    let parsed: Option<u64> = try { .Some(std.num.parse_u64(raw)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+    match parsed {
+        .Some(value) => {
+            if value > 4294967295u64 {
+                return .None
+            }
+            .Some(value.to_u32())
+        }
+        .None => .None
+    }
+}
+
+pub fn parse_keycap_hotkey(action: str) -> Option<KeycapHotkey> {
+    if !action.starts_with("keycap:") {
+        return .None
+    }
+    let rest = action[7..].clone()
+    let parts = rest.split(":")
+    if parts.len() != 2u64 {
+        return .None
+    }
+    let key = match parse_keycap_number(parts[0]) {
+        .Some(value) => value
+        .None => { return .None }
+    }
+    let mods = match parse_keycap_number(parts[1]) {
+        .Some(value) => value
+        .None => { return .None }
+    }
+    let has_mod = (mods & (core.MOD_CONTROL | core.MOD_OPTION | core.MOD_COMMAND)) != 0u32
+    if !has_mod {
+        return .None
+    }
+    .Some(KeycapHotkey { key: key, mods: mods })
+}
 
 fn handle_native_action(mut s: AppState, action: str) -> bool needs { std.sys.Clock, std.sys.Fs, Native } {
     if action == "dock:quit" {
@@ -1173,28 +1227,30 @@ fn handle_native_action(mut s: AppState, action: str) -> bool needs { std.sys.Cl
         return false
     }
     if action == "keycap_invalid" {
-        set_status(mut s, "Choisis Ctrl, Option ou Command avec une touche.", 2u64)
+        if s.hotkey_capture {
+            set_status(mut s, "Choisis Ctrl, Option ou Command avec une touche.", 2u64)
+        }
+        return false
+    }
+    if action == "keycap_unavailable" {
+        act_cancel_hotkey_capture(mut s)
+        set_status(mut s, "Autorise Plume dans Accessibilité pour changer le raccourci.", 2u64)
         return false
     }
     if action.starts_with("keycap:") {
-        let rest = action[7..].clone()
-        let parts = rest.split(":")
-        if parts.len() >= 2u64 {
-            let key = act_parse_u64(parts[0], 0u64).to_u32()
-            let mods = act_parse_u64(parts[1], 0u64).to_u32()
-            let has_mod = (mods & (core.MOD_CONTROL | core.MOD_OPTION | core.MOD_COMMAND)) != 0u32
-            if s.hotkey_capture && has_mod {
+        if !s.hotkey_capture {
+            return false
+        }
+        match parse_keycap_hotkey(action) {
+            .Some(hk) => {
                 s.hotkey_capture = false
-                s.settings.dict_key = key
-                s.settings.dict_mods = mods
+                s.settings.dict_key = hk.key
+                s.settings.dict_mods = hk.mods
                 act_save_settings(mut s)
-                act_register_hotkey(mut s, "dictation", key, mods)
+                act_register_hotkey(mut s, "dictation", hk.key, hk.mods)
                 set_status(mut s, "Raccourci de dictée mis à jour.", 1u64)
-            } else {
-                act_cancel_hotkey_capture(mut s)
             }
-        } else {
-            act_cancel_hotkey_capture(mut s)
+            .None => { act_cancel_hotkey_capture(mut s) }
         }
         return false
     }

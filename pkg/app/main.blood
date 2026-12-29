@@ -43,7 +43,8 @@ fn shell_plume(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, "Plume", ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.Size.new(1040.0, 660.0)
-            close: .Hide
+            close: .Ask
+            visible: s.window_visible
         }
         theme: th
     })

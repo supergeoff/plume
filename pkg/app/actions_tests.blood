@@ -64,6 +64,63 @@ test "actions resume et locuteur par partie" {
     assert speaker_for(vide, 1u64, "A") == "A"
 }
 
+test "actions analyse des raccourcis captures" {
+    match parse_keycap_hotkey("keycap:49:768") {
+        .Some(hk) => {
+            assert hk.key == 49u32
+            assert hk.mods == 768u32
+        }
+        .None => { assert false }
+    }
+    match parse_keycap_hotkey("keycap:0:4096") {
+        .Some(hk) => {
+            assert hk.key == 0u32
+            assert hk.mods == 4096u32
+        }
+        .None => { assert false }
+    }
+    match parse_keycap_hotkey("keycap:15:2048") {
+        .Some(hk) => {
+            assert hk.key == 15u32
+            assert hk.mods == 2048u32
+        }
+        .None => { assert false }
+    }
+    assert parse_keycap_hotkey("keycap:49:512") is .None
+    assert parse_keycap_hotkey("keycap:49") is .None
+    assert parse_keycap_hotkey("keycap:49:768:1") is .None
+    assert parse_keycap_hotkey("keycap:abc:768") is .None
+    assert parse_keycap_hotkey("keycap:49:abc") is .None
+    assert parse_keycap_hotkey("keycap::768") is .None
+    assert parse_keycap_hotkey("keycap:4294967296:768") is .None
+    assert parse_keycap_hotkey("dock:quit") is .None
+}
+
+test "actions raccourci ignore pendant la capture" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-capture")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.hotkey_capture = true
+        s.helper = helper_start_program("/bin/cat")
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\"}")
+        assert s.dict_phase == 0u64
+        assert list_dictations(s.db).len() == 0u64
+        let _ = handle_native_action(mut s, "keycap_invalid")
+        assert s.status_line == "Choisis Ctrl, Option ou Command avec une touche."
+        s.hotkey_capture = false
+        s.status_line = ""
+        let _ = handle_native_action(mut s, "keycap_invalid")
+        assert s.status_line.is_empty()
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\"}")
+        assert s.dict_phase == 1u64
+        assert list_dictations(s.db).len() == 1u64
+        helper_stop(s.helper)
+    }
+}
+
 test "actions file des essais ajout maj retrait" {
     let s = AppState {}
     add_retry(mut s, "dict_send", 4u64, 0u64, 1000u64, 0u64)

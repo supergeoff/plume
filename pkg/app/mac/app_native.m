@@ -3,12 +3,14 @@
 // Ce fichier ne remplace jamais le délégué NSApplication ni le menu principal installés par ui.
 
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
 #import <UserNotifications/UserNotifications.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
 #import <dlfcn.h>
+#import <pthread.h>
 #import <stdatomic.h>
 #import <stdint.h>
 #import <string.h>
@@ -31,8 +33,11 @@ static atomic_int g_notif_status = 0;
 static BOOL g_initialized = NO;
 static BOOL g_observers_installed = NO;
 static int g_appearance_context = 0;
-static id g_shortcut_monitor = nil;
-static BOOL g_shortcut_capturing = NO;
+static _Atomic BOOL g_shortcut_capturing = false;
+static CFMachPortRef g_shortcut_tap = NULL;
+static CFRunLoopSourceRef g_shortcut_source = NULL;
+static BOOL g_shortcut_tap_can_consume = YES;
+static BOOL g_shortcut_thread_started = NO;
 
 // Chaînes d'action déposées dans la file thread-safe.
 static NSString *const kActionDockDictate = @"dock:dictate";
@@ -905,43 +910,114 @@ void plume_app_set_dock_visible(int visible) {
     });
 }
 
+static CGEventRef plume_shortcut_event_callback(CGEventTapProxy proxy,
+                                                 CGEventType type,
+                                                 CGEventRef event,
+                                                 void *refcon) {
+    (void)proxy;
+    (void)refcon;
+    @autoreleasepool {
+        if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+            if (g_shortcut_tap != NULL) {
+                CGEventTapEnable(g_shortcut_tap, true);
+            }
+            return event;
+        }
+        if (type != kCGEventKeyDown || event == NULL) {
+            return event;
+        }
+        if (!atomic_load_explicit(&g_shortcut_capturing, memory_order_acquire)) {
+            return event;
+        }
+        CGKeyCode keyCode = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        CGEventFlags flags = CGEventGetFlags(event);
+        UInt32 carbon = 0;
+        if (flags & kCGEventFlagMaskControl) carbon |= 4096u;
+        if (flags & kCGEventFlagMaskAlternate) carbon |= 2048u;
+        if (flags & kCGEventFlagMaskCommand) carbon |= 256u;
+        if (flags & kCGEventFlagMaskShift) carbon |= 512u;
+        CGEventRef consumed = g_shortcut_tap_can_consume ? NULL : event;
+        if (keyCode == 53 && carbon == 0) {
+            atomic_store_explicit(&g_shortcut_capturing, false, memory_order_release);
+            plume_push_action(@"keycap_cancel");
+            return consumed;
+        }
+        if ((carbon & (4096u | 2048u | 256u)) == 0) {
+            plume_push_action(@"keycap_invalid");
+            return consumed;
+        }
+        atomic_store_explicit(&g_shortcut_capturing, false, memory_order_release);
+        plume_push_action([NSString stringWithFormat:@"keycap:%lu:%u",
+                                                     (unsigned long)keyCode, (unsigned)carbon]);
+        return consumed;
+    }
+}
+
+static void *plume_shortcut_thread_main(void *unused) {
+    (void)unused;
+    CFRunLoopRef rl = CFRunLoopGetCurrent();
+    CFRunLoopAddSource(rl, g_shortcut_source, kCFRunLoopCommonModes);
+    if (g_shortcut_tap != NULL) {
+        CGEventTapEnable(g_shortcut_tap, true);
+    }
+    CFRunLoopRun();
+    return NULL;
+}
+
 void plume_app_capture_hotkey(int enabled) {
     plume_on_main(^{
         if (enabled == 0) {
-            g_shortcut_capturing = NO;
+            atomic_store_explicit(&g_shortcut_capturing, false, memory_order_release);
             return;
         }
-        g_shortcut_capturing = YES;
-        if (g_shortcut_monitor != nil) {
-            return;
+        if (g_shortcut_tap == NULL && !g_shortcut_thread_started) {
+            CGEventMask mask = CGEventMaskBit(kCGEventKeyDown);
+            CGEventTapOptions mode = kCGEventTapOptionDefault;
+            CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, mode,
+                                                 mask, plume_shortcut_event_callback, NULL);
+            if (tap == NULL) {
+                tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, mode,
+                                       mask, plume_shortcut_event_callback, NULL);
+            }
+            if (tap == NULL) {
+                mode = kCGEventTapOptionListenOnly;
+                tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, mode,
+                                       mask, plume_shortcut_event_callback, NULL);
+            }
+            if (tap == NULL) {
+                tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, mode,
+                                       mask, plume_shortcut_event_callback, NULL);
+            }
+            CFRunLoopSourceRef source =
+                (tap != NULL) ? CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) : NULL;
+            BOOL started = NO;
+            if (tap != NULL && source != NULL) {
+                g_shortcut_tap = tap;
+                g_shortcut_source = source;
+                g_shortcut_tap_can_consume = (mode == kCGEventTapOptionDefault);
+                pthread_attr_t attr;
+                pthread_attr_init(&attr);
+                pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+                pthread_t thread;
+                int rc = pthread_create(&thread, &attr, plume_shortcut_thread_main, NULL);
+                pthread_attr_destroy(&attr);
+                if (rc == 0) {
+                    g_shortcut_thread_started = YES;
+                    started = YES;
+                } else {
+                    g_shortcut_tap = NULL;
+                    g_shortcut_source = NULL;
+                }
+            }
+            if (!started) {
+                if (source != NULL) CFRelease(source);
+                if (tap != NULL) CFRelease(tap);
+                atomic_store_explicit(&g_shortcut_capturing, false, memory_order_release);
+                plume_push_action(@"keycap_unavailable");
+                return;
+            }
         }
-        g_shortcut_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
-                                                                    handler:^NSEvent *(NSEvent *event) {
-            if (!g_shortcut_capturing) {
-                return event;
-            }
-            NSUInteger keyCode = event.keyCode;
-            NSEventModifierFlags flags =
-                event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-            UInt32 carbon = 0;
-            if (flags & NSEventModifierFlagControl) carbon |= 4096u;
-            if (flags & NSEventModifierFlagOption) carbon |= 2048u;
-            if (flags & NSEventModifierFlagCommand) carbon |= 256u;
-            if (flags & NSEventModifierFlagShift) carbon |= 512u;
-            if (keyCode == 53 && carbon == 0) {
-                g_shortcut_capturing = NO;
-                plume_push_action(@"keycap_cancel");
-                return nil;
-            }
-            if ((carbon & (4096u | 2048u | 256u)) == 0) {
-                plume_push_action(@"keycap_invalid");
-                return nil;
-            }
-            g_shortcut_capturing = NO;
-            plume_push_action([NSString stringWithFormat:@"keycap:%lu:%u",
-                                                         (unsigned long)keyCode, (unsigned)carbon]);
-            return nil;
-        }];
+        atomic_store_explicit(&g_shortcut_capturing, true, memory_order_release);
     });
 }
 

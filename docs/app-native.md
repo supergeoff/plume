@@ -26,9 +26,13 @@ ffi: .Some { value: Ffi {
 } }
 ```
 
-L'accès à l'accessibilité charge `ApplicationServices.framework` par `dlopen` et `dlsym`, donc
-aucun framework supplémentaire n'est déclaré. Sur les cibles autres que macOS, le service
-`app.Native` est annoté `@target(os = "macos")` et les enveloppes Blood ne font rien.
+L'accès à l'accessibilité charge `ApplicationServices.framework` par `dlopen` et `dlsym`, sans
+framework déclaré dans le manifeste. La capture de raccourci importe
+`ApplicationServices/ApplicationServices.h` et crée un `CGEventTap` sur un thread dédié avec son
+propre `CFRunLoop` : en mode actif, le tap consomme les appuis pendant la capture puis laisse
+passer les événements ; en repli `ListenOnly`, il les observe sans les consommer. Sur les cibles
+autres que macOS, le service `app.Native` est annoté
+`@target(os = "macos")` et les enveloppes Blood ne font rien.
 
 ## Service Blood et enveloppes
 
@@ -68,6 +72,8 @@ protégé par verrou et les mises à jour AppKit repartent sur le fil principal.
 | `request_accessibility(void)` | `native_request_accessibility()` | `AXIsProcessTrustedWithOptions` avec la demande système. |
 | `open_settings(const char *pane)` | `native_open_settings(pane: str)` | Ouvre `microphone`, `system_audio` (alias `screen_capture`), `accessibility` ou `notifications` (fiche Plume). Un autre nom ne fait rien. |
 | `activate(void)` | `native_activate()` | Active Plume, démine la fenêtre principale si besoin et la met devant. |
+| `set_dock_visible(int visible)` | `native_set_dock_visible(visible: bool)` | Affiche ou masque l'icône du Dock (politique d'activation régulière ou accessoire). |
+| `capture_hotkey(int enabled)` | `native_capture_hotkey(enabled: bool)` | Active ou coupe la capture du prochain appui clavier par `CGEventTap` ; dépose `keycap:<keycode>:<modifiers>`, `keycap_cancel`, `keycap_invalid` ou `keycap_unavailable`. |
 | `quit(void)` | `native_quit()` | Dépose `dock:quit` pour que Blood quitte proprement (n'appelle pas `terminate:`). |
 | `sync_icon(void)` | `native_sync_icon()` | Recharge l'icône du Dock selon le thème. |
 | `version(void) -> const char *` | `native_version() -> str` | `"0.1.0"`. |
@@ -93,6 +99,10 @@ La file est un tableau Objective-C protégé par `NSLock`. Toutes les actions so
 | Bouton « Ignorer » | `notif:<ident>:ignore` |
 | Bouton « Ne plus proposer » | `notif:<ident>:never` |
 | Autorisation de notifications réglée | `notif_auth:<status>` |
+| Capture d'un raccourci | `keycap:<keycode>:<modifiers>` |
+| Échap pendant la capture | `keycap_cancel` |
+| Touche sans Ctrl, Option ni Command | `keycap_invalid` |
+| Capture impossible (autorisation ou tap indisponible) | `keycap_unavailable` |
 
 Le clic sur une notification simple (`notify`) donne aussi `notif:<ident>:click`. Le bouton de
 fermeture d'une notification n'ajoute rien.
