@@ -7,6 +7,7 @@ mkdir -p "$OUT"
 
 clang -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
   -mmacosx-version-min=15.0 \
+  -Wl,-sectcreate,__TEXT,__info_plist,"$ROOT/native/plume-native-Info.plist" \
   -framework Foundation \
   -framework AppKit \
   -framework AVFoundation \

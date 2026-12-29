@@ -32,9 +32,11 @@ echo "== bundle =="
 APP="$ROOT/dist/Plume.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS"
 cp build/plume "$APP/Contents/MacOS/Plume"
-cp build/plume-native "$APP/Contents/MacOS/plume-native"
-chmod 755 "$APP/Contents/MacOS/Plume" "$APP/Contents/MacOS/plume-native"
+cp build/plume-native "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS/plume-native"
+cp native/plume-native-Info.plist "$APP/Contents/Helpers/PlumeNative.app/Contents/Info.plist"
+chmod 755 "$APP/Contents/MacOS/Plume" "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS/plume-native"
 
 cp icones/plume-clair.icns "$APP/Contents/Resources/plume-clair.icns"
 cp icones/plume-sombre.icns "$APP/Contents/Resources/plume-sombre.icns"
@@ -95,8 +97,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 
 echo "== signature ($IDENTITY) =="
-codesign --force --sign "$IDENTITY" --identifier com.plume.app.native \
-    "$APP/Contents/MacOS/plume-native"
+codesign --force --sign "$IDENTITY" --identifier com.plume.app \
+    "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS/plume-native"
+codesign --force --sign "$IDENTITY" --identifier com.plume.app \
+    "$APP/Contents/Helpers/PlumeNative.app"
 codesign --force --sign "$IDENTITY" --identifier com.plume.app \
     "$APP/Contents/MacOS/Plume"
 codesign --force --sign "$IDENTITY" --identifier com.plume.app "$APP"

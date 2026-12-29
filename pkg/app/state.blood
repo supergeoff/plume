@@ -1,0 +1,176 @@
+/// État de l'application et messages de l'interface.
+namespace app
+
+@derive(Copy, Eq)
+pub enum Screen {
+    Onboarding
+    Meetings
+    MeetingDetail
+    Dictations
+    Settings
+    SettingsAudio
+    SettingsText
+    SettingsDictation
+    SettingsMeetings
+    SettingsExport
+    SettingsApp
+    Permissions
+}
+
+pub struct PendingReq {
+    pub id: u64 = 0u64
+    pub kind: str = ""
+    pub ref_id: u64 = 0u64
+    pub extra: str = ""
+}
+
+pub struct RetryItem {
+    pub kind: str = ""
+    pub id: u64 = 0u64
+    pub part: u64 = 0u64
+    pub at_ms: u64 = 0u64
+    pub attempt: u64 = 0u64
+}
+
+pub struct SearchBlob {
+    pub id: u64 = 0u64
+    pub text: str = ""
+}
+
+pub struct AppState {
+    pub data_dir: str = ""
+    pub db: str = ""
+    pub helper: u64 = 0u64
+    pub helper_ready: bool = false
+    pub next_id: u64 = 1u64
+    pub dark: bool = true
+    pub window_visible: bool = true
+    pub audio_key: str = ""
+    pub text_key: str = ""
+    pub last_poll_ms: u64 = 0u64
+    pub last_perm_ms: u64 = 0u64
+    pub last_detect_ms: u64 = 0u64
+    pub last_dock_ms: u64 = 0u64
+    pub last_purge_ms: u64 = 0u64
+    pub pill_visible: bool = false
+    pub settings_dirty: bool = false
+    pub settings_dirty_ms: u64 = 0u64
+    pub title_dirty_ms: u64 = 0u64
+    pub detect_listening: bool = false
+    pub detect_apps: Vec<core.DetectedApp> = []
+    pub detector_raw: u64 = 0u64
+    pub retries: Vec<RetryItem> = []
+    pub meeting_search: Vec<SearchBlob> = []
+    pub status_until_ms: u64 = 0u64
+    pub dict_pill_until_ms: u64 = 0u64
+    pub screen: Screen = Screen.Meetings
+    pub detail_id: u64 = 0u64
+    pub detail_tab: u64 = 0u64
+    pub meetings: Vec<Meeting> = []
+    pub dictations: Vec<Dictation> = []
+    pub settings: Settings = Settings {}
+    pub query_meetings: str = ""
+    pub query_dictations: str = ""
+    pub pending: Vec<PendingReq> = []
+    pub status_line: str = ""
+    pub status_tone: u64 = 0u64
+    pub audio_key_set: bool = false
+    pub text_key_set: bool = false
+    pub key_editing: str = ""
+    pub key_value: str = ""
+    pub audio_connected: bool = false
+    pub text_connected: bool = false
+    pub audio_test_msg: str = ""
+    pub audio_test_tone: u64 = 0u64
+    pub text_test_msg: str = ""
+    pub text_test_tone: u64 = 0u64
+    pub audio_models: Vec<str> = []
+    pub text_models: Vec<str> = []
+
+    // Autorisations
+    pub perm_mic: str = "not_determined"
+    pub perm_access: bool = false
+    pub perm_screen: str = "not_determined"
+    pub perm_notif: i32 = 0i32
+    pub guide_step: u64 = 0u64
+
+    // Dictée
+    pub dict_phase: u64 = 0u64
+    pub dict_started_ms: u64 = 0u64
+    pub dict_elapsed_ms: u64 = 0u64
+    pub dict_level: f32 = 0.0f32
+    pub dict_id: u64 = 0u64
+    pub dict_raw: str = ""
+    pub dict_clean: str = ""
+    pub dict_warning: str = ""
+    pub dict_pill_text: str = ""
+    pub dict_pending_cleanup: u64 = 0u64
+
+    // Enregistrement de réunion
+    pub rec_active: bool = false
+    pub rec_starting: bool = false
+    pub rec_meeting_id: u64 = 0u64
+    pub rec_started_ms: u64 = 0u64
+    pub rec_elapsed_ms: u64 = 0u64
+    pub rec_level: f32 = 0.0f32
+    pub rec_stopping: bool = false
+    pub rec_warning: str = ""
+    pub rec_mic_bytes: u64 = 0u64
+    pub rec_system_bytes: u64 = 0u64
+    pub rec_mic_quiet_ms: u64 = 0u64
+    pub rec_sys_quiet_ms: u64 = 0u64
+    pub rec_mic_warned: bool = false
+    pub rec_sys_warned: bool = false
+
+    // Détection
+    pub detect_armed: bool = false
+    pub detect_ident: str = ""
+    pub detect_app: str = ""
+    pub detect_kind: str = ""
+    pub detect_body: str = ""
+    pub detect_at_ms: u64 = 0u64
+
+    // Suppression en attente de confirmation
+    pub confirm_kind: str = ""
+    pub confirm_id: u64 = 0u64
+    pub confirm_label: str = ""
+
+    // Détail réunion
+    pub detail_segments: Vec<core.Segment> = []
+    pub detail_segment_parts: Vec<u64> = []
+    pub detail_speakers: Vec<SpeakerRow> = []
+    pub detail_parts: Vec<PartRow> = []
+    pub detail_purge_text: str = ""
+    pub detail_purge_fp: str = ""
+
+    // Champs d'édition (lieu, valeurs)
+    pub edit_title: str = ""
+    pub edit_place: str = ""
+    pub edit_value: str = ""
+    pub focus_field: str = ""
+}
+
+pub enum Msg {
+    Tick
+    Close
+    Quit
+    Change { focused: bool }
+    Action { name: str }
+    Field { field: str, value: str }
+    Helper { line: str }
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.time.wall_ns().to_u64() / 1_000_000u64
+}
+
+pub fn offset_minutes() -> i64 needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let seconds = try { std.sys.Clock.zone_offset(wall)? } catch { std.sys.IoError { .. } => 0i64 }
+    seconds / 60i64
+}
+
+/// Aperçu court d'un texte (les retours à la ligne deviennent des espaces).
+pub fn preview(s: str) -> str {
+    std.text.trim(s)
+}

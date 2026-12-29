@@ -45,8 +45,12 @@ pub extern service Native {
     fn quit() = "plume_app_quit"
     fn sync_icon() = "plume_app_sync_icon"
     fn version() -> std.ffi.CStr = "plume_app_version"
+    fn executable_dir() -> std.ffi.CStr = "plume_app_executable_dir"
+    fn resources_dir() -> std.ffi.CStr = "plume_app_resources_dir"
     fn system_dark() -> i32 = "plume_app_system_dark"
     fn pin_main_window(width: i32, height: i32) = "plume_app_pin_main_window"
+    fn open_path(path: std.ffi.CStr) = "plume_app_open_path"
+    fn pick_path(mode: i32) = "plume_app_pick_path"
 }
 
 priv fn cstr_or_empty(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
@@ -221,6 +225,20 @@ pub fn native_version() -> str needs { Native } {
     version_c.to_str() ?? "0.1.0"
 }
 
+/// Dossier de l'exécutable courant (utile pour trouver `plume-native` à côté).
+pub fn native_executable_dir() -> str needs { Native } {
+    if !(std.os.target() is .MacOs) { return "" }
+    let c: std.ffi.CStr = Native.executable_dir()
+    c.to_str() ?? ""
+}
+
+/// Dossier `Contents/Resources` du bundle `.app`, ou `""` hors bundle.
+pub fn native_resources_dir() -> str needs { Native } {
+    if !(std.os.target() is .MacOs) { return "" }
+    let c: std.ffi.CStr = Native.resources_dir()
+    c.to_str() ?? ""
+}
+
 /// Vrai si le thème système actif est sombre.
 pub fn native_system_dark() -> bool needs { Native } {
     if !(std.os.target() is .MacOs) { return false }
@@ -231,4 +249,21 @@ pub fn native_system_dark() -> bool needs { Native } {
 pub fn native_pin_main_window(width: i32, height: i32) needs { Native } {
     if !(std.os.target() is .MacOs) { return }
     Native.pin_main_window(width, height)
+}
+
+/// Ouvre un dossier ou un fichier dans l'application associée (Finder pour un dossier).
+pub fn native_open_path(path: str) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    if path.is_empty() { return }
+    provide { std.mem.Arena } {
+        let p: std.ffi.CStr = cstr_or_empty(path)
+        Native.open_path(p)
+    }
+}
+
+/// Affiche le sélecteur système. mode 0 : fichier audio ou vidéo ; mode 1 : dossier.
+/// Le chemin choisi arrive dans la file d'actions sous `path:<mode>:<chemin>`.
+pub fn native_pick_path(mode: i32) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.pick_path(mode)
 }

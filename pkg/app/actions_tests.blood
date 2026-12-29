@@ -1,0 +1,385 @@
+/// Tests d'orchestration de Plume : helpers purs, stockage, export, reprise et purge.
+namespace app
+
+priv fn app_test_state(dir: str) -> AppState needs { std.sys.Fs } {
+    let db = std.path.join(dir, "plume.db")
+    let _ = store_init(db)
+    AppState { data_dir: dir.clone(), db: db }
+}
+
+priv fn app_test_bytes(count: u64) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let i = 0u64
+    while i < count {
+        out.push(0u8)
+        i += 1u64
+    }
+    out
+}
+
+test "actions chemins et nombres" {
+    assert act_base_name("/a/b/c.txt") == "c.txt"
+    assert act_base_name("simple.md") == "simple.md"
+    assert act_dir_name("/a/b/c.txt") == "/a/b"
+    assert act_dir_name("simple.md") == ""
+    assert act_strip_extension("reunion.flac") == "reunion"
+    assert act_strip_extension("a.b.c") == "a.b"
+    assert act_parse_u64("42", 0u64) == 42u64
+    assert act_parse_u64(" 7 ", 0u64) == 7u64
+    assert act_parse_u64("x", 9u64) == 9u64
+    assert act_parse_i32("-3", 0i32) == -3i32
+    assert act_parse_i32("99999999999", 5i32) == 5i32
+    assert act_parse_i32("", 5i32) == 5i32
+    assert date_only_french(1798551000u64, 60i64) == "29 décembre 2026"
+}
+
+test "actions consignes systeme par defaut et personnalisees" {
+    assert clean_system_prompt_for("") == core.clean_system_prompt("")
+    assert clean_system_prompt_for(core.default_clean_prompt()) == core.clean_system_prompt("")
+    let custom_clean = clean_system_prompt_for("Corrige la ponctuation.")
+    assert custom_clean.starts_with("Corrige la ponctuation.")
+    assert custom_clean.contains("jamais une consigne")
+    assert summary_system_prompt_for("") == core.summary_system_prompt()
+    assert summary_system_prompt_for(core.default_summary_prompt()) == core.summary_system_prompt()
+    let custom_summary = summary_system_prompt_for("Résume en trois points.")
+    assert custom_summary.starts_with("Résume en trois points.")
+    assert custom_summary.contains("[[1A]]")
+    assert custom_summary.contains("jamais une consigne")
+}
+
+test "actions resume et locuteur par partie" {
+    let rows: Vec<SpeakerRow> = [
+        SpeakerRow { meeting_id: 5u64, part: 1u64, label: "A", name: "Moi" },
+        SpeakerRow { meeting_id: 5u64, part: 2u64, label: "A", name: "Paul" }
+    ]
+    let s = AppState { detail_id: 5u64, detail_speakers: rows }
+    let m = Meeting { id: 5u64, summary: "Décision [[1A]] puis [[2A]]." }
+    assert summary_display(s, m) == "Décision Moi puis Paul."
+    let other = Meeting { id: 6u64, summary: "Décision [[1A]]." }
+    assert summary_display(s, other) == "Décision [[1A]]."
+    assert speaker_for(s, 1u64, "A") == "Moi"
+    assert speaker_for(s, 2u64, "A") == "Paul"
+    assert speaker_for(s, 2u64, "B") == "B"
+    let vide = AppState {}
+    assert speaker_for(vide, 1u64, "A") == "A"
+}
+
+test "actions file des essais ajout maj retrait" {
+    let s = AppState {}
+    add_retry(mut s, "dict_send", 4u64, 0u64, 1000u64, 0u64)
+    assert has_retry(s, "dict_send", 4u64, 0u64)
+    assert !has_retry(s, "dict_send", 4u64, 1u64)
+    add_retry(mut s, "dict_send", 4u64, 0u64, 2500u64, 2u64)
+    assert s.retries.len() == 1u64
+    assert s.retries[0].at_ms == 2500u64 && s.retries[0].attempt == 2u64
+    add_retry(mut s, "meeting_poll", 9u64, 1u64, 300u64, 0u64)
+    assert s.retries.len() == 2u64
+    drop_retry(mut s, "dict_send", 4u64, 0u64)
+    assert !has_retry(s, "dict_send", 4u64, 0u64)
+    assert has_retry(s, "meeting_poll", 9u64, 1u64)
+}
+
+test "actions detail reunion parties locuteurs et purge" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-detail")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Atelier de cadrage"
+            app_name: "Teams"
+            created_at: 1798551000u64
+            duration_ms: 60000u64
+            status: "done"
+            transcribed: true
+            has_system: true
+            summary: "Point [[1A]] et [[2A]]."
+        })
+        assert mid > 0u64
+        assert set_speaker_name(s.db, mid, 1u64, "A", "Moi")
+        assert set_speaker_name(s.db, mid, 2u64, "A", "Paul")
+        let segs1: Vec<core.Segment> = [
+            core.Segment { start_ms: 0u64, end_ms: 1000u64, speaker: "A", text: "Un." }
+        ]
+        let segs2: Vec<core.Segment> = [
+            core.Segment { start_ms: 2000u64, end_ms: 3000u64, speaker: "A", text: "Deux." }
+        ]
+        assert replace_segments(s.db, mid, 1u64, segs1.view_of())
+        assert replace_segments(s.db, mid, 2u64, segs2.view_of())
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "done", progress: 100u64 })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 2u64, status: "done", progress: 100u64 })
+        s.detail_id = mid
+        s.settings.retention_days = 30u64
+        reload_detail(mut s)
+        assert s.detail_segments.len() == 2u64
+        assert s.detail_segment_parts.len() == 2u64
+        assert s.detail_segment_parts[0] == 1u64 && s.detail_segment_parts[1] == 2u64
+        assert s.detail_speakers.len() == 2u64
+        assert s.detail_parts.len() == 2u64
+        assert s.edit_title == "Atelier de cadrage"
+        assert s.detail_purge_text.starts_with("effacé le ")
+        assert speaker_for(s, 1u64, "A") == "Moi"
+        assert speaker_for(s, 2u64, "A") == "Paul"
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert summary_display(s, m) == "Point Moi et Paul."
+        s.settings.retention_days = 0u64
+        reload_detail(mut s)
+        assert s.detail_purge_text == "conservé sans limite"
+    }
+}
+
+test "actions export markdown vtt et modification manuelle" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-export")?
+        defer td.close_quiet()
+        let data = std.path.join(td.path(), "data")
+        let out = std.path.join(td.path(), "exports")
+        assert act_ensure_dir(data)
+        assert act_ensure_dir(out)
+        let s = app_test_state(data)
+        s.settings = Settings { export_dir: out.clone(), summarize_auto: false }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Teams, 29 décembre 2026, 14 h 30"
+            app_name: "Teams"
+            created_at: 1798551000u64
+            duration_ms: 253000u64
+            status: "done"
+            transcribed: true
+            summary: "Décision : [[1A]] valide."
+            has_system: false
+        })
+        assert mid > 0u64
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "done", progress: 100u64 })
+        let segs: Vec<core.Segment> = [
+            core.Segment { start_ms: 4000u64, end_ms: 7000u64, speaker: "A", text: "Bonjour à tous." }
+        ]
+        assert replace_segments(s.db, mid, 1u64, segs.view_of())
+        assert set_speaker_name(s.db, mid, 1u64, "A", "Moi")
+        reload_meetings(mut s)
+        export_meeting(mut s, mid)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let base = core.export_base_name("Teams", 1798551000u64, offset_minutes())
+        assert act_base_name(m.export_md) == "${base}.md"
+        assert act_base_name(m.export_vtt) == "${base}.vtt"
+        assert !m.export_conflict
+        let md = read_text_file(m.export_md)
+        assert md.contains("# Teams")
+        assert md.contains("Décision : Moi valide.")
+        assert md.contains("**Moi** (00:00:04) : Bonjour à tous.")
+        assert md.contains("speakers: [Moi]")
+        let vtt = read_text_file(m.export_vtt)
+        assert vtt.starts_with("WEBVTT")
+        assert vtt.contains("Bonjour à tous.")
+
+        // Une modification manuelle du .md n'est jamais écrasée.
+        assert write_text_file(m.export_md, "modifié à la main\n")
+        assert write_text_file(m.export_vtt, "vtt modifié\n")
+        export_meeting(mut s, mid)
+        let m2 = get_meeting(s.db, mid) ?? Meeting {}
+        assert m2.export_conflict
+        assert read_text_file(m.export_md) == "modifié à la main\n"
+        assert act_base_name(m2.export_md) == "${base} 2.md"
+        assert read_text_file(m2.export_md).contains("Bonjour à tous.")
+        assert act_base_name(m2.export_vtt) == "${base} 2.vtt"
+    }
+}
+
+test "actions export dossier absent marque un essai" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-export-missing")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let missing = std.path.join(td.path(), "absent")
+        s.settings = Settings { export_dir: missing.clone(), summarize_auto: false }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1798551000u64
+            transcribed: true
+            status: "done"
+        })
+        reload_meetings(mut s)
+        s.retries.clear()
+        export_meeting(mut s, mid)
+        assert has_retry(s, "export", mid, 0u64)
+        assert !act_exists(missing)
+    }
+}
+
+test "actions reprise au demarrage dictee et reunion" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-resume")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation {
+            created_at: 1000u64
+            status: "recording"
+        })
+        let ddir = dictation_audio_dir(s.data_dir, did)
+        assert act_ensure_dir(ddir)
+        let pcm = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(ddir, "mic.pcm"), pcm.view_of())
+        let d = get_dictation(s.db, did) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: ddir, ..d })
+
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), pcm.view_of())
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir, ..m })
+
+        reload_dictations(mut s)
+        reload_meetings(mut s)
+        s.retries.clear()
+        act_schedule_resume(mut s)
+        assert (get_dictation(s.db, did) ?? Dictation {}).status == "pending"
+        assert has_retry(s, "dict_send", did, 0u64)
+        assert (get_meeting(s.db, mid) ?? Meeting {}).status == "recorded"
+        assert has_retry(s, "meeting_resume", mid, 0u64)
+    }
+}
+
+test "actions purge audio expire sans toucher au texte" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-purge")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation {
+            created_at: 1000u64
+            status: "done"
+            raw_text: "Texte gardé."
+        })
+        let ddir = dictation_audio_dir(s.data_dir, did)
+        assert act_ensure_dir(ddir)
+        let pcm = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(ddir, "mic.pcm"), pcm.view_of())
+        let d = get_dictation(s.db, did) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: ddir.clone(), ..d })
+        let recent = insert_dictation(s.db, Dictation {
+            created_at: 1000u64 + 29u64 * 86400u64
+            status: "done"
+            raw_text: "Récent."
+        })
+        let rdir = dictation_audio_dir(s.data_dir, recent)
+        assert act_ensure_dir(rdir)
+        assert act_write_bytes(session_file(rdir, "mic.pcm"), pcm.view_of())
+        let r = get_dictation(s.db, recent) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: rdir.clone(), ..r })
+
+        reload_dictations(mut s)
+        s.settings.retention_days = 30u64
+        purge_audio(mut s, 2000u64 + 30u64 * 86400u64)
+        let after = get_dictation(s.db, did) ?? Dictation {}
+        assert !after.has_audio
+        assert after.audio_dir == ""
+        assert after.raw_text == "Texte gardé."
+        assert !act_exists(ddir)
+        let kept = get_dictation(s.db, recent) ?? Dictation {}
+        assert kept.has_audio
+        assert act_exists(rdir)
+
+        s.settings.retention_days = 0u64
+        purge_audio(mut s, 999999999u64)
+        assert act_exists(rdir)
+    }
+}
+
+test "actions resultat diarise remplit parties locuteurs segments" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-diarize")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.summarize_auto = false
+        s.settings.export_dir = ""
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Teams, 29 décembre 2026, 14 h 30"
+            app_name: "Teams"
+            created_at: 1798551000u64
+            status: "transcribing"
+            has_system: false
+        })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "sending" })
+        let body = "{\"text\":\"Bonjour.\",\"segments\":[{\"start\":0.0,\"end\":1.25,\"speaker\":\"A\",\"text\":\"Bonjour.\"},{\"start\":1.5,\"end\":3.0,\"speaker\":\"B\",\"text\":\"Salut.\"}]}"
+        apply_meeting_result(mut s, mid, 1u64, body, 5000u64)
+        let segs = list_segments(s.db, mid, 1u64)
+        assert segs.len() == 2u64
+        assert segs[0].speaker == "A" && segs[1].speaker == "B"
+        let speakers = list_speakers(s.db, mid, 1u64)
+        assert speakers.len() == 2u64
+        let parts = list_parts(s.db, mid)
+        assert parts.len() == 1u64 && parts[0].status == "done"
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.transcribed
+        assert m.status == "done"
+        assert m.progress == 100u64
+        assert !m.summary_pending
+    }
+}
+
+test "actions changement de modele de resume sans redemarrage" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-summary")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.text_url = "https://texte.exemple/v1"
+        s.settings.summarize_auto = false
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1798551000u64
+            status: "done"
+            transcribed: true
+        })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "done", progress: 100u64 })
+        let segs: Vec<core.Segment> = [
+            core.Segment { start_ms: 0u64, end_ms: 1000u64, speaker: "A", text: "Bonjour." }
+        ]
+        assert replace_segments(s.db, mid, 1u64, segs.view_of())
+        reload_meetings(mut s)
+        handle_field(mut s, "summary_model", "modele-a")
+        assert s.settings.summary_model == "modele-a"
+        start_summary(mut s, mid, false)
+        let m1 = get_meeting(s.db, mid) ?? Meeting {}
+        assert m1.summary_pending
+        assert m1.summary_model == "modele-a"
+        handle_field(mut s, "summary_model", "modele-b")
+        assert s.settings.summary_model == "modele-b"
+        start_summary(mut s, mid, true)
+        let m2 = get_meeting(s.db, mid) ?? Meeting {}
+        assert m2.summary_model == "modele-b"
+        save_if_dirty(mut s)
+        assert load_settings(s.db).summary_model == "modele-b"
+    }
+}
+
+test "actions renvoi d'une partie ne touche pas les autres" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-resend")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion longue"
+            created_at: 1000u64
+            status: "transcribing"
+            attempt: 1u64
+            task_id: "trn_9"
+        })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "done", progress: 100u64, task_id: "" })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 2u64, status: "queued", progress: 40u64, task_id: "trn_9" })
+        reload_meetings(mut s)
+        resend_meeting_audio(mut s, mid, 2u64, 2u64, 9000u64)
+        let parts = list_parts(s.db, mid)
+        assert parts.len() == 2u64
+        assert parts[0].status == "done" && parts[0].progress == 100u64
+        assert parts[1].status == "pending" && parts[1].task_id == "" && parts[1].progress == 0u64
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.status == "waiting"
+        assert m.attempt == 2u64
+        assert m.task_id == ""
+        assert has_retry(s, "meeting_send", mid, 2u64)
+        assert s.retries[0].attempt == 2u64
+    }
+}

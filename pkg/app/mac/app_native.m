@@ -915,6 +915,40 @@ void plume_app_sync_icon(void) {
     });
 }
 
+static const char *plume_copy_static(const char *src, char *buf, size_t cap) {
+    if (src == NULL) {
+        buf[0] = '\0';
+        return buf;
+    }
+    strlcpy(buf, src, cap);
+    return buf;
+}
+
+const char *plume_app_executable_dir(void) {
+    static _Thread_local char buf[4096];
+    @autoreleasepool {
+        NSBundle *bundle = [NSBundle mainBundle];
+        NSString *path = bundle != nil ? bundle.executablePath : nil;
+        NSString *dir = path != nil ? [path stringByDeletingLastPathComponent] : @"";
+        return plume_copy_static(dir.UTF8String, buf, sizeof(buf));
+    }
+}
+
+const char *plume_app_resources_dir(void) {
+    static _Thread_local char buf[4096];
+    @autoreleasepool {
+        NSBundle *bundle = [NSBundle mainBundle];
+        NSString *dir = @"";
+        if (bundle != nil && [bundle.bundleURL.pathExtension isEqualToString:@"app"]) {
+            NSString *res = bundle.resourcePath;
+            if (res != nil) {
+                dir = res;
+            }
+        }
+        return plume_copy_static(dir.UTF8String, buf, sizeof(buf));
+    }
+}
+
 const char *plume_app_version(void) {
     return "0.1.0";
 }
@@ -972,6 +1006,49 @@ void plume_app_pin_main_window(int width, int height) {
                 newFrame.origin.x = oldFrame.origin.x;
                 newFrame.origin.y = oldFrame.origin.y + oldFrame.size.height - newFrame.size.height;
                 [win setFrame:newFrame display:NO];
+            }
+        }
+    });
+}
+
+// Ouvre un dossier ou un fichier dans l'application associée du système (Finder pour un dossier).
+void plume_app_open_path(const char *path_utf8) {
+    if (path_utf8 == NULL) {
+        return;
+    }
+    NSString *path = [NSString stringWithUTF8String:path_utf8];
+    if (path.length == 0) {
+        return;
+    }
+    NSURL *url = [NSURL fileURLWithPath:path];
+    plume_on_main(^{
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    });
+}
+
+// Affiche un sélecteur de fichier ou de dossier et dépose le chemin choisi dans la file
+// d'actions sous la forme `path:<mode>:<chemin>`. mode 0 : fichier audio ou vidéo, mode 1 : dossier.
+void plume_app_pick_path(int mode) {
+    plume_on_main(^{
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = (mode == 0);
+        panel.canChooseDirectories = (mode == 1);
+        panel.allowsMultipleSelection = NO;
+        panel.canCreateDirectories = (mode == 1);
+        if (mode == 0) {
+            panel.message = @"Choisir un fichier audio ou vidéo";
+            panel.allowedContentTypes = @[];
+            panel.allowsOtherFileTypes = YES;
+        } else {
+            panel.message = @"Choisir le dossier d'export";
+            panel.prompt = @"Choisir";
+        }
+        NSModalResponse response = [panel runModal];
+        if (response == NSModalResponseOK && panel.URL != nil) {
+            NSString *path = panel.URL.path;
+            if (path.length > 0) {
+                NSString *action = [NSString stringWithFormat:@"path:%d:%@", mode, path];
+                plume_push_action(action);
             }
         }
     });

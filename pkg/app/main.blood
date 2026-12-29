@@ -1,4 +1,84 @@
+/// Point d'entrée de Plume : préparation des données, helper natif et boucle UI.
 namespace app
 
-pub fn main() {
+fn boot_state() -> AppState needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    let dir = data_dir()
+    let _ = act_ensure_dir(audio_root(dir))
+    let _ = act_ensure_dir(logs_dir(dir))
+    let db = db_path(dir)
+    let _ = store_init(db)
+    let settings = load_settings(db)
+    let meetings = list_meetings(db)
+    let dictations = list_dictations(db)
+    let dark = native_system_dark()
+    AppState {
+        data_dir: dir
+        db: db
+        settings: settings
+        meetings: meetings
+        dictations: dictations
+        dark: dark
+        screen: if settings.onboarded { Screen.Meetings } else { Screen.Onboarding }
+    }
+}
+
+fn register_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, Native } {
+    let path = font_file()
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists { return }
+    r.font(ui.FACE_REGULAR, path, 0u8)
+    r.font(ui.FACE_MEDIUM, path, 1u8)
+    r.font(ui.FACE_SEMIBOLD, path, 2u8)
+    r.font(ui.FACE_BOLD, path, 3u8)
+}
+
+fn shell_plume(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let th = theme_of(s.dark)
+    sh.window_with(ui.app.MAIN, "Plume", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size.new(1040.0, 660.0)
+            close: .Hide
+        }
+        theme: th
+    })
+    sh.on_close(Msg.Close)
+    sh.on_change { w => Msg.Change { focused: w.focused } }
+    sh.on_quit(Msg.Quit)
+    sh.every("tick", std.time.millis(80i64), Msg.Tick)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+    provide { ui.WindowHost, Native } {
+        let st = boot_state()
+        let helper = helper_start()
+        st.helper = helper
+        if helper != 0u64 {
+            let _ = helper_send(helper, req_ping(1u64))
+        }
+        initialize_runtime(mut st)
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        r.set_idle_wait_ms(50u64)
+        register_fonts(mut r)
+        let opened = false
+        let running = true
+        while running {
+            running = r.next(
+                mut st,
+                shell_plume,
+                |_w, s, mut v| { draw_app(s, mut v) },
+                |mut s, move m, mut cmds| { handle_msg(mut s, move m, mut cmds) },
+            )
+            if !opened && r.is_open(ui.app.MAIN) {
+                native_pin_main_window(1040i32, 660i32)
+                opened = true
+            }
+        }
+        shutdown_runtime(mut st)
+        helper_stop(st.helper)
+        0u8
+    }
+    }
 }
