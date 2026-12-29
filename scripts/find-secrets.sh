@@ -65,6 +65,9 @@ for d in "$@"; do
     scan_dir "$d"
 done
 scan_dir "$HOME/Library/Application Support/Plume"
+if [ -n "${APPDATA:-}" ]; then
+    scan_dir "$APPDATA/Plume"
+fi
 
 if [ "$FOUND" -ne 0 ]; then
     echo "ECHEC : une clé a été trouvée (valeurs masquées)." >&2

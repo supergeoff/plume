@@ -9,8 +9,20 @@ pub fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
     }
 }
 
-/// Dossier de données par défaut : `~/Library/Application Support/Plume`.
+/// Dossier de données par défaut : `~/Library/Application Support/Plume` sous macOS,
+/// `%APPDATA%\Plume` sous Windows.
 pub fn default_data_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let appdata = env_or("APPDATA", "")
+        if !appdata.is_empty() {
+            return std.path.join(appdata, "Plume")
+        }
+        let profile = env_or("USERPROFILE", "")
+        if !profile.is_empty() {
+            return std.path.join(profile, "AppData/Roaming/Plume")
+        }
+        return std.path.join(env_or("TEMP", "."), "Plume")
+    }
     let home = env_or("HOME", "")
     if home.is_empty() {
         return std.path.join(env_or("TMPDIR", "/tmp"), "plume-data")
@@ -46,12 +58,19 @@ pub fn session_file(session_dir: str, name: str) -> str {
     std.path.join(session_dir, name)
 }
 
-/// Chemin du helper natif : `PLUME_NATIVE_PATH`, puis le paquet `PlumeNative.app` du bundle,
-/// puis `plume-native` à côté de l'exécutable.
+/// Chemin du helper natif : `PLUME_NATIVE_PATH`, puis le paquet `PlumeNative.app` du bundle
+/// sous macOS, puis `plume-native` (ou `plume-native.exe` sous Windows) à côté de l'exécutable.
 pub fn helper_path() -> str needs { std.sys.Env, Native, std.sys.Fs } {
     let override = env_or("PLUME_NATIVE_PATH", "")
     if !override.is_empty() {
         return override
+    }
+    if std.os.target() is .Windows {
+        let dir = native_executable_dir()
+        if !dir.is_empty() {
+            return std.path.join(dir, "plume-native.exe")
+        }
+        return "plume-native.exe"
     }
     let dir = native_executable_dir()
     if !dir.is_empty() {
@@ -72,14 +91,16 @@ pub fn is_inside_audio_root(dir: str, path: str) -> bool {
 }
 
 test "paths data dir et sous-dossiers" {
-    assert db_path("/tmp/x") == "/tmp/x/plume.db"
-    assert audio_root("/tmp/x") == "/tmp/x/audio"
-    assert logs_dir("/tmp/x") == "/tmp/x/logs"
-    assert dictation_audio_dir("/tmp/x", 4u64) == "/tmp/x/audio/dictee-4"
-    assert meeting_audio_dir("/tmp/x", 7u64) == "/tmp/x/audio/reunion-7"
-    assert session_file("/tmp/x/audio/reunion-7", "mic.pcm") == "/tmp/x/audio/reunion-7/mic.pcm"
-    assert is_inside_audio_root("/tmp/x", "/tmp/x/audio/reunion-7/mic.pcm")
-    assert !is_inside_audio_root("/tmp/x", "/tmp/x/export/a.md")
+    let base = "/tmp/x"
+    assert db_path(base) == std.path.join(base, "plume.db")
+    assert audio_root(base) == std.path.join(base, "audio")
+    assert logs_dir(base) == std.path.join(base, "logs")
+    assert dictation_audio_dir(base, 4u64) == std.path.join(std.path.join(base, "audio"), "dictee-4")
+    assert meeting_audio_dir(base, 7u64) == std.path.join(std.path.join(base, "audio"), "reunion-7")
+    let session = std.path.join(std.path.join(base, "audio"), "reunion-7")
+    assert session_file(session, "mic.pcm") == std.path.join(session, "mic.pcm")
+    assert is_inside_audio_root(base, std.path.join(session, "mic.pcm"))
+    assert !is_inside_audio_root(base, std.path.join(std.path.join(base, "export"), "a.md"))
 }
 
 /// Chemin d'une ressource : `Contents/Resources` du bundle, puis `design/stack-ui` en développement.

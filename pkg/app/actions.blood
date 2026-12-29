@@ -47,7 +47,8 @@ fn act_remove_file(path: str) -> bool needs { std.sys.Fs } {
 pub fn act_base_name(path: str) -> str {
     let sep: i64 = -1
     for i in 0..path.len() {
-        if path.byte(i) == 47u8 {
+        let b = path.byte(i)
+        if b == 47u8 || b == 92u8 {
             sep = i.to_i64()
         }
     }
@@ -61,14 +62,15 @@ pub fn act_base_name(path: str) -> str {
 pub fn act_dir_name(path: str) -> str {
     let sep: i64 = -1
     for i in 0..path.len() {
-        if path.byte(i) == 47u8 {
+        let b = path.byte(i)
+        if b == 47u8 || b == 92u8 {
             sep = i.to_i64()
         }
     }
     if sep > 0i64 {
         path[0..sep.to_u64()].clone()
     } else if sep == 0i64 {
-        "/"
+        if path.byte(0) == 92u8 { "\\" } else { "/" }
     } else {
         ""
     }
@@ -971,10 +973,10 @@ fn handle_helper_response(mut s: AppState, pending: PendingReq, ok: bool, error:
             apply_perm_response(mut s, line, native_accessibility_trusted())
             if kind == "perm_ask" {
                 if resp_str(line, "microphone") == "denied" {
-                    set_status(mut s, "Micro refusé. Ouvre Réglages Système pour l'accorder.", 2u64)
+                    set_status(mut s, "Micro refusé. Ouvre ${system_settings_name()} pour l'accorder.", 2u64)
                 }
                 if resp_str(line, "system_audio") == "denied" {
-                    set_status(mut s, "Son du système refusé. Ouvre Réglages Système pour l'accorder.", 2u64)
+                    set_status(mut s, "Son du système refusé. Ouvre ${system_settings_name()} pour l'accorder.", 2u64)
                 }
             }
         }
@@ -1228,7 +1230,7 @@ fn handle_native_action(mut s: AppState, action: str) -> bool needs { std.sys.Cl
     }
     if action == "keycap_invalid" {
         if s.hotkey_capture {
-            set_status(mut s, "Choisis Ctrl, Option ou Command avec une touche.", 2u64)
+            set_status(mut s, hotkey_capture_hint(), 2u64)
         }
         return false
     }

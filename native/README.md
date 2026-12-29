@@ -1,8 +1,10 @@
 # Helper natif de Plume (`plume-native`)
 
-Programme Objective-C (ARC) séparé, lancé par l'application Blood `Plume.app`. Il ne contient aucune règle métier : il expose les accès système de macOS (permissions, trousseau, HTTP, audio, raccourcis, collage, pastille, import) et répond à des lignes JSON sur son entrée standard. Il écrit ses réponses et ses événements sur sa sortie standard, une ligne JSON par message. Il n'écrit rien sur stderr et ne journalise jamais de secret, d'en-tête HTTP, de corps de requête ni de texte transcrit.
+Programme séparé, lancé par l'application Blood `Plume` : `plume-native` Objective-C (ARC) sous macOS, `plume-native.exe` en C sous Windows (`native/win/`). Il ne contient aucune règle métier : il expose les accès système de la plateforme (permissions, trousseau, HTTP, audio, raccourcis, collage, pastille, import) et répond à des lignes JSON sur son entrée standard. Il écrit ses réponses et ses événements sur sa sortie standard, une ligne JSON par message. Il n'écrit rien sur stderr et ne journalise jamais de secret, d'en-tête HTTP, de corps de requête ni de texte transcrit.
 
 ## Compilation
+
+macOS :
 
 ```sh
 ./scripts/build-native.sh
@@ -11,6 +13,39 @@ Programme Objective-C (ARC) séparé, lancé par l'application Blood `Plume.app`
 Le script compile `native/plume-native.m` avec `clang -fobjc-arc` et produit `build/plume-native` (cible minimale macOS 15), lié à Foundation, AppKit, AVFoundation, CoreAudio, CoreMedia, AudioToolbox, Security, UserNotifications, CoreGraphics, Carbon, IOKit et QuartzCore.
 
 L'application installe le binaire dans `/Applications/Plume.app/Contents/MacOS/plume-native`, à côté de l'exécutable principal, pour que les autorisations TCC (micro, son du système, accessibilité, notifications) portent l'identité de Plume.
+
+Windows (dans un environnement MSVC avec clang et le SDK Windows) :
+
+```powershell
+./scripts/build-native-win.ps1
+```
+
+Le script compile tous les fichiers de `native/win/*.c` avec `clang --target=x86_64-pc-windows-msvc`, en sous-système graphique (pas de fenêtre de console), et produit `build\plume-native.exe`. Il est copié à côté de `Plume.exe` dans le paquet portable. Les bibliothèques liées sont `user32`, `gdi32`, `shell32`, `ole32`, `oleaut32`, `uuid`, `advapi32`, `winhttp`, `winmm`, `mmdevapi`, `mfplat`, `mfreadwrite`, `mfuuid`, `propsys` et `shlwapi`.
+
+## Spécificités Windows
+
+Le protocole, les commandes, les réponses et les événements sont les mêmes que sous macOS. Les modules C sont organisés ainsi :
+
+| Fichier | Rôle |
+| --- | --- |
+| `native/win/common.c` | tampons, conversions UTF-8/UTF-16, JSON minimal, base64, sortie JSON lines verrouillée |
+| `native/win/http_win.c` | `http.request` par WinHTTP, corps mémoire base64 ou multipart dans un fichier temporaire, certificat auto-signé toléré seulement sur la boucle locale |
+| `native/win/keychain_win.c` | `keychain.*` dans le Gestionnaire d'informations d'identification Windows (`CredWriteW`, `CredReadW`, `CredDeleteW`) |
+| `native/win/audio_win.c` | WASAPI micro et boucle locale, rééchantillonnage PCM 16 kHz mono s16le, niveaux RMS, détection des applications audio par sessions WASAPI |
+| `native/win/ui_win.c` | autorisations, `open_settings` par URI `ms-settings:`, `prevent_sleep`, sons, presse-papiers et collage, raccourcis globaux (`RegisterHotKey`), surveillance d'Échap par hook clavier, pastille GDI sans activation |
+| `native/win/import_win.c` | `import_audio` par Media Foundation vers PCM s16le mono 16 kHz |
+| `native/win/main.c` | lecture des lignes stdin, répartition des commandes, traitements asynchrones (HTTP, import, collage) |
+
+Différences de comportement sous Windows :
+
+- `permissions.status` et `permissions.request` répondent toujours `microphone: "authorized"`, `accessibility: true` et `system_audio: "authorized"` : Windows ne fournit pas d'API d'état équivalente pour le micro ou la capture système ; l'autorisation micro est demandée par le système au premier accès au périphérique.
+- `open_settings` ouvre `ms-settings:privacy-microphone`, `ms-settings:sound`, `ms-settings:easeofaccess` ou `ms-settings:notifications`.
+- Les masques de modificateurs et les codes de touches restent ceux de Carbon côté Blood (`key_code` 49 pour Espace, 15 pour R, `modifiers` 4096 Ctrl, 2048 Alt, 256 Windows, 512 Maj) ; le helper les traduit en touches virtuelles Windows pour `RegisterHotKey`. Le hook clavier bas niveau émet aussi les événements `hotkey` (`pressed` puis `released` quand la touche est relâchée) et `escape`.
+- `paste.text` sauvegarde les formats globaux du presse-papiers, écrit le texte, envoie Ctrl+V par `SendInput`, attend 250 ms puis restaure si le presse-papiers n'a pas changé.
+- `detect.*` émet `mic_processes` avec le nom du processus et son identifiant comme `bundle_id`, pour les sessions audio actives autres que le helper.
+- `record.start` crée le dossier de session si besoin ; le micro choisi par UID est recherché parmi les points de capture actifs, avec repli sur le micro par défaut et `record_warning` `mic_fallback` ; le son du système utilise le point de rendu par défaut en mode boucle locale.
+- `import_audio` accepte les formats décodés par Media Foundation et échoue avec `unsupported_media` sans laisser de fichier de sortie partiel.
+- Les scripts d'installation et CI Windows sont `scripts/verify-windows.ps1`, `scripts/build-native-win.ps1` et `scripts/package-windows.ps1` ; le paquet `Plume-<version>-windows-x64.zip` contient `install.ps1`, `uninstall.ps1` et `LISEZ-MOI.txt`.
 
 ## Protocole
 

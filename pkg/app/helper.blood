@@ -480,7 +480,7 @@ test "helper dialogue avec un faux processus" {
     provide { std.sys.Host } {
         let td = std.test.TempDir.with_prefix("plume-helper")?
         defer td.close_quiet()
-        let raw = helper_start_program("/bin/cat")
+        let raw = test_echo_helper()
         assert raw != 0u64
         assert helper_send(raw, req_ping(21u64))
         let lines: Vec<str> = []
@@ -492,6 +492,15 @@ test "helper dialogue avec un faux processus" {
         assert lines[0] == req_ping(21u64)
         helper_stop(raw)
             }
+}
+
+/// Programme de test qui renvoie ses entrées telles quelles (utilisé par les tests du helper).
+pub fn test_echo_helper() -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    if std.os.target() is .Windows {
+        let args: Vec<str> = ["/V", ""]
+        return helper_start_with("C:\\Windows\\System32\\find.exe", args)
+    }
+    helper_start_program("/bin/cat")
 }
 
 /// Écrit un fichier texte de façon atomique (remplace le contenu).

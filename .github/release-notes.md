@@ -17,4 +17,22 @@ xattr -dr com.apple.quarantine /Applications/Plume.app
 Prérequis : macOS 15 ou plus récent sur Apple Silicon. Au premier lancement, Plume affiche le guide des autorisations
 (micro, son du système, accessibilité, notifications) puis demande les adresses, clés et modèles des serveurs dans Réglages.
 
+## Plume pour Windows
+
+Téléchargez `Plume-<version>-windows-x64.zip` et décompressez-le dans un dossier. Lancez ensuite dans
+PowerShell, depuis ce dossier :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+L'installation est portable et réservée à l'utilisateur courant, sans droits administrateur : Plume est copié
+dans `%LOCALAPPDATA%\Programs\Plume`, avec un raccourci dans le menu Démarrer et un raccourci sur le bureau.
+Les données (base SQLite, audio, journaux) sont dans `%APPDATA%\Plume`. Le paquet n'étant pas signé par un
+certificat commercial, Windows SmartScreen peut demander de confirmer le lancement. `uninstall.ps1`, dans le
+dossier installé, retire les raccourcis et l'application ; `-RemoveData` supprime aussi les données.
+
+Prérequis : Windows 10 ou Windows 11 en 64 bits. Le dossier `resources` contient la police Figtree et les
+ressources de l'interface ; `plume-native.exe` doit rester à côté de `Plume.exe`.
+
 Le détail des critères, preuves et limites se trouve dans `docs/rapport-final.md` du dépôt.

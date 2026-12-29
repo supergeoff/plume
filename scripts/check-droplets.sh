@@ -81,8 +81,14 @@ fi
 # 4. Ressources présentes.
 for f in \
     icones/plume-sombre.icns icones/plume-clair.icns icones/plume-barre-des-menus.svg \
+    icones/plume-clair.ico icones/plume-sombre.ico \
     assets/essai-deux-voix.flac design/stack-ui/fonts/Figtree-Variable.ttf \
-    tools/gen_tokens.py; do
+    tools/gen_tokens.py \
+    packaging/windows/install.ps1 packaging/windows/uninstall.ps1 packaging/windows/LISEZ-MOI.txt \
+    scripts/build-native-win.ps1 scripts/package-windows.ps1 scripts/verify-windows.ps1 \
+    pkg/app/win/app_native_win.c pkg/app/win/plume-clair.ico \
+    native/win/common.c native/win/http_win.c native/win/keychain_win.c \
+    native/win/audio_win.c native/win/ui_win.c native/win/import_win.c native/win/main.c; do
     [ -s "$f" ] || fail "ressource manquante : $f"
 done
 

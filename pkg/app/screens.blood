@@ -154,8 +154,8 @@ fn draw_hotkey_capture(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
     let p = pal(th)
     modal(mut v, "hotkey-capture", 440.0, th, |mut v| {
         text_line(mut v, "htitle", "Nouveau raccourci de dictée", modal_title_font(), p.foreground)
-        text_wrapped(mut v, "hdetail", "Appuie sur la combinaison de touches avec Ctrl, Option ou Command. Échap annule.", small_font(), p.muted_foreground)
-        text_line(mut v, "hcurrent", "Actuel : ${core.shortcut_label(s.settings.dict_key, s.settings.dict_mods)}", caption_font(), p.muted_foreground)
+        text_wrapped(mut v, "hdetail", hotkey_capture_detail(), small_font(), p.muted_foreground)
+        text_line(mut v, "hcurrent", "Actuel : ${shortcut_label(s.settings.dict_key, s.settings.dict_mods)}", caption_font(), p.muted_foreground)
         v.row("hactions", ui.Box { w: .Fill, justify: .End, gap: tokens.SPACE_10 }, |mut v| {
             button(mut v, "cancel", "Annuler", ButtonKind.Secondary, th, action_msg("hotkey:cancel"))
         })
@@ -242,7 +242,7 @@ fn draw_onboarding(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
 fn draw_permissions(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
     let p = pal(th)
     crumb_bar(mut v, "Autorisations", th, |_v| {})
-    text_wrapped(mut v, "intro", "Un refus ne bloque que la fonction concernée. Tout se règle dans Réglages Système.", caption_font(), p.muted_foreground)
+    text_wrapped(mut v, "intro", "Un refus ne bloque que la fonction concernée. Tout se règle dans ${system_settings_name()}.", caption_font(), p.muted_foreground)
     list_group(mut v, "grp", th, |mut v| {
         perm_row(s, mut v, "microphone", "mic", "Micro", "Pour enregistrer ta voix.", th)
         list_divider(mut v, "d1", th)
@@ -846,7 +846,7 @@ fn draw_settings_dictation(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme
             list_row(mut v, "r-shortcut", th, |mut v| {
                 setting_texts(mut v, "Raccourci", "Démarre et termine une dictée.", th)
                 v.row("keys-row", ui.Box { w: .Hug, h: .Hug, gap: tokens.SPACE_6, align: .Center }, |mut v| {
-                    key_caps(mut v, core.shortcut_label(s.settings.dict_key, s.settings.dict_mods), th)
+                    key_caps(mut v, shortcut_label(s.settings.dict_key, s.settings.dict_mods), th)
                     icon_button(mut v, "change-hotkey", "pencil", "Changer le raccourci", th, action_msg("hotkey:capture"))
                 })
             })
@@ -887,7 +887,7 @@ fn draw_settings_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme)
         list_group(mut v, "grp", th, |mut v| {
             list_row(mut v, "r-shortcut", th, |mut v| {
                 setting_texts(mut v, "Raccourci", "Démarre et arrête l'enregistrement.", th)
-                key_caps(mut v, core.shortcut_label(s.settings.meet_key, s.settings.meet_mods), th)
+                key_caps(mut v, shortcut_label(s.settings.meet_key, s.settings.meet_mods), th)
             })
             list_divider(mut v, "d1", th)
             list_row(mut v, "r-detect", th, |mut v| {
@@ -963,7 +963,7 @@ fn draw_settings_app(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
             })
             list_divider(mut v, "d1", th)
             list_row(mut v, "r-menubar", th, |mut v| {
-                setting_texts(mut v, "Icône dans la barre des menus", "Désactivée, Plume se réduit dans le Dock.", th)
+                setting_texts(mut v, "Icône dans la barre des menus", menu_bar_icon_detail(), th)
                 switch_control(mut v, "sw", s.settings.menu_bar_icon, th, action_msg("setting:toggle:menubar"))
             })
             list_divider(mut v, "d2", th)
@@ -971,7 +971,7 @@ fn draw_settings_app(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
                 icon_tile(mut v, "ico", "checkmark.shield", th)
                 v.col("txt", ui.Box { gap: 2.0, w: .Fill }, |mut v| {
                     text_line(mut v, "t", "Autorisations", row_font(), p.foreground)
-                    text_line(mut v, "d", "Micro, son du système, accessibilité et notifications", caption_font(), p.muted_foreground)
+                    text_line(mut v, "d", permissions_summary(), caption_font(), p.muted_foreground)
                 })
                 v.row("goto", ui.Box { w: .Hug, h: .Hug, gap: tokens.SPACE_12, align: .Center }, |mut v| {
                     badge(mut v, "b", if all_ok { "Toutes accordées" } else { "À vérifier" }, if all_ok { Tone.Ok } else { Tone.Warn }, th)

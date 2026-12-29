@@ -19,8 +19,10 @@ priv fn app_test_bytes(count: u64) -> Vec<u8> {
 
 test "actions chemins et nombres" {
     assert act_base_name("/a/b/c.txt") == "c.txt"
+    assert act_base_name("C:\\dossiers\\reunion.flac") == "reunion.flac"
     assert act_base_name("simple.md") == "simple.md"
     assert act_dir_name("/a/b/c.txt") == "/a/b"
+    assert act_dir_name("C:\\dossiers\\reunion.flac") == "C:\\dossiers"
     assert act_dir_name("simple.md") == ""
     assert act_strip_extension("reunion.flac") == "reunion"
     assert act_strip_extension("a.b.c") == "a.b"
@@ -103,13 +105,13 @@ test "actions raccourci ignore pendant la capture" {
         let s = app_test_state(td.path())
         s.settings.audio_url = "http://127.0.0.1:9/v1"
         s.hotkey_capture = true
-        s.helper = helper_start_program("/bin/cat")
+        s.helper = test_echo_helper()
         assert s.helper != 0u64
         handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\"}")
         assert s.dict_phase == 0u64
         assert list_dictations(s.db).len() == 0u64
         let _ = handle_native_action(mut s, "keycap_invalid")
-        assert s.status_line == "Choisis Ctrl, Option ou Command avec une touche."
+        assert s.status_line == hotkey_capture_hint()
         s.hotkey_capture = false
         s.status_line = ""
         let _ = handle_native_action(mut s, "keycap_invalid")

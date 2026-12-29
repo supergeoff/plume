@@ -1,0 +1,78 @@
+/// Petites adaptations de libellés et de comportements selon la plateforme cible.
+/// Aucune règle métier n'y vit : `pkg/core` reste indépendant du système.
+namespace app
+
+/// Vrai si la cible est Windows (sans appel système).
+pub fn is_windows() -> bool {
+    std.os.target() is .Windows
+}
+
+/// Libellé lisible d'un raccourci clavier : « Option » et « Command » sous macOS,
+/// « Alt » et « Windows » sous Windows.
+pub fn shortcut_label(key_code: u32, modifiers: u32) -> str {
+    if !(std.os.target() is .Windows) {
+        return core.shortcut_label(key_code, modifiers)
+    }
+    let parts: Vec<str> = []
+    if (modifiers & core.MOD_CONTROL) != 0u32 {
+        parts.push("Ctrl")
+    }
+    if (modifiers & core.MOD_OPTION) != 0u32 {
+        parts.push("Alt")
+    }
+    if (modifiers & core.MOD_COMMAND) != 0u32 {
+        parts.push("Windows")
+    }
+    if (modifiers & core.MOD_SHIFT) != 0u32 {
+        parts.push("Shift")
+    }
+    if key_code == core.KEY_SPACE {
+        parts.push("Espace")
+    } else if key_code == core.KEY_R {
+        parts.push("R")
+    } else {
+        parts.push("Touche ${key_code}")
+    }
+    std.text.join(parts, " + ")
+}
+
+/// Consigne courte affichée quand la combinaison capturée n'a pas de modificateur valide.
+pub fn hotkey_capture_hint() -> str {
+    if std.os.target() is .Windows {
+        "Choisis Ctrl, Alt ou Windows avec une touche."
+    } else {
+        "Choisis Ctrl, Option ou Command avec une touche."
+    }
+}
+
+/// Consigne du dialogue de capture d'un raccourci.
+pub fn hotkey_capture_detail() -> str {
+    if std.os.target() is .Windows {
+        "Appuie sur la combinaison de touches avec Ctrl, Alt ou Windows. Échap annule."
+    } else {
+        "Appuie sur la combinaison de touches avec Ctrl, Option ou Command. Échap annule."
+    }
+}
+
+/// Nom du panneau de réglages du système.
+pub fn system_settings_name() -> str {
+    if std.os.target() is .Windows { "Paramètres" } else { "Réglages Système" }
+}
+
+/// Description du réglage « Icône dans la barre des menus ».
+pub fn menu_bar_icon_detail() -> str {
+    if std.os.target() is .Windows {
+        "Désactivée, Plume se réduit dans la zone de notification."
+    } else {
+        "Désactivée, Plume se réduit dans le Dock."
+    }
+}
+
+/// Texte de vérification des autorisations dans les réglages.
+pub fn permissions_summary() -> str {
+    if std.os.target() is .Windows {
+        "Micro, son du système, accès clavier et notifications"
+    } else {
+        "Micro, son du système, accessibilité et notifications"
+    }
+}
