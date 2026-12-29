@@ -44,6 +44,8 @@ pub extern service Native {
     fn activate() = "plume_app_activate"
     fn quit() = "plume_app_quit"
     fn sync_icon() = "plume_app_sync_icon"
+    fn set_dock_visible(visible: i32) = "plume_app_set_dock_visible"
+    fn capture_hotkey(enabled: i32) = "plume_app_capture_hotkey"
     fn version() -> std.ffi.CStr = "plume_app_version"
     fn executable_dir() -> std.ffi.CStr = "plume_app_executable_dir"
     fn resources_dir() -> std.ffi.CStr = "plume_app_resources_dir"
@@ -204,6 +206,19 @@ pub fn native_open_settings(pane: str) needs { Native } {
 pub fn native_activate() needs { Native } {
     if !(std.os.target() is .MacOs) { return }
     Native.activate()
+}
+
+/// Affiche ou masque l'icône de Plume dans le Dock (politique d'activation régulière ou accessoire).
+pub fn native_set_dock_visible(visible: bool) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.set_dock_visible(if visible { 1i32 } else { 0i32 })
+}
+
+/// Active ou arrête la capture du prochain appui clavier dans la fenêtre pour changer un raccourci.
+/// La capture dépose `keycap:<keycode>:<modifiers>` ou `keycap_cancel` dans la file d'actions.
+pub fn native_capture_hotkey(enabled: bool) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.capture_hotkey(if enabled { 1i32 } else { 0i32 })
 }
 
 /// Dépose `dock:quit` dans la file d'actions pour que l'application quitte proprement.

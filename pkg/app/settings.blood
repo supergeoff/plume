@@ -1,17 +1,15 @@
 /// Réglages de Plume : valeurs par défaut, lecture et écriture dans la table `settings`.
-/// Les clés d'API ne sont jamais ici : elles vivent dans le trousseau de macOS.
+/// Les clés d'API sont enregistrées dans la base SQLite avec les réglages.
 namespace app
-
-pub const KEYCHAIN_SERVICE: str = "com.plume.app"
-pub const KEYCHAIN_ACCOUNT_AUDIO: str = "audio_key"
-pub const KEYCHAIN_ACCOUNT_TEXT: str = "text_key"
 
 pub struct Settings {
     pub audio_url: str = ""
     pub audio_kind: u64 = 0u64
     pub audio_model: str = "dictee"
     pub meeting_model: str = "dictee-diarize"
+    pub audio_key: str = ""
     pub text_url: str = ""
+    pub text_key: str = ""
     pub clean_model: str = ""
     pub summary_model: str = ""
     pub clean_prompt: str = ""
@@ -74,7 +72,9 @@ pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
         audio_kind: parse_u64(get_setting(path, "audio_kind"), d.audio_kind)
         audio_model: str_or(get_setting(path, "audio_model"), d.audio_model)
         meeting_model: str_or(get_setting(path, "meeting_model"), d.meeting_model)
+        audio_key: str_or(get_setting(path, "audio_key"), d.audio_key)
         text_url: str_or(get_setting(path, "text_url"), d.text_url)
+        text_key: str_or(get_setting(path, "text_key"), d.text_key)
         clean_model: str_or(get_setting(path, "clean_model"), d.clean_model)
         summary_model: str_or(get_setting(path, "summary_model"), d.summary_model)
         clean_prompt: str_or(get_setting(path, "clean_prompt"), d.clean_prompt)
@@ -102,14 +102,16 @@ pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
     }
 }
 
-/// Enregistre tous les réglages (jamais de clé d'API).
+/// Enregistre tous les réglages, clés d'API comprises, dans la table `settings`.
 pub fn save_settings(path: str, s: Settings) -> bool needs { std.sys.Fs } {
     let ok = true
     ok = set_setting(path, "audio_url", s.audio_url) && ok
     ok = set_setting(path, "audio_kind", "${s.audio_kind}") && ok
     ok = set_setting(path, "audio_model", s.audio_model) && ok
     ok = set_setting(path, "meeting_model", s.meeting_model) && ok
+    ok = set_setting(path, "audio_key", s.audio_key) && ok
     ok = set_setting(path, "text_url", s.text_url) && ok
+    ok = set_setting(path, "text_key", s.text_key) && ok
     ok = set_setting(path, "clean_model", s.clean_model) && ok
     ok = set_setting(path, "summary_model", s.summary_model) && ok
     ok = set_setting(path, "clean_prompt", s.clean_prompt) && ok
@@ -185,6 +187,8 @@ test "settings valeurs par défaut et enregistrement" {
             text_url: "https://texte.exemple/v1"
             clean_model: "modele-rapide"
             summary_model: "modele-precis"
+            audio_key: "cle-audio-test"
+            text_key: "cle-texte-test"
             export_dir: "/tmp/exports"
             retention_days: 90u64
             cleanup_enabled: false
@@ -198,6 +202,8 @@ test "settings valeurs par défaut et enregistrement" {
         assert server_kind(back) is .OpenAiCompatible
         assert back.clean_model == "modele-rapide"
         assert back.summary_model == "modele-precis"
+        assert back.audio_key == "cle-audio-test"
+        assert back.text_key == "cle-texte-test"
         assert back.export_dir == "/tmp/exports"
         assert back.retention_days == 90u64
         assert retention(back) is .Days90

@@ -11,10 +11,16 @@ fn boot_state() -> AppState needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Nati
     let meetings = list_meetings(db)
     let dictations = list_dictations(db)
     let dark = native_system_dark()
+    let audio_key = settings.audio_key.clone()
+    let text_key = settings.text_key.clone()
     AppState {
         data_dir: dir
         db: db
         settings: settings
+        audio_key: audio_key
+        text_key: text_key
+        audio_key_set: !audio_key.is_empty()
+        text_key_set: !text_key.is_empty()
         meetings: meetings
         dictations: dictations
         dark: dark

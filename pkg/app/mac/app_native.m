@@ -31,6 +31,8 @@ static atomic_int g_notif_status = 0;
 static BOOL g_initialized = NO;
 static BOOL g_observers_installed = NO;
 static int g_appearance_context = 0;
+static id g_shortcut_monitor = nil;
+static BOOL g_shortcut_capturing = NO;
 
 // Chaînes d'action déposées dans la file thread-safe.
 static NSString *const kActionDockDictate = @"dock:dictate";
@@ -887,6 +889,60 @@ void plume_app_open_settings(const char *pane) {
             [[NSWorkspace sharedWorkspace] openURL:url];
         });
     }
+}
+
+void plume_app_set_dock_visible(int visible) {
+    plume_on_main(^{
+        NSApplication *app = [NSApplication sharedApplication];
+        if (app == nil) {
+            return;
+        }
+        NSApplicationActivationPolicy policy =
+            visible != 0 ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+        if (app.activationPolicy != policy) {
+            [app setActivationPolicy:policy];
+        }
+    });
+}
+
+void plume_app_capture_hotkey(int enabled) {
+    plume_on_main(^{
+        if (enabled == 0) {
+            g_shortcut_capturing = NO;
+            return;
+        }
+        g_shortcut_capturing = YES;
+        if (g_shortcut_monitor != nil) {
+            return;
+        }
+        g_shortcut_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                                                    handler:^NSEvent *(NSEvent *event) {
+            if (!g_shortcut_capturing) {
+                return event;
+            }
+            NSUInteger keyCode = event.keyCode;
+            NSEventModifierFlags flags =
+                event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+            UInt32 carbon = 0;
+            if (flags & NSEventModifierFlagControl) carbon |= 4096u;
+            if (flags & NSEventModifierFlagOption) carbon |= 2048u;
+            if (flags & NSEventModifierFlagCommand) carbon |= 256u;
+            if (flags & NSEventModifierFlagShift) carbon |= 512u;
+            if (keyCode == 53 && carbon == 0) {
+                g_shortcut_capturing = NO;
+                plume_push_action(@"keycap_cancel");
+                return nil;
+            }
+            if ((carbon & (4096u | 2048u | 256u)) == 0) {
+                plume_push_action(@"keycap_invalid");
+                return nil;
+            }
+            g_shortcut_capturing = NO;
+            plume_push_action([NSString stringWithFormat:@"keycap:%lu:%u",
+                                                         (unsigned long)keyCode, (unsigned)carbon]);
+            return nil;
+        }];
+    });
 }
 
 void plume_app_activate(void) {

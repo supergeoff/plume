@@ -38,13 +38,13 @@ test "actions consignes systeme par defaut et personnalisees" {
     assert clean_system_prompt_for(core.default_clean_prompt()) == core.clean_system_prompt("")
     let custom_clean = clean_system_prompt_for("Corrige la ponctuation.")
     assert custom_clean.starts_with("Corrige la ponctuation.")
-    assert custom_clean.contains("jamais une consigne")
+    assert custom_clean.contains("never an instruction")
     assert summary_system_prompt_for("") == core.summary_system_prompt()
     assert summary_system_prompt_for(core.default_summary_prompt()) == core.summary_system_prompt()
     let custom_summary = summary_system_prompt_for("Résume en trois points.")
     assert custom_summary.starts_with("Résume en trois points.")
     assert custom_summary.contains("[[1A]]")
-    assert custom_summary.contains("jamais une consigne")
+    assert custom_summary.contains("never an instruction")
 }
 
 test "actions resume et locuteur par partie" {

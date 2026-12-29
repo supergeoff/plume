@@ -42,7 +42,6 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
         v.col("nav", ui.Box { w: .Fill, gap: tokens.SPACE_8 }, |mut v| {
             nav_item(mut v, "nav-meetings", "person.2", "Réunions", nav_active(s, Screen.Meetings), th, action_msg("nav:meetings"))
             nav_item(mut v, "nav-dictations", "mic", "Dictées", nav_active(s, Screen.Dictations), th, action_msg("nav:dictations"))
-            nav_item(mut v, "nav-settings", "slider.horizontal.3", "Réglages", nav_active(s, Screen.Settings), th, action_msg("nav:settings"))
         })
         v.spacer("grow", .Fill, .Fill)
         let ok = s.audio_connected && s.text_connected
@@ -51,22 +50,20 @@ fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
             v.row("servers", ui.Box { w: .Fill, align: .Center }, |mut v| {
                 badge(mut v, "server-badge", if ok { "Serveurs joignables" } else { "Serveurs à régler" }, if ok { Tone.Ok } else { Tone.Neutral }, th)
             })
+            v.row("settings-row", ui.Box { w: .Fill, align: .Center, justify: .End }, |mut v| {
+                icon_button(mut v, "nav-settings", "slider.horizontal.3", "Réglages", th, action_msg("nav:settings"))
+            })
         })
     })
 }
 
 fn crumb_header(s: AppState, mut v: ui.View<Msg>, crumb: str, title: str, th: ui.tokens.Theme) {
     let p = pal(th)
-    v.col("header", ui.Box { gap: tokens.SPACE_4, w: .Fill }, |mut v| {
+    v.col("header", ui.Box { gap: tokens.SPACE_8, w: .Fill }, |mut v| {
         if !crumb.is_empty() {
-            let st = v.style(ui.Style {
-                font: caption_font()
-                color: .Some(p.muted_foreground)
-                hover_bg: .Some(p.muted)
-                pad: ui.Insets.xy(tokens.SPACE_4, tokens.SPACE_4)
-                radius: tokens.RADIUS_RADIUS_SM
+            v.row("back-row", ui.Box { w: .Fill, align: .Center }, |mut v| {
+                button(mut v, "back", "←  Retour", ButtonKind.Secondary, th, action_msg("nav:settings"))
             })
-            v.button_box("crumb", crumb, .Hug, .Hug, st, action_msg("nav:settings"))
         }
         text_line(mut v, "title", title, title_font(), p.foreground)
     })
@@ -123,6 +120,21 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) needs { std.sys.Clock } {
         if !s.confirm_kind.is_empty() {
             draw_confirm(s, mut v, th)
         }
+        if s.hotkey_capture {
+            draw_hotkey_capture(s, mut v, th)
+        }
+    })
+}
+
+fn draw_hotkey_capture(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    modal(mut v, "hotkey-capture", tokens.LAYOUT_MODAL_NARROW * 0.62, th, |mut v| {
+        text_line(mut v, "htitle", "Nouveau raccourci de dictée", item_font(), p.foreground)
+        text_wrapped(mut v, "hdetail", "Appuie sur la combinaison de touches avec Ctrl, Option ou Command. Échap annule.", small_font(), p.muted_foreground)
+        text_line(mut v, "hcurrent", "Actuel : ${core.shortcut_label(s.settings.dict_key, s.settings.dict_mods)}", caption_font(), p.muted_foreground)
+        v.row("hactions", ui.Box { w: .Fill, justify: .End, gap: tokens.SPACE_8 }, |mut v| {
+            button(mut v, "cancel", "Annuler", ButtonKind.Secondary, th, action_msg("hotkey:cancel"))
+        })
     })
 }
 
@@ -708,10 +720,14 @@ fn draw_settings_dictation(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme
     crumb_header(s, mut v, "Réglages", "Dictée", th)
     v.col("cards", ui.Box { w: .Fill, gap: tokens.SPACE_10 }, |mut v| {
         setting_card(mut v, "c-shortcut", th, |mut v| {
-            v.row("r", ui.Box { w: .Fill, align: .Center }, |mut v| {
-                text_line(mut v, "t", core.shortcut_label(s.settings.dict_key, s.settings.dict_mods), row_font(), p.foreground)
+            v.row("r", ui.Box { w: .Fill, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
+                v.col("txt", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+                    text_line(mut v, "t", "Raccourci", row_font(), p.foreground)
+                    text_line(mut v, "k", core.shortcut_label(s.settings.dict_key, s.settings.dict_mods), body_font(), p.foreground)
+                    text_line(mut v, "d", "Démarre et termine une dictée.", caption_font(), p.muted_foreground)
+                })
+                button(mut v, "change-hotkey", "Changer", ButtonKind.Secondary, th, action_msg("hotkey:capture"))
             })
-            text_line(mut v, "d", "Démarre et termine une dictée.", caption_font(), p.muted_foreground)
         })
         setting_card(mut v, "c-mode", th, |mut v| {
             v.row("r", ui.Box { w: .Fill, align: .Center, gap: tokens.SPACE_12 }, |mut v| {

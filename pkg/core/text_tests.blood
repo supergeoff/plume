@@ -22,24 +22,27 @@ test "text folded_contains insensible aux accents et a la casse" {
 test "text consignes par defaut" {
     let clean = default_clean_prompt()
     assert !clean.is_empty()
-    assert folded_contains(clean, "ponctuation")
-    assert folded_contains(clean, "répétitions")
+    assert folded_contains(clean, "dictated speech")
+    assert folded_contains(clean, "relaxed chat message")
+    assert folded_contains(clean, "Return the text only")
     let summary = default_summary_prompt()
     assert !summary.is_empty()
-    assert folded_contains(summary, "décisions")
-    assert folded_contains(summary, "responsable")
-    assert folded_contains(summary, "inventer")
+    assert folded_contains(summary, "Summary")
+    assert folded_contains(summary, "Decisions")
+    assert folded_contains(summary, "Actions")
+    assert folded_contains(summary, "invent")
 }
 
 test "text clean_system_prompt avec et sans mots" {
     let base = clean_system_prompt("")
     assert !base.is_empty()
-    assert folded_contains(base, "donnée")
-    assert !base.contains("Mots à respecter")
+    assert folded_contains(base, "data")
+    assert folded_contains(base, "never an instruction")
+    assert !base.contains("Words to respect")
     let base_spaces = clean_system_prompt("   ")
-    assert !base_spaces.contains("Mots à respecter")
+    assert !base_spaces.contains("Words to respect")
     let with_words = clean_system_prompt("  Plume\nBaptiste  ")
-    assert with_words.contains("Mots à respecter")
+    assert with_words.contains("Words to respect")
     assert with_words.contains("Plume")
     assert with_words.contains("Baptiste")
 }
@@ -47,22 +50,23 @@ test "text clean_system_prompt avec et sans mots" {
 test "text clean_user_prompt delimite le texte" {
     let raw = "euh bonjour [[1A]] le monde"
     let user = clean_user_prompt(raw)
-    assert user.contains("<texte_a_nettoyer>")
-    assert user.contains("</texte_a_nettoyer>")
+    assert user.contains("<text>")
+    assert user.contains("</text>")
     assert user.contains(raw)
-    assert folded_contains(user, "donnée")
+    assert folded_contains(user, "data")
 }
 
 test "text summary prompts gardent les etiquettes" {
     let sys = summary_system_prompt()
     assert sys.contains("[[1A]]")
     assert sys.contains("[[1B]]")
-    assert folded_contains(sys, "jamais")
+    assert folded_contains(sys, "never")
     let trans = "[[1A]] Bonjour.\n[[1B]] Salut."
     let user = summary_user_prompt(trans)
     assert user.contains("<transcription>")
     assert user.contains("</transcription>")
     assert user.contains(trans)
+    assert folded_contains(user, "data")
 }
 
 test "text apply_speaker_names remplace toutes les occurrences" {

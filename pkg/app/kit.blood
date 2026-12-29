@@ -257,7 +257,7 @@ pub fn secret_input<Msg: std.Clone>(
             })
         }
         let hint_st = st_text(mut v, caption_font(), p.muted_foreground)
-        v.text("hint", "Rangée dans le trousseau. Coller la clé seule.", hint_st)
+        v.text("hint", "Enregistrée dans la base locale. Coller la clé seule.", hint_st)
     })
 }
 
