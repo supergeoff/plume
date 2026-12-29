@@ -1,0 +1,65 @@
+namespace core
+
+test "dictation raccourci appui et maintien" {
+    assert shortcut_action(.Toggle, false, false, true) == .Start
+    assert shortcut_action(.Toggle, true, false, true) == .Stop
+    assert shortcut_action(.Toggle, true, false, false) == .Ignore
+    assert shortcut_action(.Toggle, false, false, false) == .Ignore
+    assert shortcut_action(.Toggle, false, true, true) == .Ignore
+    assert shortcut_action(.Toggle, false, true, false) == .Ignore
+    assert shortcut_action(.Toggle, true, true, true) == .Stop
+
+    assert shortcut_action(.PushToTalk, false, false, true) == .Start
+    assert shortcut_action(.PushToTalk, true, false, true) == .Ignore
+    assert shortcut_action(.PushToTalk, true, false, false) == .Stop
+    assert shortcut_action(.PushToTalk, false, false, false) == .Ignore
+    assert shortcut_action(.PushToTalk, false, true, true) == .Ignore
+    assert shortcut_action(.PushToTalk, true, false, true) == .Ignore
+}
+
+test "dictation echap seulement pendant l'enregistrement" {
+    assert escape_stops(true)
+    assert !escape_stops(false)
+}
+
+test "dictation decision de sortie ne colle jamais en retard" {
+    let late = output_decision(false, .Paste, true, true, "brut", "propre")
+    assert late == .NotifyPending { raw_text: "brut" }
+    let late_clean = output_decision(false, .CopyOnly, true, true, "brut", "propre")
+    assert late_clean == .NotifyPending { raw_text: "brut" }
+    let pasted = output_decision(true, .Paste, true, true, "brut", "propre")
+    assert pasted == .PasteClean { text: "propre" }
+    let fallback = output_decision(true, .Paste, true, false, "brut", "propre")
+    assert fallback == .PasteRaw { text: "brut" }
+    let empty_clean = output_decision(true, .Paste, true, true, "brut", "   ")
+    assert empty_clean == .PasteRaw { text: "brut" }
+    let no_cleanup = output_decision(true, .Paste, false, true, "brut", "propre")
+    assert no_cleanup == .PasteRaw { text: "brut" }
+    let copied = output_decision(true, .CopyOnly, true, true, "brut", "propre")
+    assert copied == .CopyClean { text: "propre" }
+    let copied_raw = output_decision(true, .CopyOnly, false, true, "brut", "propre")
+    assert copied_raw == .CopyRaw { text: "brut" }
+    let history = output_decision(true, .HistoryOnly, true, true, "brut", "propre")
+    assert history == .HistoryOnly
+}
+
+test "dictation restauration presse-papiers seulement si inchange" {
+    assert clipboard_restore_decision(10i64, 10i64)
+    assert !clipboard_restore_decision(10i64, 11i64)
+    assert cleanup_used_raw(true, false, "propre")
+    assert cleanup_used_raw(true, true, "")
+    assert cleanup_used_raw(false, true, "propre")
+    assert !cleanup_used_raw(true, true, "propre")
+}
+
+test "dictation raccourcis mac et libelles" {
+    assert KEY_SPACE == 49u32
+    assert KEY_R == 15u32
+    assert MOD_CONTROL == 4096u32
+    assert MOD_OPTION == 2048u32
+    assert MOD_COMMAND == 256u32
+    assert MOD_SHIFT == 512u32
+    assert shortcut_label(KEY_SPACE, MOD_CONTROL | MOD_OPTION) == "Ctrl + Option + Espace"
+    assert shortcut_label(KEY_R, MOD_CONTROL | MOD_OPTION) == "Ctrl + Option + R"
+    assert shortcut_label(KEY_SPACE, MOD_COMMAND | MOD_SHIFT) == "Command + Shift + Espace"
+}

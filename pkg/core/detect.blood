@@ -1,0 +1,357 @@
+namespace core
+
+// Règles pures de détection d'une réunion : classification, anti-faux départ, notifications.
+
+@derive(std.Eq, std.Show)
+pub struct DetectedApp {
+    pub bundle_id: str
+    pub name: str
+    pub pid: u64
+    pub kind: str
+    pub label: str
+}
+
+priv fn detect_clone_app(app: DetectedApp) -> DetectedApp {
+    DetectedApp {
+        bundle_id: app.bundle_id.clone(),
+        name: app.name.clone(),
+        pid: app.pid,
+        kind: app.kind.clone(),
+        label: app.label.clone(),
+    }
+}
+
+pub fn classify_app(bundle_id: str, name: str) -> DetectedApp {
+    let bid = std.text.lower(bundle_id.trim())
+    let nm = std.text.lower(name.trim())
+    let kind = ""
+    let label = ""
+
+    if bid.starts_with("com.microsoft.teams") {
+        kind = "teams"
+        label = "Teams"
+    } else if bid.starts_with("us.zoom.") {
+        kind = "zoom"
+        label = "Zoom"
+    } else if bid.starts_with("com.cisco.webex") {
+        kind = "webex"
+        label = "Webex"
+    } else if bid == "com.apple.facetime" {
+        kind = "facetime"
+        label = "FaceTime"
+    } else if bid == "com.tinyspeck.slackmacgap" || bid == "com.slack.slack" {
+        kind = "slack"
+        label = "Slack"
+    } else if bid == "com.hnc.discord" {
+        kind = "discord"
+        label = "Discord"
+    } else if bid == "com.apple.safari" {
+        kind = "browser"
+        label = "Safari"
+    } else if bid.starts_with("com.google.chrome") {
+        kind = "browser"
+        label = "Chrome"
+    } else if bid == "com.microsoft.edgemac" {
+        kind = "browser"
+        label = "Edge"
+    } else if bid.starts_with("org.mozilla.firefox") {
+        kind = "browser"
+        label = "Firefox"
+    } else if bid == "com.brave.browser" {
+        kind = "browser"
+        label = "Brave"
+    } else if bid == "company.thebrowser.browser" {
+        kind = "browser"
+        label = "Arc"
+    } else if bid == "org.chromium.chromium" {
+        kind = "browser"
+        label = "Chromium"
+    }
+
+    // Repli sur le nom lisible quand le bundle n'est pas reconnu.
+    if kind.is_empty() {
+        if nm.contains("teams") {
+            kind = "teams"
+            label = "Teams"
+        } else if nm.contains("zoom") {
+            kind = "zoom"
+            label = "Zoom"
+        } else if nm.contains("webex") {
+            kind = "webex"
+            label = "Webex"
+        } else if nm.contains("facetime") {
+            kind = "facetime"
+            label = "FaceTime"
+        } else if nm.contains("slack") {
+            kind = "slack"
+            label = "Slack"
+        } else if nm.contains("discord") {
+            kind = "discord"
+            label = "Discord"
+        } else if nm == "safari" {
+            kind = "browser"
+            label = "Safari"
+        } else if nm == "google chrome" || nm == "chrome" {
+            kind = "browser"
+            label = "Chrome"
+        } else if nm == "microsoft edge" || nm == "edge" {
+            kind = "browser"
+            label = "Edge"
+        } else if nm == "firefox" || nm == "mozilla firefox" {
+            kind = "browser"
+            label = "Firefox"
+        } else if nm == "brave browser" || nm == "brave" {
+            kind = "browser"
+            label = "Brave"
+        } else if nm == "arc" {
+            kind = "browser"
+            label = "Arc"
+        } else if nm == "chromium" {
+            kind = "browser"
+            label = "Chromium"
+        }
+    }
+
+    if kind.is_empty() {
+        let fallback = if name.trim().is_empty() { bundle_id.trim() } else { name.trim() }
+        return DetectedApp {
+            bundle_id: bundle_id.clone(),
+            name: name.clone(),
+            pid: 0,
+            kind: "other",
+            label: fallback.clone(),
+        }
+    }
+    DetectedApp {
+        bundle_id: bundle_id.clone(),
+        name: name.clone(),
+        pid: 0,
+        kind: kind,
+        label: label,
+    }
+}
+
+priv fn detect_is_meeting_kind(kind: str) -> bool {
+    kind == "teams" || kind == "zoom" || kind == "webex" || kind == "facetime" || kind == "slack" || kind == "discord" || kind == "browser"
+}
+
+priv fn detect_has(values: [str], item: str) -> bool {
+    for v in values {
+        if v == item {
+            return true
+        }
+    }
+    false
+}
+
+priv fn detect_without(values: [str], item: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    for v in values {
+        if v != item {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+priv fn detect_clone_strs(values: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for v in values {
+        out.push(v.clone())
+    }
+    out
+}
+
+@derive(std.Eq, std.Show)
+pub enum DetectAction {
+    Notify { app: DetectedApp },
+    SessionEnded { kind: str },
+}
+
+struct DetectSession {
+    app: DetectedApp,
+    started_ms: u64,
+    last_seen_ms: u64,
+    marked: bool,
+}
+
+pub struct Detector {
+    pub min_duration_ms: u64,
+    pub rearm_ms: u64,
+    muted: Vec<str>,
+    ignored: Vec<str>,
+    sessions: Vec<DetectSession>,
+}
+
+pub fn Detector.new(min_duration_ms: u64) -> Detector {
+    Detector {
+        min_duration_ms: min_duration_ms,
+        rearm_ms: 2000,
+        muted: Vec.new<str>(),
+        ignored: Vec.new<str>(),
+        sessions: Vec.new<DetectSession>(),
+    }
+}
+
+priv fn detect_clone_session(s: DetectSession) -> DetectSession {
+    DetectSession {
+        app: detect_clone_app(s.app),
+        started_ms: s.started_ms,
+        last_seen_ms: s.last_seen_ms,
+        marked: s.marked,
+    }
+}
+
+priv fn detect_clone(detector: Detector) -> Detector {
+    let sessions = Vec.new<DetectSession>()
+    for s in detector.sessions {
+        sessions.push(detect_clone_session(s))
+    }
+    Detector {
+        min_duration_ms: detector.min_duration_ms,
+        rearm_ms: detector.rearm_ms,
+        muted: detect_clone_strs(detector.muted),
+        ignored: detect_clone_strs(detector.ignored),
+        sessions: sessions,
+    }
+}
+
+pub fn on_poll(detector: Detector, apps: [DetectedApp], now_ms: u64) -> (Detector, Vec<DetectAction>) {
+    let actions = Vec.new<DetectAction>()
+    let ignored = detect_clone_strs(detector.ignored)
+    let old = detector.sessions
+    let used = Vec.new<bool>()
+    for _ in 0..old.len() {
+        used.push(false)
+    }
+
+    let next = Vec.new<DetectSession>()
+
+    // 1. Sessions présentes : reprise d'une ancienne session du même type ou création.
+    for app in apps {
+        if !detect_is_meeting_kind(app.kind) {
+            continue
+        }
+        let dup = false
+        for s in next {
+            if s.app.kind == app.kind {
+                dup = true
+            }
+        }
+        if dup {
+            continue
+        }
+        let old_idx: i64 = -1
+        for i in 0..old.len() {
+            if !used[i] && old[i].app.kind == app.kind && old_idx < 0 {
+                old_idx = i.to_i64()
+            }
+        }
+        if old_idx >= 0 {
+            let oi = old_idx.to_u64()
+            used[oi] = true
+            next.push(DetectSession {
+                app: detect_clone_app(app),
+                started_ms: old[oi].started_ms,
+                last_seen_ms: now_ms,
+                marked: old[oi].marked,
+            })
+        } else {
+            next.push(DetectSession {
+                app: detect_clone_app(app),
+                started_ms: now_ms,
+                last_seen_ms: now_ms,
+                marked: false,
+            })
+        }
+    }
+
+    // 2. Anciennes sessions dont l'application n'est plus présente au micro.
+    for i in 0..old.len() {
+        if used[i] {
+            continue
+        }
+        let kind = old[i].app.kind
+        if !old[i].marked {
+            // Faux départ ou session ignorée interrompue : compteur remis à zéro, session oubliée.
+            ignored = detect_without(ignored, kind)
+        } else {
+            let elapsed_ok = now_ms >= old[i].last_seen_ms && now_ms - old[i].last_seen_ms >= detector.rearm_ms
+            if elapsed_ok {
+                actions.push(DetectAction.SessionEnded { kind: kind.clone() })
+                ignored = detect_without(ignored, kind)
+            } else {
+                next.push(detect_clone_session(old[i]))
+            }
+        }
+    }
+
+    // 3. Seuil anti-faux départ et notification unique par session.
+    for i in 0..next.len() {
+        if next[i].marked {
+            continue
+        }
+        if now_ms >= next[i].started_ms && now_ms - next[i].started_ms >= detector.min_duration_ms {
+            next[i].marked = true
+            let kind = next[i].app.kind
+            if !detect_has(detector.muted, kind) && !detect_has(ignored, kind) {
+                let act = DetectAction.Notify { app: detect_clone_app(next[i].app) }
+                actions.push(act)
+            }
+        }
+    }
+
+    let nd = Detector {
+        min_duration_ms: detector.min_duration_ms,
+        rearm_ms: detector.rearm_ms,
+        muted: detect_clone_strs(detector.muted),
+        ignored: ignored,
+        sessions: next,
+    }
+    (nd, actions)
+}
+
+pub fn mute_app(detector: Detector, kind: str) -> Detector {
+    let out = detect_clone(detector)
+    if !detect_has(out.muted, kind) {
+        out.muted.push(kind.clone())
+    }
+    out
+}
+
+pub fn unmute_app(detector: Detector, kind: str) -> Detector {
+    let out = detect_clone(detector)
+    out.muted = detect_without(out.muted, kind)
+    out
+}
+
+pub fn is_muted(detector: Detector, kind: str) -> bool {
+    detect_has(detector.muted, kind)
+}
+
+pub fn ignore_current(detector: Detector, kind: str) -> Detector {
+    let out = detect_clone(detector)
+    let mut_active = false
+    for s in out.sessions {
+        if s.app.kind == kind {
+            mut_active = true
+        }
+    }
+    if mut_active && !detect_has(out.ignored, kind) {
+        out.ignored.push(kind.clone())
+    }
+    out
+}
+
+pub fn notification_title(label: str) -> str {
+    let out = ""
+    out.push(label)
+    out.push(" utilise le micro")
+    out
+}
+
+pub const NOTIF_ACTIONS: [str; 3] = ["Enregistrer", "Ignorer", "Ne plus proposer"]
+
+pub fn notif_actions() -> [str; 3] {
+    ["Enregistrer", "Ignorer", "Ne plus proposer"]
+}

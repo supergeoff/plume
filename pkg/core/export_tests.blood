@@ -1,0 +1,226 @@
+namespace core
+
+priv fn export_test_seg(start: u64, end: u64, speaker: str, text: str) -> core.Segment {
+    core.Segment { start_ms: start, end_ms: end, speaker: speaker.clone(), text: text.clone() }
+}
+
+priv fn export_test_speakers(names: [str]) -> Vec<core.Speaker> {
+    let out = Vec.new<core.Speaker>()
+    for nm in names {
+        // label = première lettre, nom fourni
+        out.push(core.Speaker { label: nm[0..1].clone(), name: nm.clone() })
+    }
+    out
+}
+
+test "export sanitize caracteres interdits windows" {
+    assert sanitize_filename_part("Teams: réunion / 2026?") == "Teams- réunion - 2026-"
+    assert sanitize_filename_part("a<b>c\"d/e\\f|g?h*i") == "a-b-c-d-e-f-g-h-i"
+    assert sanitize_filename_part("Nom..  ") == "Nom"
+    assert sanitize_filename_part("  Titre  ") == "Titre"
+    assert sanitize_filename_part("...") == "Sans titre"
+    assert sanitize_filename_part("") == "Sans titre"
+    assert sanitize_filename_part("   ") == "Sans titre"
+    assert sanitize_filename_part("a\tb\nc") == "a-b-c"
+    assert sanitize_filename_part("Réunion équipe") == "Réunion équipe"
+    assert sanitize_filename_part("Nom.") == "Nom"
+}
+
+test "export base name date et heure locales" {
+    assert export_base_name("Teams", 1798551000, 60) == "2026-12-29 14h30 Teams"
+    assert export_base_name("", 1798551000, 60) == "2026-12-29 14h30 Sans titre"
+    assert export_base_name("Réunion: équipe?", 1798551000, 60) == "2026-12-29 14h30 Réunion- équipe-"
+    assert export_base_name("Teams", 1798509600, -300) == "2026-12-28 21h00 Teams"
+}
+
+test "export unique_name suffixe (2) puis (3)" {
+    let vide: Vec<str> = []
+    assert unique_name("2026-12-29 14h30 Teams", "md", vide) == "2026-12-29 14h30 Teams.md"
+    let un: Vec<str> = ["2026-12-29 14h30 Teams.md"]
+    assert unique_name("2026-12-29 14h30 Teams", "md", un) == "2026-12-29 14h30 Teams (2).md"
+    let deux: Vec<str> = ["2026-12-29 14h30 Teams.md", "2026-12-29 14h30 Teams (2).md"]
+    assert unique_name("2026-12-29 14h30 Teams", "md", deux) == "2026-12-29 14h30 Teams (3).md"
+    let autres: Vec<str> = ["autre.md", "Teams.vtt"]
+    assert unique_name("Teams", "md", autres) == "Teams.md"
+    let casse: Vec<str> = ["Teams.md"]
+    assert unique_name("teams", "md", casse) == "teams.md"
+    assert unique_name("Teams", ".vtt", vide) == "Teams.vtt"
+    let vtt: Vec<str> = ["Teams.vtt"]
+    assert unique_name("Teams", "vtt", vtt) == "Teams (2).vtt"
+}
+
+test "export markdown modele exact du PRD" {
+    let speakers = export_test_speakers(["Moi", "Paul"])
+    let segs = Vec.new<core.Segment>()
+    segs.push(export_test_seg(4000, 7000, "M", "Bonjour à tous."))
+    segs.push(export_test_seg(7000, 9000, "P", "Bonjour."))
+    let blocks = Vec.new<TranscriptBlock>()
+    blocks.push(TranscriptBlock { part: 1, segments: segs, speakers: speakers })
+    let meta = ExportMeta { title: "Teams", date_iso: "2026-12-29T14:30:00+01:00", duration_s: 2530 }
+    let summary = "Décision : livrer vendredi.\nAction : Paul."
+    let got = render_markdown(meta, summary, blocks)
+    let expected = "---\ntitle: Teams\ndate: 2026-12-29T14:30:00+01:00\nduration: 00:42:10\nspeakers: [Moi, Paul]\n---\n\n# Teams\n\n## Résumé\n\nDécision : livrer vendredi.\nAction : Paul.\n\n## Transcription\n\n**Moi** (00:00:04) : Bonjour à tous.\n\n**Paul** (00:00:07) : Bonjour.\n"
+    assert got == expected
+}
+
+test "export markdown sans resume et sans locuteur" {
+    let speakers = Vec.new<core.Speaker>()
+    let segs = Vec.new<core.Segment>()
+    segs.push(export_test_seg(4000, 5000, "", "Salut."))
+    let blocks = Vec.new<TranscriptBlock>()
+    blocks.push(TranscriptBlock { part: 1, segments: segs, speakers: speakers })
+    let meta = ExportMeta { title: "Teams", date_iso: "2026-12-29T14:30:00+01:00", duration_s: 4 }
+    let got = render_markdown(meta, "   ", blocks)
+    let expected = "---\ntitle: Teams\ndate: 2026-12-29T14:30:00+01:00\nduration: 00:00:04\nspeakers: []\n---\n\n# Teams\n\n## Transcription\n\n(00:00:04) : Salut.\n"
+    assert got == expected
+    assert !got.contains("## Résumé")
+}
+
+test "export markdown retire le prefixe date du titre" {
+    let speakers = export_test_speakers(["Moi"])
+    let segs = Vec.new<core.Segment>()
+    segs.push(export_test_seg(4000, 5000, "M", "Salut."))
+    let blocks = Vec.new<TranscriptBlock>()
+    blocks.push(TranscriptBlock { part: 1, segments: segs, speakers: speakers })
+    let meta = ExportMeta { title: "2026-12-29 14h30 Teams", date_iso: "2026-12-29T14:30:00+01:00", duration_s: 4 }
+    let got = render_markdown(meta, "", blocks)
+    assert got.contains("title: Teams\n")
+    assert got.contains("# Teams\n")
+    assert !got.contains("# 2026-12-29")
+    assert !got.contains("title: 2026-12-29")
+}
+
+test "export markdown guillemets pour un nom avec virgule et noms uniques" {
+    let speakers: Vec<core.Speaker> = [
+        core.Speaker { label: "B", name: "Dupont, Jean" },
+        core.Speaker { label: "A", name: "Moi" },
+    ]
+    let segs = Vec.new<core.Segment>()
+    segs.push(export_test_seg(1000, 2000, "B", "Un."))
+    segs.push(export_test_seg(2000, 3000, "A", "Deux."))
+    segs.push(export_test_seg(3000, 4000, "B", "Trois."))
+    let blocks = Vec.new<TranscriptBlock>()
+    blocks.push(TranscriptBlock { part: 1, segments: segs, speakers: speakers })
+    let meta = ExportMeta { title: "Réunion", date_iso: "2026-12-29T14:30:00+01:00", duration_s: 4 }
+    let got = render_markdown(meta, "", blocks)
+    assert got.contains("speakers: [\"Dupont, Jean\", Moi]\n")
+    assert got.contains("**Dupont, Jean** (00:00:01) : Un.")
+}
+
+test "export markdown plusieurs parties avec sous-titres" {
+    let sp1 = export_test_speakers(["Moi"])
+    let sp2 = export_test_speakers(["Paul"])
+    let s1 = Vec.new<core.Segment>()
+    s1.push(export_test_seg(4000, 5000, "M", "Un."))
+    let s2 = Vec.new<core.Segment>()
+    s2.push(export_test_seg(1000, 2000, "P", "Deux."))
+    let blocks = Vec.new<TranscriptBlock>()
+    blocks.push(TranscriptBlock { part: 1, segments: s1, speakers: sp1 })
+    blocks.push(TranscriptBlock { part: 2, segments: s2, speakers: sp2 })
+    let meta = ExportMeta { title: "Teams", date_iso: "2026-12-29T14:30:00+01:00", duration_s: 7200 }
+    let got = render_markdown(meta, "Résumé.", blocks)
+    let expected = "---\ntitle: Teams\ndate: 2026-12-29T14:30:00+01:00\nduration: 02:00:00\nspeakers: [Moi, Paul]\n---\n\n# Teams\n\n## Résumé\n\nRésumé.\n\n## Transcription\n\n### Partie 1\n\n**Moi** (00:00:04) : Un.\n\n### Partie 2\n\n**Paul** (00:00:01) : Deux.\n"
+    assert got == expected
+}
+
+test "export markdown une seule partie sans sous-titre" {
+    let sp = export_test_speakers(["Moi"])
+    let s1 = Vec.new<core.Segment>()
+    s1.push(export_test_seg(4000, 5000, "M", "Un."))
+    let blocks = Vec.new<TranscriptBlock>()
+    blocks.push(TranscriptBlock { part: 1, segments: s1, speakers: sp })
+    let meta = ExportMeta { title: "Teams", date_iso: "2026-12-29T14:30:00+01:00", duration_s: 4 }
+    let got = render_markdown(meta, "", blocks)
+    assert !got.contains("### Partie")
+}
+
+test "export vtt balises de locuteurs et horodatages ms" {
+    let speakers = export_test_speakers(["Moi", "Paul"])
+    let segs = Vec.new<core.Segment>()
+    segs.push(export_test_seg(4000, 7500, "M", "Bonjour à tous."))
+    segs.push(export_test_seg(7500, 62000, "P", "Bonjour."))
+    let blocks = Vec.new<TranscriptBlock>()
+    blocks.push(TranscriptBlock { part: 1, segments: segs, speakers: speakers })
+    let got = render_vtt(blocks)
+    let expected = "WEBVTT\n\n00:00:04.000 --> 00:00:07.500\n<v Moi>Bonjour à tous.\n\n00:00:07.500 --> 00:01:02.000\n<v Paul>Bonjour.\n"
+    assert got == expected
+}
+
+test "export vtt sans locuteur et heures" {
+    let speakers = Vec.new<core.Speaker>()
+    let segs = Vec.new<core.Segment>()
+    segs.push(export_test_seg(3725004, 3725999, "", "Long."))
+    let blocks = Vec.new<TranscriptBlock>()
+    blocks.push(TranscriptBlock { part: 1, segments: segs, speakers: speakers })
+    let got = render_vtt(blocks)
+    let expected = "WEBVTT\n\n01:02:05.004 --> 01:02:05.999\nLong.\n"
+    assert got == expected
+}
+
+test "export vtt plusieurs parties avec NOTE" {
+    let sp1 = export_test_speakers(["Moi"])
+    let sp2 = export_test_speakers(["Paul"])
+    let s1 = Vec.new<core.Segment>()
+    s1.push(export_test_seg(1000, 2000, "M", "Un."))
+    let s2 = Vec.new<core.Segment>()
+    s2.push(export_test_seg(3000, 4000, "P", "Deux."))
+    let blocks = Vec.new<TranscriptBlock>()
+    blocks.push(TranscriptBlock { part: 1, segments: s1, speakers: sp1 })
+    blocks.push(TranscriptBlock { part: 2, segments: s2, speakers: sp2 })
+    let got = render_vtt(blocks)
+    let expected = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v Moi>Un.\n\nNOTE Partie 2\n\n00:00:03.000 --> 00:00:04.000\n<v Paul>Deux.\n"
+    assert got == expected
+}
+
+test "export fingerprint stable et hexadecimale" {
+    let a = fingerprint("bonjour")
+    let b = fingerprint("bonjour")
+    let c = fingerprint("bonjour.")
+    assert a == b
+    assert a != c
+    assert a.len() == 64
+    assert fingerprint("") == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    for i in 0..a.len() {
+        let ch = a.byte(i)
+        let ok = (ch >= 48 && ch <= 57) || (ch >= 97 && ch <= 102)
+        assert ok
+    }
+}
+
+test "export decide_export absent identique ecrase ou a cote" {
+    assert decide_export(Option.None, Option.None, "nouveau") == ExportDecision.Write
+    assert decide_export(Option.Some("nouveau"), Option.None, "nouveau") == ExportDecision.Unchanged
+    let fp = fingerprint("ancien")
+    assert decide_export(Option.Some("ancien"), Option.Some(fp.clone()), "nouveau") == ExportDecision.Overwrite
+    assert decide_export(Option.Some("ancien"), Option.None, "nouveau") == ExportDecision.WriteBeside { suffix: 2 }
+    assert decide_export(Option.Some("modifie a la main"), Option.Some(fp.clone()), "nouveau") == ExportDecision.WriteBeside { suffix: 2 }
+    // Identique prime sur l'empreinte mémorisée.
+    assert decide_export(Option.Some("nouveau"), Option.Some(fp.clone()), "nouveau") == ExportDecision.Unchanged
+}
+
+test "export temp_path_for" {
+    assert temp_path_for("dossier/fichier.md") == "dossier/fichier.md.tmp"
+    assert temp_path_for("x") == "x.tmp"
+}
+
+test "export is_export_path_allowed refuse les audios" {
+    assert is_export_path_allowed("2026-12-29 14h30 Teams.md")
+    assert is_export_path_allowed("2026-12-29 14h30 Teams.vtt")
+    assert is_export_path_allowed("notes")
+    assert is_export_path_allowed("notes.txt")
+    assert is_export_path_allowed("dossier.mp3/notes.md")
+    assert !is_export_path_allowed("audio.pcm")
+    assert !is_export_path_allowed("audio.wav")
+    assert !is_export_path_allowed("audio.flac")
+    assert !is_export_path_allowed("audio.m4a")
+    assert !is_export_path_allowed("audio.mp3")
+    assert !is_export_path_allowed("audio.mp4")
+    assert !is_export_path_allowed("audio.mov")
+    assert !is_export_path_allowed("audio.aiff")
+    assert !is_export_path_allowed("audio.ogg")
+    assert !is_export_path_allowed("audio.opus")
+    assert !is_export_path_allowed("audio.webm")
+    assert !is_export_path_allowed("audio.mkv")
+    assert !is_export_path_allowed("AUDIO.FLAC")
+    assert !is_export_path_allowed("dossier/audio.Mp3")
+}

@@ -1,0 +1,66 @@
+namespace core
+
+test "retention n'efface jamais un audio non transcrit" {
+    let rec = AudioRecord { id: 1, created_at_s: 1000, transcribed: false, kind: 1 }
+    let now = 1000 + 400 * 86400
+    assert !should_delete_audio(rec, now, Retention.Days7)
+    assert !should_delete_audio(rec, now, Retention.Days30)
+    assert !should_delete_audio(rec, now, Retention.Days90)
+    assert !should_delete_audio(rec, now, Retention.Forever)
+    let dictee = AudioRecord { id: 2, created_at_s: 1000, transcribed: false, kind: 0 }
+    assert !should_delete_audio(dictee, now, Retention.Days7)
+}
+
+test "retention jours 7 30 90 et sans limite" {
+    let rec = AudioRecord { id: 1, created_at_s: 10000, transcribed: true, kind: 1 }
+    // 7 jours : exactement au seuil, puis juste avant.
+    assert should_delete_audio(rec, 10000 + 7 * 86400, Retention.Days7)
+    assert !should_delete_audio(rec, 10000 + 7 * 86400 - 1, Retention.Days7)
+    // 30 jours.
+    assert should_delete_audio(rec, 10000 + 30 * 86400, Retention.Days30)
+    assert !should_delete_audio(rec, 10000 + 30 * 86400 - 1, Retention.Days30)
+    // 90 jours.
+    assert should_delete_audio(rec, 10000 + 90 * 86400, Retention.Days90)
+    assert !should_delete_audio(rec, 10000 + 90 * 86400 - 1, Retention.Days90)
+    // Sans limite : jamais.
+    assert !should_delete_audio(rec, 10000 + 10000 * 86400, Retention.Forever)
+    // Horloge avant la création.
+    assert !should_delete_audio(rec, 500, Retention.Days7)
+    // Audio non transcrit : jamais non plus.
+    let untranscribed = AudioRecord { id: 3, created_at_s: 10000, transcribed: false, kind: 1 }
+    assert !should_delete_audio(untranscribed, 10000 + 10000 * 86400, Retention.Days7)
+}
+
+test "retention purge_plan selectionne seulement les audios effaçables" {
+    let now = 100000000
+    let recs: Vec<AudioRecord> = [
+        AudioRecord { id: 10, created_at_s: now - 40 * 86400, transcribed: true, kind: 1 },
+        AudioRecord { id: 11, created_at_s: now - 40 * 86400, transcribed: false, kind: 1 },
+        AudioRecord { id: 12, created_at_s: now - 2 * 86400, transcribed: true, kind: 0 },
+        AudioRecord { id: 13, created_at_s: now - 31 * 86400, transcribed: true, kind: 0 },
+        AudioRecord { id: 14, created_at_s: now - 100 * 86400, transcribed: true, kind: 1 },
+    ]
+    let plan30 = purge_plan(recs, now, Retention.Days30)
+    assert plan30.len() == 3
+    assert plan30[0] == 10 && plan30[1] == 13 && plan30[2] == 14
+    let plan7 = purge_plan(recs, now, Retention.Days7)
+    assert plan7.len() == 3
+    assert plan7[0] == 10 && plan7[1] == 13 && plan7[2] == 14
+    let plan90 = purge_plan(recs, now, Retention.Days90)
+    assert plan90.len() == 1
+    assert plan90[0] == 14
+    let plan_forever = purge_plan(recs, now, Retention.Forever)
+    assert plan_forever.len() == 0
+}
+
+test "retention conversion jours et enum" {
+    assert retention_from_days(7) == Retention.Days7
+    assert retention_from_days(30) == Retention.Days30
+    assert retention_from_days(90) == Retention.Days90
+    assert retention_from_days(0) == Retention.Forever
+    assert retention_from_days(45) == Retention.Forever
+    assert retention_days(Retention.Days7) == 7
+    assert retention_days(Retention.Days30) == 30
+    assert retention_days(Retention.Days90) == 90
+    assert retention_days(Retention.Forever) == 0
+}

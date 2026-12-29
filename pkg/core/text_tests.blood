@@ -1,0 +1,155 @@
+namespace core
+
+test "text fold accents et casse" {
+    assert fold("Éléphant, Ça va ?") == "elephant, ca va ?"
+    assert fold("ÀÂÄ àâä ÎÏ îï ÔÖ ôö ÙÛÜ ùûü") == "aaa aaa ii ii oo oo uuu uuu"
+    assert fold("Œuvre et Æther, ÿñ") == "oeuvre et aether, yn"
+    assert fold("ABC XYZ 123") == "abc xyz 123"
+    assert fold("déjà Élève") == "deja eleve"
+    assert fold("") == ""
+    assert fold("ŒUVRE") == "oeuvre"
+}
+
+test "text folded_contains insensible aux accents et a la casse" {
+    assert folded_contains("Réunion d'Équipe", "EQUIPE")
+    assert folded_contains("Réunion d'équipe", "reunion")
+    assert folded_contains("Cœur de réseau", "coeur")
+    assert folded_contains("Encyclopædia", "ENCYCLOPAEDIA")
+    assert folded_contains("Garçon", "GARCON")
+    assert !folded_contains("Réunion", "maison")
+}
+
+test "text consignes par defaut" {
+    let clean = default_clean_prompt()
+    assert !clean.is_empty()
+    assert folded_contains(clean, "ponctuation")
+    assert folded_contains(clean, "répétitions")
+    let summary = default_summary_prompt()
+    assert !summary.is_empty()
+    assert folded_contains(summary, "décisions")
+    assert folded_contains(summary, "responsable")
+    assert folded_contains(summary, "inventer")
+}
+
+test "text clean_system_prompt avec et sans mots" {
+    let base = clean_system_prompt("")
+    assert !base.is_empty()
+    assert folded_contains(base, "donnée")
+    assert !base.contains("Mots à respecter")
+    let base_spaces = clean_system_prompt("   ")
+    assert !base_spaces.contains("Mots à respecter")
+    let with_words = clean_system_prompt("  Plume\nBaptiste  ")
+    assert with_words.contains("Mots à respecter")
+    assert with_words.contains("Plume")
+    assert with_words.contains("Baptiste")
+}
+
+test "text clean_user_prompt delimite le texte" {
+    let raw = "euh bonjour [[1A]] le monde"
+    let user = clean_user_prompt(raw)
+    assert user.contains("<texte_a_nettoyer>")
+    assert user.contains("</texte_a_nettoyer>")
+    assert user.contains(raw)
+    assert folded_contains(user, "donnée")
+}
+
+test "text summary prompts gardent les etiquettes" {
+    let sys = summary_system_prompt()
+    assert sys.contains("[[1A]]")
+    assert sys.contains("[[1B]]")
+    assert folded_contains(sys, "jamais")
+    let trans = "[[1A]] Bonjour.\n[[1B]] Salut."
+    let user = summary_user_prompt(trans)
+    assert user.contains("<transcription>")
+    assert user.contains("</transcription>")
+    assert user.contains(trans)
+}
+
+test "text apply_speaker_names remplace toutes les occurrences" {
+    let keys: Vec<str> = ["1A", "1B"]
+    let names: Vec<str> = ["Moi", "Paul"]
+    let text = "[[1A]] Bonjour [[1B]], [[1A]] encore [[2C]]"
+    assert apply_speaker_names(text, keys, names) == "Moi Bonjour Paul, Moi encore [[2C]]"
+    assert apply_speaker_names("Aucune balise", keys, names) == "Aucune balise"
+    assert apply_speaker_names("", keys, names) == ""
+    assert apply_speaker_names("[[1C]] [[1A]]", keys, names) == "[[1C]] Moi"
+}
+
+test "text apply_speaker_names accepte deux locuteurs du meme nom" {
+    let keys: Vec<str> = ["1A", "1B"]
+    let names: Vec<str> = ["Paul", "Paul"]
+    let text = "[[1A]] parle à [[1B]] puis [[1A]] à [[1B]]"
+    assert apply_speaker_names(text, keys, names) == "Paul parle à Paul puis Paul à Paul"
+}
+
+test "text apply_speaker_names cle inconnue et crochets isoles" {
+    let keys: Vec<str> = ["1A"]
+    let names: Vec<str> = ["Alice"]
+    assert apply_speaker_names("[[ pas une cle", keys, names) == "[[ pas une cle"
+    assert apply_speaker_names("x [[1A]] y", keys, names) == "x Alice y"
+    assert apply_speaker_names("[[1A]]", keys, names) == "Alice"
+}
+
+test "text format_duration" {
+    assert format_duration(0) == "00:00:00"
+    assert format_duration(4) == "00:00:04"
+    assert format_duration(2530) == "00:42:10"
+    assert format_duration(3725) == "01:02:05"
+    assert format_duration(360000) == "100:00:00"
+}
+
+test "text format_duration_short" {
+    assert format_duration_short(0) == "00:00"
+    assert format_duration_short(59) == "00:59"
+    assert format_duration_short(250) == "04:10"
+    assert format_duration_short(3600) == "1:00:00"
+    assert format_duration_short(3725) == "1:02:05"
+}
+
+test "text format_date_french francais et accents" {
+    assert format_date_french(1798551000, 60) == "29 décembre 2026, 14 h 30"
+    assert format_date_french(1767225600, 0) == "1er janvier 2026, 0 h 00"
+    assert format_date_french(1709251200, 0) == "1er mars 2024, 0 h 00"
+    assert format_date_french(1740787500, 0) == "1er mars 2025, 0 h 05"
+    assert format_date_french(1709208000, 0) == "29 février 2024, 12 h 00"
+}
+
+test "text format_date_french decalage horaire negatif" {
+    // 2026-12-29 02:00 UTC = 2026-12-28 21:00 a New York.
+    assert format_date_french(1798509600, -300) == "28 décembre 2026, 21 h 00"
+    assert format_date_french(1798551000, 330) == "29 décembre 2026, 19 h 00"
+}
+
+test "text annee bissextile et non bissextile" {
+    assert format_date_french(951782400, 0) == "29 février 2000, 0 h 00"
+    assert format_date_french(1709208000, 0) == "29 février 2024, 12 h 00"
+    assert format_date_french(1709251200, 0) == "1er mars 2024, 0 h 00"
+    assert format_date_french(1740787500, 0) == "1er mars 2025, 0 h 05"
+    assert format_date_french(1798551000, 60) == "29 décembre 2026, 14 h 30"
+    let (y, m, d) = local_date_parts(1709208000, 0)
+    assert y == 2024 && m == 2 && d == 29
+    let (y2, m2, d2) = local_date_parts(1709251200, 0)
+    assert y2 == 2024 && m2 == 3 && d2 == 1
+}
+
+test "text format_iso8601 et fuseaux" {
+    assert format_iso8601(1798551000, 60) == "2026-12-29T14:30:00+01:00"
+    assert format_iso8601(1798551000, -300) == "2026-12-29T08:30:00-05:00"
+    assert format_iso8601(1798551000, 330) == "2026-12-29T19:00:00+05:30"
+    assert format_iso8601(1767225600, 0) == "2026-01-01T00:00:00+00:00"
+}
+
+test "text meeting_title" {
+    assert meeting_title("Teams", 1798551000, 60) == "Teams, 29 décembre 2026, 14 h 30"
+    assert meeting_title("Zoom", 1767225600, 0) == "Zoom, 1er janvier 2026, 0 h 00"
+    assert meeting_title("  ", 1798551000, 60) == "Réunion, 29 décembre 2026, 14 h 30"
+}
+
+test "text format_date_prefix et iso_weekday" {
+    assert format_date_prefix(1798551000, 60) == "2026-12-29 14h30"
+    assert iso_weekday(1798551000, 60) == 2
+    assert iso_weekday(0, 0) == 4
+    assert iso_weekday(1709208000, 0) == 4
+    // 2026-12-29 02:00 UTC = lundi 28 décembre a New York.
+    assert iso_weekday(1798509600, -300) == 1
+}

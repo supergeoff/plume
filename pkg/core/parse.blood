@@ -1,0 +1,322 @@
+namespace core
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ParseError {
+    NotJson,
+    MissingText,
+    MissingSegments,
+    NoSpeakers,
+}
+
+pub struct TaskInfo {
+    pub id: str,
+    pub status: core.TaskStatus,
+    pub progress_pct: u64,
+    pub has_output: bool,
+    pub output: str,
+    pub error_code: str,
+    pub error_message: str,
+    pub created_at_s: u64,
+    pub completed_at_s: u64,
+    pub expires_at_s: u64,
+    pub duration_ms: u64,
+}
+
+priv fn json_u64(v: std.json.Value) -> u64 {
+    if v.as_u64() is .Some(n) {
+        n
+    } else if v.as_f64() is .Some(f) {
+        std.num.max(f, 0.0).round().to_u64()
+    } else {
+        0u64
+    }
+}
+
+priv fn value_f64(v: std.json.Value) -> f64 {
+    if v.as_f64() is .Some(f) {
+        f
+    } else if v.as_i64() is .Some(n) {
+        n.to_f64()
+    } else if v.as_u64() is .Some(n) {
+        n.to_f64()
+    } else {
+        0.0
+    }
+}
+
+priv fn value_str(v: std.json.Value) -> str {
+    if v.as_str() is .Some(s) {
+        s
+    } else {
+        ""
+    }
+}
+
+fn unwrap_output(root: std.json.Value, depth: u64) -> std.json.Value {
+    if depth < 4 && root.is_object() {
+        if root.get_view("output") is .Some(inner) {
+            if inner.is_object() || inner.is_array() {
+                return unwrap_output(inner, depth + 1)
+            }
+            if inner.as_str() is .Some(raw) {
+                let trimmed = std.text.trim(raw)
+                if trimmed.len() > 0 && (std.text.starts_with(trimmed, "{") || std.text.starts_with(trimmed, "[")) {
+                    let redone: Option<std.json.Value> = try { .Some(std.json.Value.parse(trimmed)?) } catch { std.json.Bad { .. } => .None }
+                    if redone is .Some(parsed) {
+                        return unwrap_output(parsed, depth + 1)
+                    }
+                }
+            }
+        }
+    }
+    root.clone()
+}
+
+pub fn parse_dictation_text(body: str) -> Result<str, ParseError> {
+    let trimmed = std.text.trim(body)
+    if trimmed.len() == 0 {
+        return .Err(.MissingText)
+    }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    match parsed {
+        .Some(root) => {
+            if root.is_object() {
+                if root.get_view("text") is .Some(t) {
+                    if t.as_str() is .Some(s) {
+                        .Ok(s)
+                    } else {
+                        .Err(.MissingText)
+                    }
+                } else {
+                    .Err(.MissingText)
+                }
+            } else if root.is_str() {
+                .Ok(value_str(root))
+            } else {
+                .Err(.NotJson)
+            }
+        },
+        .None => .Ok(trimmed.clone()),
+    }
+}
+
+fn collect_segments(mut out: Vec<core.Segment>, arr: std.json.Value) {
+    let count = arr.len()
+    for i in 0..count {
+        if arr.at_view(i) is .Some(item) {
+            if item.is_object() {
+                let start_s = if item.get_view("start") is .Some(v) { value_f64(v.to_owned()) } else { 0.0 }
+                let end_s = if item.get_view("end") is .Some(v) { value_f64(v.to_owned()) } else { 0.0 }
+                let speaker = if item.get_view("speaker") is .Some(v) { value_str(v.to_owned()) } else { "" }
+                let text = if item.get_view("text") is .Some(v) { value_str(v.to_owned()) } else { "" }
+                let start_ms = std.num.max(start_s * 1000.0, 0.0).round().to_u64()
+                let end_ms = std.num.max(end_s * 1000.0, 0.0).round().to_u64()
+                out.push(core.Segment { start_ms, end_ms, speaker, text })
+            }
+        }
+    }
+}
+
+pub fn parse_diarized(body: str) -> Result<Vec<core.Segment>, ParseError> {
+    let trimmed = std.text.trim(body)
+    if trimmed.len() == 0 {
+        return .Err(.NotJson)
+    }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    let root_value = match parsed {
+        .Some(v) => v,
+        .None => return .Err(.NotJson),
+    }
+    let root = unwrap_output(root_value, 0)
+
+    let segments: Vec<core.Segment> = []
+    if root.is_array() {
+        collect_segments(mut segments, root)
+    } else if root.is_object() {
+        if root.get_view("segments") is .Some(segs) {
+            if segs.is_array() {
+                collect_segments(mut segments, segs.to_owned())
+            }
+        }
+    } else {
+        return .Err(.NotJson)
+    }
+
+    if segments.len() > 0 {
+        return .Ok(segments)
+    }
+
+    if root.is_object() {
+        if root.get_view("text") is .Some(t) {
+            if t.as_str() is .Some(raw) {
+                if raw.len() > 0 {
+                    let seg = core.Segment { start_ms: 0u64, end_ms: 0u64, speaker: "", text: raw }
+                    segments.push(seg)
+                    return .Ok(segments)
+                }
+            }
+        }
+    }
+
+    .Err(.MissingSegments)
+}
+
+pub fn has_speakers(segments: [core.Segment]) -> bool {
+    for seg in segments {
+        if seg.speaker.len() > 0 {
+            return true
+        }
+    }
+    false
+}
+
+fn lower_ascii_internal(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = std.text.byte(s, i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn status_from_str(s: str) -> core.TaskStatus {
+    let low = lower_ascii_internal(s)
+    if low == "queued" {
+        core.TaskStatus.Queued
+    } else if low == "in_progress" || low == "running" || low == "processing" {
+        core.TaskStatus.InProgress
+    } else if low == "completed" || low == "complete" || low == "succeeded" {
+        core.TaskStatus.Completed
+    } else if low == "failed" || low == "error" {
+        core.TaskStatus.Failed
+    } else if low == "cancelled" || low == "canceled" {
+        core.TaskStatus.Cancelled
+    } else {
+        core.TaskStatus.Queued
+    }
+}
+
+pub fn parse_task(body: str) -> Result<TaskInfo, ParseError> {
+    let trimmed = std.text.trim(body)
+    if trimmed.len() == 0 {
+        return .Err(.NotJson)
+    }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    let root = match parsed {
+        .Some(v) => v,
+        .None => return .Err(.NotJson),
+    }
+    if !root.is_object() {
+        return .Err(.NotJson)
+    }
+
+    let id = if root.get_view("id") is .Some(v) { value_str(v.to_owned()) } else { "" }
+    let status: core.TaskStatus = if root.get_view("status") is .Some(v) {
+        status_from_str(value_str(v.to_owned()))
+    } else {
+        core.TaskStatus.Queued
+    }
+    let progress_pct = if root.get_view("progress") is .Some(v) {
+        let p = value_f64(v.to_owned())
+        if p <= 1.0 {
+            std.num.min(std.num.max(p, 0.0) * 100.0, 100.0).round().to_u64()
+        } else {
+            std.num.min(std.num.max(p, 0.0), 100.0).round().to_u64()
+        }
+    } else {
+        0u64
+    }
+
+    let has_output = false
+    let output = ""
+    if root.get_view("output") is .Some(ov) {
+        if !ov.is_null() {
+            if ov.is_str() {
+                let s = value_str(ov.to_owned())
+                output = s
+                has_output = output.len() > 0
+            } else {
+                output = std.json.Value.encode(ov.to_owned())
+                has_output = output.len() > 0
+            }
+        }
+    }
+
+    let error_code = ""
+    let error_message = ""
+    if root.get_view("error") is .Some(ev) {
+        if ev.is_object() {
+            if ev.get_view("code") is .Some(c) {
+                error_code = value_str(c.to_owned())
+            }
+            if ev.get_view("message") is .Some(m) {
+                error_message = value_str(m.to_owned())
+            }
+        } else if ev.is_str() {
+            error_message = value_str(ev.to_owned())
+        }
+    }
+
+    let created_at_s = if root.get_view("created_at") is .Some(v) { json_u64(v.to_owned()) } else { 0u64 }
+    let completed_at_s = if root.get_view("completed_at") is .Some(v) { json_u64(v.to_owned()) } else { 0u64 }
+    let expires_at_s = if root.get_view("expires_at") is .Some(v) { json_u64(v.to_owned()) } else { 0u64 }
+    let duration_ms = if root.get_view("duration") is .Some(v) {
+        std.num.max(value_f64(v.to_owned()) * 1000.0, 0.0).round().to_u64()
+    } else if root.get_view("duration_ms") is .Some(v) {
+        json_u64(v.to_owned())
+    } else {
+        0u64
+    }
+
+    .Ok(TaskInfo {
+        id,
+        status,
+        progress_pct,
+        has_output,
+        output,
+        error_code,
+        error_message,
+        created_at_s,
+        completed_at_s,
+        expires_at_s,
+        duration_ms,
+    })
+}
+
+pub fn parse_chat_content(body: str) -> Result<str, ParseError> {
+    let trimmed = std.text.trim(body)
+    if trimmed.len() == 0 {
+        return .Err(.NotJson)
+    }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(trimmed)?) } catch { std.json.Bad { .. } => .None }
+    let root = match parsed {
+        .Some(v) => v,
+        .None => return .Err(.NotJson),
+    }
+    if !root.is_object() {
+        return .Err(.NotJson)
+    }
+    if root.get_view("choices") is .Some(choices) {
+        if choices.is_array() && choices.len() > 0 {
+            if choices.at_view(0) is .Some(first) {
+                if first.get_view("message") is .Some(msg) {
+                    if msg.get_view("content") is .Some(content) {
+                        if content.as_str() is .Some(s) {
+                            return .Ok(s)
+                        }
+                        return .Err(.MissingText)
+                    }
+                }
+            }
+        }
+    }
+    .Err(.MissingText)
+}
+
+pub fn is_task_expired(task: TaskInfo, now_s: u64) -> bool {
+    task.expires_at_s != 0u64 && now_s >= task.expires_at_s
+}

@@ -1,0 +1,160 @@
+namespace core
+
+priv fn speakers_test_seg(start: u64, end: u64, speaker: str, text: str) -> core.Segment {
+    core.Segment { start_ms: start, end_ms: end, speaker: speaker.clone(), text: text.clone() }
+}
+
+test "speakers extract ordre de premiere apparition" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 1000, "B", "un"),
+        speakers_test_seg(1000, 2000, "A", "deux"),
+        speakers_test_seg(2000, 3000, "B", "trois"),
+        speakers_test_seg(3000, 4000, "", "sans locuteur"),
+        speakers_test_seg(4000, 5000, "C", "quatre"),
+        speakers_test_seg(5000, 6000, "A", "cinq"),
+    ]
+    let sps = extract_speakers(segs)
+    assert sps.len() == 3
+    assert sps[0].label == "B" && sps[0].name == "B"
+    assert sps[1].label == "A" && sps[1].name == "A"
+    assert sps[2].label == "C" && sps[2].name == "C"
+}
+
+test "speakers extract ignore les segments sans locuteur" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 1000, "", "seul"),
+        speakers_test_seg(1000, 2000, "", "encore"),
+    ]
+    let sps = extract_speakers(segs)
+    assert sps.len() == 0
+}
+
+test "speakers rename et retour au label" {
+    let sps: Vec<core.Speaker> = [
+        core.Speaker { label: "A", name: "A" },
+        core.Speaker { label: "B", name: "B" },
+    ]
+    let r1 = rename_speaker(sps, "A", "Moi")
+    assert r1[0].label == "A" && r1[0].name == "Moi"
+    assert r1[1].label == "B" && r1[1].name == "B"
+    let r2 = rename_speaker(r1, "B", "")
+    assert r2[1].name == "B"
+    let r3 = rename_speaker(r1, "B", "   ")
+    assert r3[1].name == "B"
+    let r4 = rename_speaker(r1, "A", "")
+    assert r4[0].name == "A"
+    let r5 = rename_speaker(r1, "Z", "Inconnu")
+    assert r5.len() == 2
+    assert r5[0].name == "Moi" && r5[1].name == "B"
+}
+
+test "speakers deux locuteurs peuvent avoir le meme nom" {
+    let sps: Vec<core.Speaker> = [
+        core.Speaker { label: "A", name: "A" },
+        core.Speaker { label: "B", name: "B" },
+    ]
+    let r1 = rename_speaker(sps, "A", "Paul")
+    let r2 = rename_speaker(r1, "B", "Paul")
+    assert r2.len() == 2
+    assert r2[0].name == "Paul" && r2[1].name == "Paul"
+    assert display_name(r2, "A") == "Paul"
+    assert display_name(r2, "B") == "Paul"
+    assert display_name(r2, "C") == "C"
+    assert display_name(sps, "A") == "A"
+}
+
+test "speakers detect_me_label sans piste systeme reste aux lettres" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 3000, "A", "bonjour"),
+        speakers_test_seg(3000, 6000, "B", "salut"),
+    ]
+    let sps = extract_speakers(segs)
+    let mic: Vec<f32> = [0.2, 0.2, 0.2, 0.001, 0.001, 0.001]
+    let sys: Vec<f32> = [0.001, 0.001, 0.001, 0.2, 0.2, 0.2]
+    assert detect_me_label(sps, segs, mic, sys, 1000, false) == Option.None
+}
+
+test "speakers detect_me_label locuteur net au micro" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 3000, "A", "bonjour"),
+        speakers_test_seg(3000, 6000, "B", "salut"),
+    ]
+    let sps = extract_speakers(segs)
+    let mic: Vec<f32> = [0.2, 0.2, 0.2, 0.001, 0.001, 0.001]
+    let sys: Vec<f32> = [0.001, 0.001, 0.001, 0.2, 0.2, 0.2]
+    let lab = detect_me_label(sps, segs, mic, sys, 1000, true)
+    assert lab == Option.Some("A")
+}
+
+test "speakers detect_me_label doute entre deux candidats proches" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 3000, "A", "bonjour"),
+        speakers_test_seg(3000, 6000, "B", "salut"),
+    ]
+    let sps = extract_speakers(segs)
+    let mic: Vec<f32> = [0.2, 0.2, 0.2, 0.19, 0.19, 0.19]
+    let sys: Vec<f32> = [0.001, 0.001, 0.001, 0.001, 0.001, 0.001]
+    assert detect_me_label(sps, segs, mic, sys, 1000, true) == Option.None
+}
+
+test "speakers detect_me_label dominance nette sur un second plus faible" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 3000, "A", "bonjour"),
+        speakers_test_seg(3000, 6000, "B", "salut"),
+    ]
+    let sps = extract_speakers(segs)
+    let mic: Vec<f32> = [0.2, 0.2, 0.2, 0.05, 0.05, 0.05]
+    let sys: Vec<f32> = [0.001, 0.001, 0.001, 0.001, 0.001, 0.001]
+    assert detect_me_label(sps, segs, mic, sys, 1000, true) == Option.Some("A")
+}
+
+test "speakers detect_me_label systeme non muet refuse" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 3000, "A", "bonjour"),
+    ]
+    let sps = extract_speakers(segs)
+    let mic: Vec<f32> = [0.2, 0.2, 0.2]
+    let sys: Vec<f32> = [0.05, 0.05, 0.05]
+    assert detect_me_label(sps, segs, mic, sys, 1000, true) == Option.None
+}
+
+test "speakers detect_me_label micro inactif refuse" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 3000, "A", "bonjour"),
+    ]
+    let sps = extract_speakers(segs)
+    let mic: Vec<f32> = [0.001, 0.001, 0.001]
+    let sys: Vec<f32> = [0.0, 0.0, 0.0]
+    assert detect_me_label(sps, segs, mic, sys, 1000, true) == Option.None
+}
+
+test "speakers detect_me_label majorite des interventions" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 2000, "A", "bonjour"),
+        speakers_test_seg(2000, 3000, "A", "silence"),
+    ]
+    let sps = extract_speakers(segs)
+    let mic: Vec<f32> = [0.2, 0.2, 0.0]
+    let sys: Vec<f32> = [0.0, 0.0, 0.0]
+    assert detect_me_label(sps, segs, mic, sys, 1000, true) == Option.Some("A")
+
+    let segs2: Vec<core.Segment> = [
+        speakers_test_seg(0, 2000, "A", "bonjour"),
+        speakers_test_seg(2000, 4000, "A", "silence"),
+    ]
+    let sps2 = extract_speakers(segs2)
+    let mic2: Vec<f32> = [0.2, 0.2, 0.0, 0.0]
+    let sys2: Vec<f32> = [0.0, 0.0, 0.0, 0.0]
+    assert detect_me_label(sps2, segs2, mic2, sys2, 1000, true) == Option.None
+}
+
+test "speakers detect_me_label ignore les segments sans locuteur" {
+    let segs: Vec<core.Segment> = [
+        speakers_test_seg(0, 1000, "", "musique"),
+        speakers_test_seg(1000, 4000, "A", "bonjour"),
+    ]
+    let sps: Vec<core.Speaker> = [core.Speaker { label: "A", name: "A" }]
+    let mic: Vec<f32> = [0.9, 0.2, 0.2, 0.2]
+    let sys: Vec<f32> = [0.9, 0.0, 0.0, 0.0]
+    assert detect_me_label(sps, segs, mic, sys, 1000, true) == Option.Some("A")
+}

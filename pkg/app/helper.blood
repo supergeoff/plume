@@ -1,0 +1,509 @@
+/// Client du helper natif `plume-native` : requêtes JSON lines, réponses et événements.
+/// Le helper tourne dans un enfant `spawn_io` rangé dans une boîte `std.hot` (identifiée par
+/// un `u64`), ce qui permet à l'état de l'application de rester `Storable`.
+namespace app
+
+/// Processus helper : l'enfant linéaire et les octets en attente d'une fin de ligne.
+pub struct HelperProc {
+    pub child: std.sys.IoChild
+    pub pending: std.bytes.Bytes
+}
+
+/// Réponse ou événement décodé d'une ligne du helper.
+pub struct Resp {
+    pub id: i64 = -1i64
+    pub ok: bool = false
+    pub error: str = ""
+    pub message: str = ""
+    pub event: str = ""
+    pub raw: str = ""
+}
+
+// --- Base64 (corps HTTP binaire) ---
+
+pub fn base64_encode(bytes: [u8]) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i + 3u64 <= bytes.len() {
+        let b0 = bytes[i].to_u64()
+        let b1 = bytes[i + 1u64].to_u64()
+        let b2 = bytes[i + 2u64].to_u64()
+        out.push_byte(alphabet.byte((b0 >> 2u64) & 63u64))
+        out.push_byte(alphabet.byte(((b0 & 3u64) << 4u64) | ((b1 >> 4u64) & 15u64)))
+        out.push_byte(alphabet.byte(((b1 & 15u64) << 2u64) | ((b2 >> 6u64) & 3u64)))
+        out.push_byte(alphabet.byte(b2 & 63u64))
+        i += 3u64
+    }
+    let rest = bytes.len() - i
+    if rest == 1u64 {
+        let b0 = bytes[i].to_u64()
+        out.push_byte(alphabet.byte((b0 >> 2u64) & 63u64))
+        out.push_byte(alphabet.byte(((b0 & 3u64) << 4u64)))
+        out.push_byte(61u8)
+        out.push_byte(61u8)
+    } else if rest == 2u64 {
+        let b0 = bytes[i].to_u64()
+        let b1 = bytes[i + 1u64].to_u64()
+        out.push_byte(alphabet.byte((b0 >> 2u64) & 63u64))
+        out.push_byte(alphabet.byte(((b0 & 3u64) << 4u64) | ((b1 >> 4u64) & 15u64)))
+        out.push_byte(alphabet.byte((b1 & 15u64) << 2u64))
+        out.push_byte(61u8)
+    }
+    out.into_str() ?? ""
+}
+
+// --- Construction des requêtes ---
+
+pub fn jstr(s: str) -> str {
+    "\"${core.json_escape(s)}\""
+}
+
+fn req_head(id: u64, cmd: str) -> str {
+    "{\"id\":${id},\"cmd\":\"${cmd}\""
+}
+
+pub fn req_ping(id: u64) -> str {
+    "${req_head(id, "ping")}}"
+}
+
+pub fn req_permissions_status(id: u64) -> str {
+    "${req_head(id, "permissions.status")}}"
+}
+
+pub fn req_permissions_request(id: u64, kind: str) -> str {
+    "${req_head(id, "permissions.request")},\"kind\":${jstr(kind)}}"
+}
+
+pub fn req_open_settings(id: u64, pane: str) -> str {
+    "${req_head(id, "open_settings")},\"pane\":${jstr(pane)}}"
+}
+
+pub fn req_keychain_get(id: u64, service: str, account: str) -> str {
+    "${req_head(id, "keychain.get")},\"service\":${jstr(service)},\"account\":${jstr(account)}}"
+}
+
+pub fn req_keychain_set(id: u64, service: str, account: str, secret: str) -> str {
+    "${req_head(id, "keychain.set")},\"service\":${jstr(service)},\"account\":${jstr(account)},\"secret\":${jstr(secret)}}"
+}
+
+pub fn req_keychain_delete(id: u64, service: str, account: str) -> str {
+    "${req_head(id, "keychain.delete")},\"service\":${jstr(service)},\"account\":${jstr(account)}}"
+}
+
+fn headers_json(headers: [(str, str)]) -> str {
+    let out = "{"
+    let i = 0u64
+    while i < headers.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(jstr(headers[i].0))
+        out.push(":")
+        out.push(jstr(headers[i].1))
+        i += 1u64
+    }
+    out.push("}")
+    out
+}
+
+/// Requête HTTP avec un corps texte (encodé en base64) ou vide.
+pub fn req_http(
+    id: u64,
+    method: str,
+    url: str,
+    headers: [(str, str)],
+    body: str,
+    timeout_s: u64,
+) -> str {
+    let head = "${req_head(id, "http.request")},\"method\":${jstr(method)},\"url\":${jstr(url)},\"headers\":${headers_json(headers)},\"timeout_s\":${timeout_s}"
+    if body.is_empty() {
+        return "${head}}"
+    }
+    let bytes = std.bytes.of_str(body)
+    "${head},\"body_base64\":${jstr(base64_encode(bytes.view_of()))}}"
+}
+
+/// Partie de formulaire multipart : soit une valeur texte, soit un fichier.
+pub struct MultipartPart {
+    pub name: str = ""
+    pub value: str = ""
+    pub filename: str = ""
+    pub path: str = ""
+    pub content_type: str = ""
+}
+
+pub fn multipart_text(name: str, value: str) -> MultipartPart {
+    MultipartPart { name: name.clone(), value: value.clone() }
+}
+
+pub fn multipart_file(name: str, filename: str, path: str, content_type: str) -> MultipartPart {
+    MultipartPart { name: name.clone(), filename: filename.clone(), path: path.clone(), content_type: content_type.clone() }
+}
+
+fn multipart_parts_json(parts: [MultipartPart]) -> str {
+    let out = "["
+    let i = 0u64
+    while i < parts.len() {
+        if i > 0u64 { out.push(",") }
+        let p = parts[i]
+        if p.path.is_empty() {
+            out.push("{\"name\":${jstr(p.name)},\"value\":${jstr(p.value)}}")
+        } else {
+            out.push("{\"name\":${jstr(p.name)},\"filename\":${jstr(p.filename)},\"path\":${jstr(p.path)},\"content_type\":${jstr(p.content_type)}}")
+        }
+        i += 1u64
+    }
+    out.push("]")
+    out
+}
+
+/// Requête HTTP multipart : le helper assemble le corps dans un fichier temporaire et
+/// envoie le fichier sans le charger en RAM.
+pub fn req_http_multipart(
+    id: u64,
+    method: str,
+    url: str,
+    headers: [(str, str)],
+    boundary: str,
+    parts: [MultipartPart],
+    timeout_s: u64,
+) -> str {
+    "${req_head(id, "http.request")},\"method\":${jstr(method)},\"url\":${jstr(url)},\"headers\":${headers_json(headers)},\"timeout_s\":${timeout_s},\"multipart\":{\"boundary\":${jstr(boundary)},\"parts\":${multipart_parts_json(parts)}}}"
+}
+
+pub fn req_audio_inputs(id: u64) -> str {
+    "${req_head(id, "audio.inputs")}}"
+}
+
+pub fn req_record_start(
+    id: u64,
+    session_dir: str,
+    mic_enabled: bool,
+    system_enabled: bool,
+    mic_uid: str,
+) -> str {
+    "${req_head(id, "record.start")},\"session_dir\":${jstr(session_dir)},\"mic_enabled\":${if mic_enabled { "true" } else { "false" }},\"system_enabled\":${if system_enabled { "true" } else { "false" }},\"mic_uid\":${jstr(mic_uid)}}"
+}
+
+pub fn req_record_stop(id: u64) -> str {
+    "${req_head(id, "record.stop")}}"
+}
+
+pub fn req_detect_start(id: u64) -> str {
+    "${req_head(id, "detect.start")}}"
+}
+
+pub fn req_detect_stop(id: u64) -> str {
+    "${req_head(id, "detect.stop")}}"
+}
+
+pub fn req_hotkey_register(id: u64, slot: str, key_code: u32, modifiers: u32) -> str {
+    "${req_head(id, "hotkey.register")},\"slot\":${jstr(slot)},\"key_code\":${key_code},\"modifiers\":${modifiers}}"
+}
+
+pub fn req_hotkey_unregister(id: u64, slot: str) -> str {
+    "${req_head(id, "hotkey.unregister")},\"slot\":${jstr(slot)}}"
+}
+
+pub fn req_escape_monitor(id: u64, enabled: bool) -> str {
+    "${req_head(id, "escape.monitor")},\"enabled\":${if enabled { "true" } else { "false" }}}"
+}
+
+pub fn req_paste_text(id: u64, text: str) -> str {
+    "${req_head(id, "paste.text")},\"text\":${jstr(text)}}"
+}
+
+pub fn req_clipboard_set_text(id: u64, text: str) -> str {
+    "${req_head(id, "clipboard.set_text")},\"text\":${jstr(text)}}"
+}
+
+pub fn req_clipboard_get_text(id: u64) -> str {
+    "${req_head(id, "clipboard.get_text")}}"
+}
+
+pub fn req_pill_show(id: u64) -> str {
+    "${req_head(id, "pill.show")}}"
+}
+
+pub fn req_pill_update(id: u64, level: f32, duration_ms: u64, text: str) -> str {
+    let lvl = if level < 0.0f32 { 0.0f32 } else if level > 1.0f32 { 1.0f32 } else { level }
+    "${req_head(id, "pill.update")},\"level\":${lvl},\"duration_ms\":${duration_ms},\"text\":${jstr(text)}}"
+}
+
+pub fn req_pill_hide(id: u64) -> str {
+    "${req_head(id, "pill.hide")}}"
+}
+
+pub fn req_prevent_sleep(id: u64, enabled: bool) -> str {
+    "${req_head(id, "prevent_sleep")},\"enabled\":${if enabled { "true" } else { "false" }}}"
+}
+
+pub fn req_import_audio(id: u64, src_path: str, dst_pcm_path: str) -> str {
+    "${req_head(id, "import_audio")},\"src_path\":${jstr(src_path)},\"dst_pcm_path\":${jstr(dst_pcm_path)}}"
+}
+
+pub fn req_sound_play(id: u64, kind: str) -> str {
+    "${req_head(id, "sound.play")},\"kind\":${jstr(kind)}}"
+}
+
+// --- Lecture des réponses ---
+
+pub fn parse_resp(line: str) -> Resp {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(line)?) } catch { std.json.Bad { .. } => .None }
+    match parsed {
+        .Some(v) => {
+            let id = match v.get_view("id") {
+                .Some(x) => x.as_i64() ?? -1i64
+                .None => -1i64
+            }
+            let ev = match v.get_view("event") {
+                .Some(x) => x.as_str() ?? ""
+                .None => ""
+            }
+            let ok = match v.get_view("ok") {
+                .Some(x) => x.as_bool() ?? false
+                .None => false
+            }
+            let err = match v.get_view("error") {
+                .Some(x) => x.as_str() ?? ""
+                .None => ""
+            }
+            let msg = match v.get_view("message") {
+                .Some(x) => x.as_str() ?? ""
+                .None => ""
+            }
+            Resp { id: id, ok: ok, error: err, message: msg, event: ev, raw: line.clone() }
+        }
+        .None => Resp { raw: line.clone() }
+    }
+}
+
+/// Extrait une chaîne d'un objet JSON de réponse (`""` si absente).
+pub fn resp_str(line: str, key: str) -> str {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(line)?) } catch { std.json.Bad { .. } => .None }
+    match parsed {
+        .Some(v) => match v.get_view(key) {
+            .Some(x) => x.as_str() ?? ""
+            .None => ""
+        }
+        .None => ""
+    }
+}
+
+pub fn resp_u64(line: str, key: str) -> u64 {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(line)?) } catch { std.json.Bad { .. } => .None }
+    match parsed {
+        .Some(v) => match v.get_view(key) {
+            .Some(x) => x.as_u64() ?? 0u64
+            .None => 0u64
+        }
+        .None => 0u64
+    }
+}
+
+pub fn resp_bool(line: str, key: str) -> bool {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(line)?) } catch { std.json.Bad { .. } => .None }
+    match parsed {
+        .Some(v) => match v.get_view(key) {
+            .Some(x) => x.as_bool() ?? false
+            .None => false
+        }
+        .None => false
+    }
+}
+
+// --- Cycle de vie du processus helper ---
+
+fn consume_child(move h: HelperProc) needs { std.sys.Process } {
+    let HelperProc { child, pending } = move h
+    let _ = pending
+    child.close_stdin()
+    let gone = try {
+        match child.wait_within(1_000_000_000u64)? {
+            .Some(_) => true
+            .None => false
+        }
+    } catch { std.sys.IoError { .. } => false }
+    let _ = gone
+    child.abort()
+}
+
+/// Lance le helper avec le programme donné. Rend 0 si le lancement échoue.
+pub fn helper_start_program(program: str) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = []
+    helper_start_with(program, args)
+}
+
+/// Lance un programme avec des arguments (utilisé par les tests).
+pub fn helper_start_with(program: str, args: Vec<str>) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let cmd = std.sys.Command {
+        program: program.clone()
+        args: args.clone()
+        cwd: ""
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Capture
+        timeout_ns: 0u64
+    }
+    let spawned: Option<std.sys.IoChild> = try { .Some(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?) } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("plume: échec de lancement du helper ${program}")
+            .None
+        }
+    }
+    match move spawned {
+        .Some(child) => {
+            let boxed = std.hot.try_box_new<HelperProc>(HelperProc {
+                child: move child
+                pending: std.bytes.Bytes.new()
+            })
+            match move boxed {
+                .Ok(raw) => raw
+                .Err(h) => {
+                    consume_child(move h)
+                    0u64
+                }
+            }
+        }
+        .None => 0u64
+    }
+}
+
+/// Lance le helper natif de Plume.
+pub fn helper_start() -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, Native } {
+    helper_start_program(helper_path())
+}
+
+/// Envoie une ligne JSON (sans saut de ligne) au helper. Rend `false` si l'écriture échoue.
+pub fn helper_send(raw: u64, line: str) -> bool {
+    if raw == 0u64 { return false }
+    let text = "${line}\n"
+    let bytes = std.bytes.of_str(text)
+    let ok = std.hot.try_with_box_mut<HelperProc, bool>(raw, |mut h| {
+        match (try h.child.write_all(bytes.view_of())) {
+            .Ok { .. } => true
+            .Err { .. } => false
+        }
+    })
+    ok ?? false
+}
+
+/// Lit tout ce qui est disponible sur stdout et rend les lignes complètes.
+pub fn helper_poll(raw: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    if raw == 0u64 { return lines }
+    std.hot.try_with_box_mut<HelperProc, Vec<str>>(raw, |mut h| {
+        let chunk = std.bytes.Bytes.new()
+        let reading = true
+        while reading {
+            let before = chunk.len()
+            let got = try { h.child.read_stdout_within(mut chunk, 0u64)? } catch {
+                std.sys.IoError { .. } => 0u64
+            }
+            if got == 0u64 || chunk.len() == before { break }
+            if got < 4096u64 { break }
+        }
+        if chunk.len() > 0u64 {
+            h.pending.push_bytes(chunk.view_of())
+        }
+        let out: Vec<str> = []
+        let start = 0u64
+        let i = 0u64
+        let total = h.pending.len()
+        let bytes = h.pending.view_of()
+        while i < total {
+            if bytes[i] == 10u8 {
+                let end = if i > start && bytes[i - 1u64] == 13u8 { i - 1u64 } else { i }
+                let slice = bytes[start..end]
+                let line = std.text.from_utf8_slice(slice) ?? ""
+                if !line.is_empty() { out.push(line) }
+                start = i + 1u64
+            }
+            i += 1u64
+        }
+        if start > 0u64 { h.pending.consume(start) }
+        out
+    }) ?? lines
+}
+
+/// Arrête proprement le helper (ferme stdin puis attend, tue après 1 s).
+pub fn helper_stop(raw: u64) needs { std.sys.Process } {
+    if raw == 0u64 { return }
+    match std.hot.try_box_take<HelperProc>(raw) {
+        .Some(h) => consume_child(move h)
+        .None => {}
+    }
+}
+
+test "helper base64 et requêtes JSON" {
+    assert base64_encode(std.bytes.of_str("f").view_of()) == "Zg=="
+    assert base64_encode(std.bytes.of_str("fo").view_of()) == "Zm8="
+    assert base64_encode(std.bytes.of_str("foo").view_of()) == "Zm9v"
+    assert base64_encode(std.bytes.of_str("Bonjour à tous").view_of()) == "Qm9uam91ciDDoCB0b3Vz"
+    assert req_ping(3u64) == "{\"id\":3,\"cmd\":\"ping\"}"
+    let r = req_permissions_request(4u64, "microphone")
+    assert r.contains("\"cmd\":\"permissions.request\"")
+    assert r.contains("\"kind\":\"microphone\"")
+    let h = req_http(5u64, "POST", "https://exemple.fr/v1/models", [("Authorization", "Bearer x"), ("Content-Type", "application/json")], "{\"a\":1}", 30u64)
+    assert h.contains("\"headers\":{\"Authorization\":\"Bearer x\",\"Content-Type\":\"application/json\"}")
+    assert h.contains("\"body_base64\":\"eyJhIjoxfQ==\"")
+    let g = req_http(6u64, "GET", "https://exemple.fr/v1/models", [], "", 10u64)
+    assert !g.contains("body_base64")
+    let mp = req_http_multipart(7u64, "POST", "https://exemple.fr/v1/audio/transcriptions", [("Authorization", "Bearer x")], "----plume-7", [
+        multipart_text("model", "dictee")
+        multipart_file("file", "audio.flac", "/tmp/a.flac", "audio/flac")
+    ], 60u64)
+    assert mp.contains("\"multipart\":{\"boundary\":\"----plume-7\",\"parts\":[")
+    assert mp.contains("{\"name\":\"model\",\"value\":\"dictee\"}")
+    assert mp.contains("{\"name\":\"file\",\"filename\":\"audio.flac\",\"path\":\"/tmp/a.flac\",\"content_type\":\"audio/flac\"}")
+    let rec = req_record_start(8u64, "/tmp/s", true, false, "uid-1")
+    assert rec.contains("\"mic_enabled\":true")
+    assert rec.contains("\"system_enabled\":false")
+    let pill = req_pill_update(9u64, 1.5f32, 4200u64, "Enregistrement")
+    assert pill.contains("\"level\":1")
+    assert pill.contains("\"duration_ms\":4200")
+}
+
+test "helper parse_resp et extraction" {
+    let r = parse_resp("{\"id\":12,\"ok\":true,\"version\":\"1.0\"}")
+    assert r.id == 12i64 && r.ok && r.error.is_empty() && r.event.is_empty()
+    let e = parse_resp("{\"id\":13,\"ok\":false,\"error\":\"hotkey_taken\",\"message\":\"pris\"}")
+    assert !e.ok && e.error == "hotkey_taken" && e.message == "pris"
+    let ev = parse_resp("{\"event\":\"record_levels\",\"elapsed_ms\":1200,\"mic_level\":0.25,\"system_level\":0.75}")
+    assert ev.event == "record_levels" && ev.id == -1i64 && !ev.ok
+    assert resp_u64(ev.raw, "elapsed_ms") == 1200u64
+    assert resp_str(ev.raw, "event") == "record_levels"
+    assert resp_bool("{\"ok\":true}", "ok")
+    assert resp_str("{\"value\":null}", "value") == ""
+    assert resp_str("pas du json", "x") == ""
+}
+
+test "helper dialogue avec un faux processus" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-helper")?
+        defer td.close_quiet()
+        let raw = helper_start_program("/bin/cat")
+        assert raw != 0u64
+        assert helper_send(raw, req_ping(21u64))
+        let lines: Vec<str> = []
+        let timer = std.time.Timer.start()
+        while lines.len() == 0u64 && timer.elapsed_ms() < 2000u64 {
+            lines = helper_poll(raw)
+        }
+        assert lines.len() == 1u64
+        assert lines[0] == req_ping(21u64)
+        helper_stop(raw)
+            }
+}
+
+/// Écrit un fichier texte de façon atomique (remplace le contenu).
+pub fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.bytes.of_str(text)
+    match (try std.sys.Fs.write_atomic(path, bytes.view_of())) {
+        .Ok { .. } => true
+        .Err { .. } => false
+    }
+}
+
+/// Lit un fichier texte, ou `""` s'il est absent ou illisible.
+pub fn read_text_file(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}

@@ -1,0 +1,208 @@
+namespace core
+
+@derive(std.Eq, std.Show)
+pub struct FlacMetaError { pub message: str }
+
+priv struct MetaBlock {
+    typ: u8,
+    body: Vec<u8>,
+}
+
+fn read_u32_le(data: [u8], at: u64) -> Option<u64> {
+    if at + 4u64 > data.len() {
+        return .None
+    }
+    let b0 = data[at].to_u64()
+    let b1 = data[at + 1u64].to_u64()
+    let b2 = data[at + 2u64].to_u64()
+    let b3 = data[at + 3u64].to_u64()
+    .Some(b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64))
+}
+
+fn push_u32_le(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte((v & 255u64).to_u8())
+    out.push_byte(((v >> 8u64) & 255u64).to_u8())
+    out.push_byte(((v >> 16u64) & 255u64).to_u8())
+    out.push_byte(((v >> 24u64) & 255u64).to_u8())
+}
+
+fn read_vorbis(body: [u8]) -> (str, Vec<str>) {
+    if body.len() < 8u64 {
+        return ("plume", [])
+    }
+    let vendor_len = read_u32_le(body, 0u64) ?? 0u64
+    if 4u64 + vendor_len + 4u64 > body.len() {
+        return ("plume", [])
+    }
+    let vendor = if vendor_len > 0u64 {
+        std.text.from_utf8_lossy(body[4u64..4u64 + vendor_len])
+    } else {
+        ""
+    }
+    let count_pos = 4u64 + vendor_len
+    let count = read_u32_le(body, count_pos) ?? 0u64
+    let comments: Vec<str> = []
+    let at = count_pos + 4u64
+    for _ in 0..count {
+        let len = read_u32_le(body, at) ?? 0u64
+        let start = at + 4u64
+        if start > body.len() || len > body.len() - start {
+            break
+        }
+        let text = std.text.from_utf8_lossy(body[start..start + len])
+        comments.push(text)
+        at = start + len
+    }
+    (vendor, comments)
+}
+
+fn build_vorbis_body(vendor: str, comments: [str], nonce: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let vendor_bytes = std.bytes.Bytes.new()
+    vendor_bytes.push_str(vendor)
+    push_u32_le(mut out, vendor_bytes.len())
+    out.push_bytes(vendor_bytes.view_of())
+    let kept: Vec<str> = []
+    for c in comments {
+        if !std.text.starts_with(c, "PLUME_NONCE=") {
+            kept.push(c.clone())
+        }
+    }
+    push_u32_le(mut out, kept.len() + 1u64)
+    for c in kept {
+        let cb = std.bytes.Bytes.new()
+        cb.push_str(c)
+        push_u32_le(mut out, cb.len())
+        out.push_bytes(cb.view_of())
+    }
+    let nc = std.bytes.Bytes.new()
+    nc.push_str("PLUME_NONCE=")
+    nc.push_str(nonce)
+    push_u32_le(mut out, nc.len())
+    out.push_bytes(nc.view_of())
+    out.into_vec()
+}
+
+fn has_flac_magic(data: [u8]) -> bool {
+    data.len() >= 4u64
+        && data[0] == 102u8
+        && data[1] == 76u8
+        && data[2] == 97u8
+        && data[3] == 67u8
+}
+
+pub fn insert_nonce(flac_bytes: [u8], nonce: str) -> Vec<u8> fails { FlacMetaError } {
+    if !has_flac_magic(flac_bytes) {
+        fail FlacMetaError { message: "Fichier FLAC invalide : magie fLaC absente" }
+    }
+    let blocks: Vec<MetaBlock> = []
+    let pos = 4u64
+    let ended = false
+    while !ended {
+        if pos + 4u64 > flac_bytes.len() {
+            fail FlacMetaError { message: "Métadonnées FLAC tronquées" }
+        }
+        let header = flac_bytes[pos]
+        let is_last = (header & 128u8) != 0u8
+        let typ = header & 127u8
+        let len = (flac_bytes[pos + 1u64].to_u64() << 16u64)
+            | (flac_bytes[pos + 2u64].to_u64() << 8u64)
+            | flac_bytes[pos + 3u64].to_u64()
+        let body_start = pos + 4u64
+        if len > flac_bytes.len() - body_start {
+            fail FlacMetaError { message: "Bloc de métadonnées FLAC tronqué" }
+        }
+        let body_end = body_start + len
+        let body = flac_bytes[body_start..body_end].to_vec()
+        blocks.push(MetaBlock { typ, body })
+        pos = body_end
+        if is_last {
+            ended = true
+        }
+    }
+    let audio_start = pos
+
+    let vendor = "plume"
+    let comments: Vec<str> = []
+    for i in 0..blocks.len() {
+        if blocks[i].typ == 4u8 {
+            let parsed = read_vorbis(blocks[i].body.view_of())
+            if parsed.0.len() > 0u64 {
+                vendor = parsed.0
+            }
+            comments = parsed.1
+            break
+        }
+    }
+    let new_body = build_vorbis_body(vendor, comments, nonce)
+
+    let insert_at = if blocks.len() > 0u64 { 1u64 } else { 0u64 }
+    let final_blocks: Vec<MetaBlock> = []
+    for i in 0..blocks.len() {
+        if i == insert_at {
+            final_blocks.push(MetaBlock { typ: 4u8, body: new_body.clone() })
+        }
+        if blocks[i].typ != 4u8 {
+            final_blocks.push(MetaBlock { typ: blocks[i].typ, body: blocks[i].body.clone() })
+        }
+    }
+    if insert_at >= blocks.len() {
+        final_blocks.push(MetaBlock { typ: 4u8, body: new_body })
+    }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("fLaC")
+    for i in 0..final_blocks.len() {
+        let last = i + 1u64 == final_blocks.len()
+        let header = final_blocks[i].typ | (if last { 128u8 } else { 0u8 })
+        out.push_byte(header)
+        let l = final_blocks[i].body.len()
+        out.push_byte(((l >> 16u64) & 255u64).to_u8())
+        out.push_byte(((l >> 8u64) & 255u64).to_u8())
+        out.push_byte((l & 255u64).to_u8())
+        out.push_bytes(final_blocks[i].body.view_of())
+    }
+    out.push_bytes(flac_bytes[audio_start..])
+    out.into_vec()
+}
+
+pub fn read_nonce(flac_bytes: [u8]) -> Option<str> {
+    if !has_flac_magic(flac_bytes) {
+        return .None
+    }
+    let pos = 4u64
+    loop {
+        if pos + 4u64 > flac_bytes.len() {
+            return .None
+        }
+        let header = flac_bytes[pos]
+        let is_last = (header & 128u8) != 0u8
+        let typ = header & 127u8
+        let len = (flac_bytes[pos + 1u64].to_u64() << 16u64)
+            | (flac_bytes[pos + 2u64].to_u64() << 8u64)
+            | flac_bytes[pos + 3u64].to_u64()
+        let body_start = pos + 4u64
+        if len > flac_bytes.len() - body_start {
+            return .None
+        }
+        let body_end = body_start + len
+        if typ == 4u8 {
+            let body = flac_bytes[body_start..body_end]
+            let (_, comments) = read_vorbis(body)
+            for c in comments {
+                if std.text.starts_with(c, "PLUME_NONCE=") {
+                    return .Some(c[12u64..].clone())
+                }
+            }
+        }
+        pos = body_end
+        if is_last {
+            break
+        }
+    }
+    .None
+}
+
+pub fn nonce_for_attempt(meeting_id: u64, attempt: u64, now_s: u64) -> str {
+    "m${meeting_id}-a${attempt}-${now_s}"
+}

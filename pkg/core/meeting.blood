@@ -1,0 +1,160 @@
+namespace core
+
+@derive(Copy, std.Eq, std.Show)
+pub enum SendDecision {
+    RetryAfter { delay_ms: u64 },
+    Halt { kind: core.ErrorKind },
+    ResendAudio,
+}
+
+pub fn send_error_decision(kind: core.ErrorKind, attempt: u32) -> SendDecision {
+    match kind {
+        .TaskExpired => .ResendAudio,
+        .Unauthorized | .FileRejected | .PayloadTooLarge | .BadRequest | .ModelUnknown | .IncompatibleFormat | .None => .Halt { kind },
+        _ => {
+            if core.is_retryable(kind) {
+                .RetryAfter { delay_ms: core.backoff_delay_ms(attempt) }
+            } else {
+                .Halt { kind }
+            }
+        },
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub enum PollDecision {
+    Wait,
+    Done,
+    ResendAudio,
+    Failed { message: str },
+    Halted { kind: core.ErrorKind },
+}
+
+pub fn poll_decision(task: TaskInfo, now_s: u64, output_format: str) -> PollDecision {
+    let _ = output_format
+    match task.status {
+        .Queued | .InProgress => .Wait,
+        .Completed => {
+            if core.is_task_expired(task, now_s) {
+                .ResendAudio
+            } else if std.text.trim(task.output).len() == 0u64 {
+                .ResendAudio
+            } else {
+                .Done
+            }
+        },
+        .Failed => {
+            let message = if task.error_message.len() > 0u64 {
+                task.error_message.clone()
+            } else {
+                "Échec de la transcription"
+            }
+            .Failed { message }
+        },
+        .Cancelled => {
+            let message = if task.error_message.len() > 0u64 {
+                task.error_message.clone()
+            } else {
+                "Transcription annulée"
+            }
+            .Failed { message }
+        },
+    }
+}
+
+pub fn missing_task_decision(has_audio: bool) -> PollDecision {
+    if has_audio {
+        .ResendAudio
+    } else {
+        .Failed { message: "Audio introuvable pour renvoyer la transcription" }
+    }
+}
+
+pub fn summary_tag(part: u64, label: str) -> str {
+    "[[${part}${label}]]"
+}
+
+pub struct TaggedPart {
+    pub part: u64,
+    pub segments: Vec<core.Segment>,
+}
+
+pub fn tagged_transcription(blocks: [TaggedPart]) -> str {
+    let chunks: Vec<str> = []
+    for block in blocks {
+        let lines: Vec<str> = []
+        for seg in block.segments {
+            if std.text.trim(seg.text).len() > 0u64 {
+                let tag = summary_tag(block.part, seg.speaker)
+                lines.push("${tag} ${seg.text}")
+            }
+        }
+        if lines.len() > 0u64 {
+            chunks.push(std.text.join(lines, "\n"))
+        }
+    }
+    std.text.join(chunks, "\n\n")
+}
+
+pub fn apply_summary_names(summary: str, keys: [str], names: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    let len = summary.len()
+    let i = 0u64
+    while i < len {
+        let b = std.text.byte(summary, i)
+        if b == 91u8 && i + 1u64 < len && std.text.byte(summary, i + 1u64) == 91u8 {
+            let j = i + 2u64
+            let close = len + 1u64
+            while j + 1u64 < len {
+                if std.text.byte(summary, j) == 93u8 && std.text.byte(summary, j + 1u64) == 93u8 {
+                    close = j
+                    break
+                }
+                j += 1u64
+            }
+            if close <= len {
+                let key = summary[i + 2u64..close]
+                let replacement: Option<str> = .None
+                for k in 0..keys.len() {
+                    if keys[k] == key && k < names.len() {
+                        replacement = .Some(names[k].clone())
+                        break
+                    }
+                }
+                if replacement is .Some(name) {
+                    out.push_str(name)
+                    i = close + 2u64
+                } else {
+                    out.push_byte(b)
+                    i += 1u64
+                }
+            } else {
+                out.push_byte(b)
+                i += 1u64
+            }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    out.into_str_lossy()
+}
+
+pub fn meeting_status_label(recording: bool, waiting: bool, halted: bool, progress_pct: u64, exported: bool, conflict: bool) -> str {
+    if recording {
+        "Enregistrement"
+    } else if halted {
+        "Transcription arrêtée"
+    } else if waiting {
+        "En attente du serveur"
+    } else if progress_pct < 100u64 {
+        let pct = std.num.min(progress_pct, 100u64)
+        "Transcription ${pct} %"
+    } else if conflict {
+        "Nouvelle version exportée"
+    } else if exported {
+        "Exportée"
+    } else {
+        "Transcription terminée"
+    }
+}

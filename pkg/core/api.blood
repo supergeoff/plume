@@ -1,0 +1,223 @@
+namespace core
+
+/// Champs multipart d'une requête de transcription, dans l'ordre d'écriture.
+pub fn build_transcription_fields(model: str, response_format: str, background: bool, language: str, prompt: str) -> Vec<(str, str)> {
+    let fields: Vec<(str, str)> = []
+    fields.push(("model", model.clone()))
+    fields.push(("response_format", response_format.clone()))
+    if background {
+        fields.push(("background", "true"))
+    }
+    if std.text.trim(language).len() > 0 {
+        fields.push(("language", language.clone()))
+    }
+    if std.text.trim(prompt).len() > 0 {
+        fields.push(("prompt", prompt.clone()))
+    }
+    fields
+}
+
+fn strip_trailing_slash(base_url: str) -> str {
+    let s = base_url.clone()
+    while s.len() > 1 && std.text.ends_with(s, "/") {
+        s = s[0..s.len() - 1].clone()
+    }
+    s
+}
+
+pub fn transcriptions_url(base_url: str) -> str {
+    "${strip_trailing_slash(base_url)}/audio/transcriptions"
+}
+
+pub fn task_url(base_url: str, task_id: str, response_format: str) -> str {
+    let base = "${strip_trailing_slash(base_url)}/audio/transcriptions/${task_id}"
+    if response_format.len() > 0 {
+        "${base}?response_format=${response_format}"
+    } else {
+        base
+    }
+}
+
+pub fn models_url(base_url: str) -> str {
+    "${strip_trailing_slash(base_url)}/models"
+}
+
+pub fn chat_completions_url(base_url: str) -> str {
+    "${strip_trailing_slash(base_url)}/chat/completions"
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = std.text.byte(s, i)
+        if b == 34u8 {
+            out.push_str("\\\"")
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else if b == 8u8 {
+            out.push_str("\\b")
+        } else if b == 9u8 {
+            out.push_str("\\t")
+        } else if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 12u8 {
+            out.push_str("\\f")
+        } else if b == 13u8 {
+            out.push_str("\\r")
+        } else if b < 32u8 {
+            let hex = "0123456789abcdef"
+            out.push_str("\\u00")
+            out.push_byte(std.text.byte(hex, (b >> 4).to_u64()))
+            out.push_byte(std.text.byte(hex, (b & 15u8).to_u64()))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+pub fn build_chat_body(model: str, system: str, user: str) -> str {
+    "{\"model\":\"${json_escape(model)}\",\"messages\":[{\"role\":\"system\",\"content\":\"${json_escape(system)}\"},{\"role\":\"user\",\"content\":\"${json_escape(user)}\"}]}"
+}
+
+pub fn multipart_boundary(seed: u64) -> str {
+    "----plume-${seed}"
+}
+
+pub fn build_multipart_body(boundary: str, fields: [(str, str)], file_field: str, filename: str, file_bytes: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for field in fields {
+        out.push_str("--")
+        out.push_str(boundary)
+        out.push_str("\r\n")
+        out.push_str("Content-Disposition: form-data; name=\"")
+        out.push_str(field.0)
+        out.push_str("\"\r\n\r\n")
+        out.push_str(field.1)
+        out.push_str("\r\n")
+    }
+    out.push_str("--")
+    out.push_str(boundary)
+    out.push_str("\r\n")
+    out.push_str("Content-Disposition: form-data; name=\"")
+    out.push_str(file_field)
+    out.push_str("\"; filename=\"")
+    out.push_str(filename)
+    out.push_str("\"\r\n")
+    out.push_str("Content-Type: audio/flac\r\n\r\n")
+    out.push_bytes(file_bytes)
+    out.push_str("\r\n--")
+    out.push_str(boundary)
+    out.push_str("--\r\n")
+    out.into_vec()
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ErrorKind {
+    None,
+    Unreachable,
+    Unauthorized,
+    ModelUnknown,
+    IncompatibleFormat,
+    TaskExpired,
+    FileRejected,
+    PayloadTooLarge,
+    RateLimited,
+    ServerError,
+    BadRequest,
+}
+
+fn lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = std.text.byte(s, i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn body_mentions_model(body: str) -> bool {
+    let low = lower_ascii(body)
+    std.text.contains(low, "model_not_found")
+        || std.text.contains(low, "model not found")
+        || std.text.contains(low, "does not exist")
+        || std.text.contains(low, "unknown model")
+        || std.text.contains(low, "invalid model")
+        || std.text.contains(low, "no such model")
+        || std.text.contains(low, "model_unavailable")
+}
+
+pub fn classify_http_status(status: u16, body: str, server: core.ServerKind) -> ErrorKind {
+    if status == 0u16 {
+        .Unreachable
+    } else if status >= 200u16 && status < 300u16 {
+        .None
+    } else if status == 401u16 || status == 403u16 {
+        .Unauthorized
+    } else if status == 404u16 {
+        if body_mentions_model(body) {
+            .ModelUnknown
+        } else if server is .OpenAiCompatible {
+            .ModelUnknown
+        } else {
+            .TaskExpired
+        }
+    } else if status == 413u16 {
+        .PayloadTooLarge
+    } else if status == 429u16 {
+        .RateLimited
+    } else if status == 400u16 {
+        let low = lower_ascii(body)
+        if std.text.contains(low, "incompatible_response_format") {
+            .IncompatibleFormat
+        } else if body_mentions_model(body) {
+            .ModelUnknown
+        } else {
+            .FileRejected
+        }
+    } else if status >= 500u16 && status < 600u16 {
+        .ServerError
+    } else {
+        .BadRequest
+    }
+}
+
+pub fn is_retryable(kind: ErrorKind) -> bool {
+    kind is .Unreachable | .RateLimited | .ServerError
+}
+
+pub fn backoff_delay_ms(attempt: u32) -> u64 {
+    if attempt == 0u32 {
+        5_000u64
+    } else if attempt == 1u32 {
+        15_000u64
+    } else if attempt == 2u32 {
+        30_000u64
+    } else if attempt == 3u32 {
+        60_000u64
+    } else if attempt == 4u32 {
+        120_000u64
+    } else {
+        300_000u64
+    }
+}
+
+pub fn halt_reason_label(kind: ErrorKind) -> str {
+    match kind {
+        .Unauthorized => "Clé refusée par le serveur audio",
+        .FileRejected => "Fichier refusé par le serveur audio",
+        .PayloadTooLarge => "Fichier trop volumineux pour le serveur",
+        .BadRequest => "Requête refusée par le serveur audio",
+        .ModelUnknown => "Modèle inconnu sur le serveur audio",
+        .IncompatibleFormat => "Format de réponse non pris en charge par le serveur audio",
+        .TaskExpired => "Tâche expirée sur le serveur audio",
+        .Unreachable => "Serveur audio injoignable",
+        .RateLimited => "Trop de requêtes envoyées au serveur audio",
+        .ServerError => "Erreur du serveur audio",
+        .None => "",
+    }
+}

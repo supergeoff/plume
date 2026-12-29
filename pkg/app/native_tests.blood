@@ -1,0 +1,19 @@
+namespace app
+
+test "version du module natif" {
+    provide { Native } {
+        assert native_version() == "0.1.0"
+    }
+}
+
+test "file d'actions : quit puis vide" {
+    provide { Native, std.mem.Arena } {
+        native_quit()
+        let buf: [u8] = std.slice.new<u8>(64u64, 0u8)
+        let n: i64 = native_poll_action(mut buf)
+        assert n == 9i64
+        assert (std.text.from_utf8_slice(buf[0u64..9u64]) ?? "") == "dock:quit"
+        assert native_poll_action(mut buf) == -1i64
+        assert native_poll_action_str() is .None
+    }
+}

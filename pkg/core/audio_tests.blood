@@ -1,0 +1,146 @@
+namespace core
+
+priv fn at_pcm(vals: [i32]) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(vals.len() * 2u64)
+    for v in vals {
+        let x = v.to_i64()
+        let u = if x < 0i64 { (x + 65536i64).to_u64() } else { x.to_u64() }
+        out.push((u & 255u64).to_u8())
+        out.push(((u >> 8u64) & 255u64).to_u8())
+    }
+    out
+}
+
+priv fn at_sample(pcm: [u8], i: u64) -> i64 {
+    std.bytes.load_i16_le(pcm, i * 2u64).to_i64()
+}
+
+test "audio mix mono sature et gere des longueurs differentes" {
+    let mic = at_pcm([1000, -1000, 32767, -32760])
+    let sys = at_pcm([500, 2000, 1000, -100, 1234])
+    let mixed = mix_16k_mono(mic.view_of(), sys.view_of())
+    assert mixed.len() == 10u64
+    assert at_sample(mixed.view_of(), 0u64) == 1500i64
+    assert at_sample(mixed.view_of(), 1u64) == 1000i64
+    assert at_sample(mixed.view_of(), 2u64) == 32767i64
+    assert at_sample(mixed.view_of(), 3u64) == -32768i64
+    assert at_sample(mixed.view_of(), 4u64) == 1234i64
+    let empty: Vec<u8> = []
+    assert mix_16k_mono(empty.view_of(), empty.view_of()).len() == 0u64
+}
+
+test "audio niveaux rms et crete" {
+    let empty: Vec<u8> = []
+    assert rms_level(empty.view_of()) == 0.0f32
+    assert peak_level(empty.view_of()) == 0.0f32
+    let half = at_pcm([16384, 16384, 16384, 16384])
+    let r = rms_level(half.view_of())
+    assert r > 0.49f32 && r < 0.51f32
+    let p = peak_level(half.view_of())
+    assert p > 0.49f32 && p < 0.51f32
+    let extreme = at_pcm([-32768, 0])
+    assert peak_level(extreme.view_of()) == 1.0f32
+}
+
+test "audio duree pcm et fenetres" {
+    assert pcm_duration_ms(32000u64, 16000u64) == 1000u64
+    assert pcm_duration_ms(100u64, 16000u64) == 3u64
+    assert pcm_duration_ms(32000u64, 0u64) == 0u64
+    let vals = Vec.with_capacity<i32>(320)
+    for _ in 0..160 {
+        vals.push(16384)
+    }
+    for _ in 0..160 {
+        vals.push(0)
+    }
+    let pcm = at_pcm(vals.view_of())
+    let windows = rms_windows(pcm.view_of(), 10u64, 16000u64)
+    assert windows.len() == 2u64
+    assert windows[0] > 0.49f32 && windows[0] < 0.51f32
+    assert windows[1] == 0.0f32
+    let partial = at_pcm([16384, 16384, 16384, 16384, 16384, 16384])
+    let w2 = rms_windows(partial.view_of(), 10u64, 16000u64)
+    assert w2.len() == 1u64
+    let empty: Vec<u8> = []
+    assert rms_windows(empty.view_of(), 10u64, 16000u64).len() == 0u64
+}
+
+test "audio find_split_sample trouve un silence connu et borne" {
+    let sr = 1000u64
+    let total = 2000u64
+    let vals = Vec.with_capacity<i32>(total)
+    for i in 0..total {
+        if i >= 800u64 && i < 1000u64 {
+            vals.push(0)
+        } else {
+            vals.push(10000)
+        }
+    }
+    let pcm = at_pcm(vals.view_of())
+    let split = find_split_sample(pcm.view_of(), 1000u64, 400u64, sr)
+    assert split == 800u64
+    let short = at_pcm([100, 200, 300, 400])
+    assert find_split_sample(short.view_of(), 1000u64, 400u64, sr) == 4u64
+}
+
+test "audio chunk_plan decoupe une reunion longue dans les silences" {
+    let sr = 16u64
+    let max_s = 7200u64
+    let max_samples = max_s * sr
+    let total = 345600u64
+    let vals = Vec.with_capacity<i32>(total)
+    let silences = [115100u64, 230000u64, 344900u64]
+    for i in 0..total {
+        let quiet = false
+        for s in silences {
+            if i >= s && i < s + 300u64 {
+                quiet = true
+            }
+        }
+        if quiet {
+            vals.push(0)
+        } else {
+            vals.push(5000)
+        }
+    }
+    let pcm = at_pcm(vals.view_of())
+    let plan = chunk_plan(total, max_s, sr, pcm.view_of(), 30u64)
+    assert plan.len() == 4u64
+    assert plan[0].0 == 0u64
+    assert plan[0].1 == 115100u64
+    assert plan[1].0 == 115100u64 && plan[1].1 == 230000u64
+    assert plan[2].0 == 230000u64 && plan[2].1 == 344900u64
+    assert plan[3].0 == 344900u64 && plan[3].1 == total
+    for i in 0..plan.len() {
+        let start = plan[i].0
+        let end = plan[i].1
+        assert end > start && end - start <= max_samples
+        if i > 0u64 {
+            assert plan[i - 1u64].1 == start
+        }
+    }
+    let short = at_pcm([1, 2, 3, 4])
+    let short_plan = chunk_plan(4u64, 7200u64, sr, short.view_of(), 30u64)
+    assert short_plan.len() == 1u64 && short_plan[0].0 == 0u64 && short_plan[0].1 == 4u64
+}
+
+test "audio encode_flac_16k produit un flac verifiable" {
+    let vals = Vec.with_capacity<i32>(1000)
+    for i in 0..1000u64 {
+        vals.push(((i * 37u64) % 4000u64).to_i32() - 2000i32)
+    }
+    let pcm = at_pcm(vals.view_of())
+    let bytes = encode_flac_16k(pcm.view_of())?
+    let info = flac.probe(bytes.view_of())?
+    assert info.format == flac.Format { sample_rate: 16000u32, channels: 1u8, bits_per_sample: 16u8 }
+    assert info.samples_per_channel == 1000u64
+    let audio = flac.decode(bytes.view_of(), pcm.len())?
+    assert std.bytes.eq(audio.pcm_le.view_of(), pcm.view_of())
+    let failed = try {
+        let _x = encode_flac_16k([])?
+        false
+    } catch {
+        AudioError { .. } => true,
+    }
+    assert failed
+}

@@ -1,0 +1,129 @@
+namespace core
+
+test "settings validate_server_url https normalisation" {
+    assert validate_server_url("https://exemple.fr/v1") == .Ok("https://exemple.fr/v1")
+    assert validate_server_url("  https://exemple.fr/v1  ") == .Ok("https://exemple.fr/v1")
+    assert validate_server_url("https://exemple.fr/v1/") == .Ok("https://exemple.fr/v1")
+    assert validate_server_url("https://exemple.fr/v1//") == .Ok("https://exemple.fr/v1")
+    assert validate_server_url("https://exemple.fr/api/v1/") == .Ok("https://exemple.fr/api/v1")
+    assert validate_server_url("HTTPS://Exemple.fr/v1/") == .Ok("https://Exemple.fr/v1")
+    assert validate_server_url("https://exemple.fr:8443/v1") == .Ok("https://exemple.fr:8443/v1")
+}
+
+test "settings validate_server_url refuse http public" {
+    assert validate_server_url("http://exemple.fr/v1") == .Err(UrlError.HttpsRequired)
+    assert validate_server_url("http://172.32.0.1/v1") == .Err(UrlError.HttpsRequired)
+    assert validate_server_url("http://172.15.0.1/v1") == .Err(UrlError.HttpsRequired)
+    assert validate_server_url("http://localhost.evil.com/v1") == .Err(UrlError.HttpsRequired)
+    assert validate_server_url("http://127.evil.com/v1") == .Err(UrlError.HttpsRequired)
+}
+
+test "settings validate_server_url accepte les adresses locales en http" {
+    assert validate_server_url("http://localhost/v1") == .Ok("http://localhost/v1")
+    assert validate_server_url("http://localhost:8080/v1") == .Ok("http://localhost:8080/v1")
+    assert validate_server_url("http://127.0.0.1/v1") == .Ok("http://127.0.0.1/v1")
+    assert validate_server_url("http://127.0.0.1:9000/v1/") == .Ok("http://127.0.0.1:9000/v1")
+    assert validate_server_url("http://[::1]:9000/v1") == .Ok("http://[::1]:9000/v1")
+    assert validate_server_url("http://10.1.2.3/v1") == .Ok("http://10.1.2.3/v1")
+    assert validate_server_url("http://192.168.1.20/v1") == .Ok("http://192.168.1.20/v1")
+    assert validate_server_url("http://172.16.0.1/v1") == .Ok("http://172.16.0.1/v1")
+    assert validate_server_url("http://172.20.5.5/v1") == .Ok("http://172.20.5.5/v1")
+    assert validate_server_url("http://172.31.255.1/v1") == .Ok("http://172.31.255.1/v1")
+    assert validate_server_url("http://monpc.local/v1") == .Ok("http://monpc.local/v1")
+    assert validate_server_url("http://LOCALHOST/v1") == .Ok("http://LOCALHOST/v1")
+}
+
+test "settings validate_server_url erreurs vides malformees et /v1" {
+    assert validate_server_url("") == .Err(UrlError.Empty)
+    assert validate_server_url("   ") == .Err(UrlError.Empty)
+    assert validate_server_url("exemple.fr/v1") == .Err(UrlError.Malformed)
+    assert validate_server_url("ftp://exemple.fr/v1") == .Err(UrlError.Malformed)
+    assert validate_server_url("https://") == .Err(UrlError.Malformed)
+    assert validate_server_url("https:///v1") == .Err(UrlError.Malformed)
+    assert validate_server_url("https://exemple .fr/v1") == .Err(UrlError.Malformed)
+    assert validate_server_url("https://exemple.fr") == .Err(UrlError.MustEndWithV1)
+    assert validate_server_url("https://exemple.fr/") == .Err(UrlError.MustEndWithV1)
+    assert validate_server_url("https://exemple.fr/v10") == .Err(UrlError.MustEndWithV1)
+    assert validate_server_url("https://exemple.fr/api/v1/x") == .Err(UrlError.MustEndWithV1)
+    assert validate_server_url("https://exemple.fr/v1?x=1") == .Err(UrlError.MustEndWithV1)
+    assert validate_server_url("http://192.168.1.1") == .Err(UrlError.MustEndWithV1)
+}
+
+test "settings normalisation de cle sans exposer la cle" {
+    assert normalize_key_input("  sk-abc123  ") == "sk-abc123"
+    assert normalize_key_input("Bearer sk-abc123") == "sk-abc123"
+    assert normalize_key_input("bearer sk-abc123") == "sk-abc123"
+    assert normalize_key_input("BEARER   sk-abc123 ") == "sk-abc123"
+    assert normalize_key_input("sk-abc123 Bearer") == "sk-abc123 Bearer"
+    assert normalize_key_input("") == ""
+    let key = normalize_key_input("Bearer sk-secret")
+    assert !key.starts_with("Bearer")
+    assert key == "sk-secret"
+    assert auth_header_value("  sk-abc123  ") == "Bearer sk-abc123"
+    assert auth_header_value("Bearer sk-abc123") == "Bearer sk-abc123"
+    assert auth_header_value("bearer sk-abc123") == "Bearer sk-abc123"
+}
+
+test "settings classify_http_failure" {
+    assert classify_http_failure(401, "", ServerKind.Dictee) == TestOutcome.KeyRefused
+    assert classify_http_failure(403, "forbidden", ServerKind.OpenAiCompatible) == TestOutcome.KeyRefused
+    assert classify_http_failure(404, "not found", ServerKind.Dictee) == TestOutcome.ModelUnknown
+    assert classify_http_failure(400, "{\"error\":\"model_not_found\"}", ServerKind.OpenAiCompatible) == TestOutcome.ModelUnknown
+    assert classify_http_failure(400, "The model does not exist", ServerKind.OpenAiCompatible) == TestOutcome.ModelUnknown
+    assert classify_http_failure(500, "unknown model xyz", ServerKind.OpenAiCompatible) == TestOutcome.ModelUnknown
+    assert classify_http_failure(400, "fichier refuse", ServerKind.Dictee) == TestOutcome.BadRequest
+    assert classify_http_failure(500, "boom", ServerKind.Dictee) == TestOutcome.ServerError
+    assert classify_http_failure(503, "indisponible", ServerKind.OpenAiCompatible) == TestOutcome.ServerError
+    assert classify_http_failure(0, "", ServerKind.Dictee) == TestOutcome.Unreachable
+    assert classify_http_failure(200, "{}", ServerKind.Dictee) == TestOutcome.Ok
+}
+
+test "settings test_outcome_label" {
+    assert test_outcome_label(TestOutcome.Ok) == "Connecté"
+    assert test_outcome_label(TestOutcome.NoSpeakers) == "Modèle sans locuteurs"
+    assert test_outcome_label(TestOutcome.KeyRefused) == "Clé refusée"
+    assert test_outcome_label(TestOutcome.ModelUnknown) == "Modèle inconnu"
+    assert test_outcome_label(TestOutcome.Unreachable) == "Serveur injoignable"
+    assert test_outcome_label(TestOutcome.ServerError) == "Erreur du serveur"
+    assert test_outcome_label(TestOutcome.BadRequest) == "Requête refusée"
+}
+
+test "settings parse_models_list ordre et doublons" {
+    let body = "{\"object\":\"list\",\"data\":[{\"id\":\"gpt-4o\",\"object\":\"model\"},{\"id\":\"claude-sonnet\"},{\"id\":\"gpt-4o\"},{\"id\":\"mistral\"}]}"
+    let models = parse_models_list(body)
+    assert models.len() == 3
+    assert models[0] == "gpt-4o"
+    assert models[1] == "claude-sonnet"
+    assert models[2] == "mistral"
+    assert parse_models_list("{\"data\":[]}").len() == 0
+    assert parse_models_list("{}").len() == 0
+    assert parse_models_list("pas du json").len() == 0
+    assert parse_models_list("{\"data\":[{\"object\":\"model\"},{\"id\":\"ok\"}]}") == ["ok"]
+}
+
+test "settings bounded_list filtre accents casse et borne" {
+    let values: Vec<str> = ["gpt-4o", "claude-sonnet", "Gémini", "mistral"]
+    let r1 = bounded_list(values, "gemini", 10)
+    assert r1.len() == 1
+    assert r1[0] == "Gémini"
+    let r2 = bounded_list(values, "CLAUDE", 10)
+    assert r2.len() == 1
+    assert r2[0] == "claude-sonnet"
+    let r3 = bounded_list(values, "", 2)
+    assert r3.len() == 2
+    assert r3[0] == "gpt-4o" && r3[1] == "claude-sonnet"
+    assert bounded_list(values, "", 0).len() == 0
+    assert bounded_list(values, "zzz", 10).len() == 0
+    let r4 = bounded_list(values, "e", 10)
+    // gpt-4o non, claude-sonnet oui, Gémini oui, mistral non.
+    assert r4.len() == 2
+    assert r4[0] == "claude-sonnet" && r4[1] == "Gémini"
+}
+
+test "settings permission_label" {
+    assert permission_label(0) == "Non demandée"
+    assert permission_label(1) == "Refusée"
+    assert permission_label(2) == "Accordée"
+    assert permission_label(3) == "Restreinte"
+    assert permission_label(99) == "Inconnue"
+}

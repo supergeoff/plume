@@ -1,0 +1,271 @@
+namespace core
+
+priv fn detect_test_vec(app: DetectedApp) -> Vec<DetectedApp> {
+    let v = Vec.new<DetectedApp>()
+    v.push(DetectedApp {
+        bundle_id: app.bundle_id.clone(),
+        name: app.name.clone(),
+        pid: app.pid,
+        kind: app.kind.clone(),
+        label: app.label.clone(),
+    })
+    v
+}
+
+priv fn detect_test_teams() -> Vec<DetectedApp> {
+    detect_test_vec(classify_app("com.microsoft.teams2", "Microsoft Teams"))
+}
+
+priv fn detect_test_zoom() -> Vec<DetectedApp> {
+    detect_test_vec(classify_app("us.zoom.xos", "zoom.us"))
+}
+
+priv fn detect_test_none() -> Vec<DetectedApp> {
+    Vec.new<DetectedApp>()
+}
+
+test "detect classify les applications reconnues" {
+    let teams = classify_app("com.microsoft.teams", "Microsoft Teams")
+    assert teams.kind == "teams" && teams.label == "Teams" && teams.pid == 0
+    let teams2 = classify_app("com.microsoft.teams2", "Microsoft Teams")
+    assert teams2.kind == "teams" && teams2.label == "Teams"
+    assert teams2.bundle_id == "com.microsoft.teams2"
+    assert teams2.name == "Microsoft Teams"
+    let zoom = classify_app("us.zoom.xos", "zoom.us")
+    assert zoom.kind == "zoom" && zoom.label == "Zoom"
+    let webex = classify_app("com.cisco.webexmeetingsapp", "Webex")
+    assert webex.kind == "webex" && webex.label == "Webex"
+    let ft = classify_app("com.apple.FaceTime", "FaceTime")
+    assert ft.kind == "facetime" && ft.label == "FaceTime"
+    let slack = classify_app("com.tinyspeck.slackmacgap", "Slack")
+    assert slack.kind == "slack" && slack.label == "Slack"
+    let discord = classify_app("com.hnc.Discord", "Discord")
+    assert discord.kind == "discord" && discord.label == "Discord"
+}
+
+test "detect classify les navigateurs" {
+    let safari = classify_app("com.apple.Safari", "Safari")
+    assert safari.kind == "browser" && safari.label == "Safari"
+    let chrome = classify_app("com.google.Chrome", "Google Chrome")
+    assert chrome.kind == "browser" && chrome.label == "Chrome"
+    let edge = classify_app("com.microsoft.edgemac", "Microsoft Edge")
+    assert edge.kind == "browser" && edge.label == "Edge"
+    let firefox = classify_app("org.mozilla.firefox", "Firefox")
+    assert firefox.kind == "browser" && firefox.label == "Firefox"
+    let brave = classify_app("com.brave.Browser", "Brave Browser")
+    assert brave.kind == "browser" && brave.label == "Brave"
+    let arc = classify_app("company.thebrowser.Browser", "Arc")
+    assert arc.kind == "browser" && arc.label == "Arc"
+    let chromium = classify_app("org.chromium.Chromium", "Chromium")
+    assert chromium.kind == "browser" && chromium.label == "Chromium"
+}
+
+test "detect classify tout autre processus en other" {
+    let music = classify_app("com.apple.Music", "Music")
+    assert music.kind == "other" && music.label == "Music"
+    assert music.bundle_id == "com.apple.Music" && music.name == "Music"
+    let sansnom = classify_app("com.inconnu.app", "")
+    assert sansnom.kind == "other" && sansnom.label == "com.inconnu.app"
+    let par_nom = classify_app("", "Microsoft Teams")
+    assert par_nom.kind == "teams" && par_nom.label == "Teams"
+    let par_nom_web = classify_app("application.weird", "Zoom Workplace")
+    assert par_nom_web.kind == "zoom" && par_nom_web.label == "Zoom"
+}
+
+test "detect titre et actions de notification" {
+    assert notification_title("Teams") == "Teams utilise le micro"
+    assert notification_title("Chrome") == "Chrome utilise le micro"
+    let acts = notif_actions()
+    assert acts.len() == 3
+    assert acts[0] == "Enregistrer"
+    assert acts[1] == "Ignorer"
+    assert acts[2] == "Ne plus proposer"
+    assert NOTIF_ACTIONS[0] == "Enregistrer"
+    assert NOTIF_ACTIONS[1] == "Ignorer"
+    assert NOTIF_ACTIONS[2] == "Ne plus proposer"
+}
+
+test "detect processus autre ne declenche jamais rien" {
+    let d0 = Detector.new(3000)
+    let other = detect_test_vec(classify_app("com.apple.Music", "Music"))
+    let (d1, a1) = on_poll(d0, other, 0)
+    assert a1.len() == 0
+    let (d2, a2) = on_poll(d1, other, 5000)
+    assert a2.len() == 0
+    let (d3, a3) = on_poll(d2, other, 20000)
+    assert a3.len() == 0
+    let (d4, a4) = on_poll(d3, other, 30000)
+    assert a4.len() == 0
+}
+
+test "detect anti faux depart et notification unique" {
+    let d0 = Detector.new(3000)
+    let teams = detect_test_teams()
+    let (d1, a1) = on_poll(d0, teams, 0)
+    assert a1.len() == 0
+    let (d2, a2) = on_poll(d1, teams, 1000)
+    assert a2.len() == 0
+    let (d3, a3) = on_poll(d2, teams, 2999)
+    assert a3.len() == 0
+    let (d4, a4) = on_poll(d3, teams, 3000)
+    assert a4.len() == 1
+    assert a4[0] == DetectAction.Notify { app: classify_app("com.microsoft.teams2", "Microsoft Teams") }
+    // Une seule notification pour la reunion.
+    let (d5, a5) = on_poll(d4, teams, 4000)
+    assert a5.len() == 0
+    let (d6, a6) = on_poll(d5, teams, 6000)
+    assert a6.len() == 0
+    let (d7, a7) = on_poll(d6, teams, 12000)
+    assert a7.len() == 0
+}
+
+test "detect interruption remet le compteur a zero" {
+    let d0 = Detector.new(3000)
+    let teams = detect_test_teams()
+    let none = detect_test_none()
+    let (d1, a1) = on_poll(d0, teams, 0)
+    assert a1.len() == 0
+    let (d2, a2) = on_poll(d1, teams, 1000)
+    assert a2.len() == 0
+    // Interruption avant le seuil : remise a zero, aucune fin de session.
+    let (d3, a3) = on_poll(d2, none, 2000)
+    assert a3.len() == 0
+    let (d4, a4) = on_poll(d3, teams, 3000)
+    assert a4.len() == 0
+    let (d5, a5) = on_poll(d4, teams, 5500)
+    assert a5.len() == 0
+    let (d6, a6) = on_poll(d5, teams, 6000)
+    assert a6.len() == 1
+    assert a6[0] == DetectAction.Notify { app: classify_app("com.microsoft.teams2", "Microsoft Teams") }
+}
+
+test "detect fin de session apres rearm et nouvel appel plus tard" {
+    let d0 = Detector.new(3000)
+    let teams = detect_test_teams()
+    let none = detect_test_none()
+    let (d1, a1) = on_poll(d0, teams, 0)
+    assert a1.len() == 0
+    let (d2, a2) = on_poll(d1, teams, 3000)
+    assert a2.len() == 1
+    let (d3, a3) = on_poll(d2, teams, 4000)
+    assert a3.len() == 0
+    // Arret : la session reste marquee pendant rearm_ms.
+    let (d4, a4) = on_poll(d3, none, 5000)
+    assert a4.len() == 0
+    let (d5, a5) = on_poll(d4, none, 5999)
+    assert a5.len() == 0
+    let (d6, a6) = on_poll(d5, none, 6000)
+    assert a6.len() == 1
+    assert a6[0] == DetectAction.SessionEnded { kind: "teams" }
+    let (d7, a7) = on_poll(d6, none, 7000)
+    assert a7.len() == 0
+    // Nouvel appel plus tard : nouvelle notification apres le seuil complet.
+    let (d8, a8) = on_poll(d7, teams, 10000)
+    assert a8.len() == 0
+    let (d9, a9) = on_poll(d8, teams, 12000)
+    assert a9.len() == 0
+    let (d10, a10) = on_poll(d9, teams, 13000)
+    assert a10.len() == 1
+    assert a10[0] == DetectAction.Notify { app: classify_app("com.microsoft.teams2", "Microsoft Teams") }
+}
+
+test "detect retour pendant la periode de rearm" {
+    let d0 = Detector.new(3000)
+    let teams = detect_test_teams()
+    let none = detect_test_none()
+    let (d1, a1) = on_poll(d0, teams, 0)
+    assert a1.len() == 0
+    let (d2, a2) = on_poll(d1, teams, 3000)
+    assert a2.len() == 1
+    let (d3, a3) = on_poll(d2, teams, 4000)
+    assert a3.len() == 0
+    let (d4, a4) = on_poll(d3, none, 5000)
+    assert a4.len() == 0
+    // Retour avant la fin du rearm (dernier vu 4000, rearm 2000, donc avant 6000).
+    let (d5, a5) = on_poll(d4, teams, 5500)
+    assert a5.len() == 0
+    // Toujours une seule notification et pas encore de fin.
+    let (d6, a6) = on_poll(d5, none, 7000)
+    assert a6.len() == 0
+    let (d7, a7) = on_poll(d6, none, 7500)
+    assert a7.len() == 1
+    assert a7[0] == DetectAction.SessionEnded { kind: "teams" }
+}
+
+test "detect mute et unmute par type" {
+    let d0 = Detector.new(3000)
+    let dm = mute_app(d0, "teams")
+    assert is_muted(dm, "teams")
+    assert !is_muted(dm, "zoom")
+    let teams = detect_test_teams()
+    let none = detect_test_none()
+    let (d1, a1) = on_poll(dm, teams, 0)
+    assert a1.len() == 0
+    let (d2, a2) = on_poll(d1, teams, 3000)
+    assert a2.len() == 0
+    let (d3, a3) = on_poll(d2, teams, 5000)
+    assert a3.len() == 0
+    // La session reste suivie : elle se termine apres l'arret.
+    let (d4, a4) = on_poll(d3, none, 8000)
+    assert a4.len() == 1
+    assert a4[0] == DetectAction.SessionEnded { kind: "teams" }
+    // Un autre type n'est pas mute.
+    let du = unmute_app(dm, "teams")
+    assert !is_muted(du, "teams")
+    let (e1, b1) = on_poll(du, teams, 10000)
+    assert b1.len() == 0
+    let (e2, b2) = on_poll(e1, teams, 13000)
+    assert b2.len() == 1
+    assert b2[0] == DetectAction.Notify { app: classify_app("com.microsoft.teams2", "Microsoft Teams") }
+    // Une seule notification meme apres unmute si la session a deja ete marquee.
+    assert is_muted(dm, "teams")
+}
+
+test "detect ignore pour la session en cours seulement" {
+    let d0 = Detector.new(3000)
+    let teams = detect_test_teams()
+    let none = detect_test_none()
+    // Session en attente, puis Ignorer avant le seuil.
+    let (d1, a1) = on_poll(d0, teams, 0)
+    assert a1.len() == 0
+    let (d2, a2) = on_poll(d1, teams, 1000)
+    assert a2.len() == 0
+    let di = ignore_current(d2, "teams")
+    let (d3, a3) = on_poll(di, teams, 3000)
+    assert a3.len() == 0
+    let (d4, a4) = on_poll(d3, none, 6000)
+    assert a4.len() == 1
+    assert a4[0] == DetectAction.SessionEnded { kind: "teams" }
+    // L'appel suivant redonne une notification.
+    let (d5, a5) = on_poll(d4, teams, 10000)
+    assert a5.len() == 0
+    let (d6, a6) = on_poll(d5, teams, 13000)
+    assert a6.len() == 1
+    assert a6[0] == DetectAction.Notify { app: classify_app("com.microsoft.teams2", "Microsoft Teams") }
+}
+
+test "detect ignore sans session en cours ne bloque pas la suivante" {
+    let d0 = Detector.new(3000)
+    let teams = detect_test_teams()
+    let di = ignore_current(d0, "teams")
+    let (d1, a1) = on_poll(di, teams, 0)
+    assert a1.len() == 0
+    let (d2, a2) = on_poll(d1, teams, 3000)
+    assert a2.len() == 1
+    assert a2[0] == DetectAction.Notify { app: classify_app("com.microsoft.teams2", "Microsoft Teams") }
+}
+
+test "detect deux applications simultanees notifient chacune" {
+    let d0 = Detector.new(3000)
+    let apps = detect_test_teams()
+    let zoom = detect_test_zoom()
+    for z in move zoom {
+        apps.push(z)
+    }
+    let (d1, a1) = on_poll(d0, apps, 0)
+    assert a1.len() == 0
+    let (d2, a2) = on_poll(d1, apps, 3000)
+    assert a2.len() == 2
+    assert a2[0] == DetectAction.Notify { app: classify_app("com.microsoft.teams2", "Microsoft Teams") }
+    assert a2[1] == DetectAction.Notify { app: classify_app("us.zoom.xos", "zoom.us") }
+}

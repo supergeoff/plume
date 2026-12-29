@@ -1,0 +1,104 @@
+/// Chemins de Plume : dossier de données, base, audio, journaux et helper natif.
+namespace app
+
+/// Lit une variable d'environnement, ou `fallback` si absente ou vide.
+pub fn env_or(name: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => if v.trim().is_empty() { fallback } else { v }
+        .None => fallback
+    }
+}
+
+/// Dossier de données par défaut : `~/Library/Application Support/Plume`.
+pub fn default_data_dir() -> str needs { std.sys.Env } {
+    let home = env_or("HOME", "")
+    if home.is_empty() {
+        return std.path.join(env_or("TMPDIR", "/tmp"), "plume-data")
+    }
+    std.path.join(home, "Library/Application Support/Plume")
+}
+
+/// Dossier de données actif. `PLUME_DATA_DIR` le remplace (tests et preuves).
+pub fn data_dir() -> str needs { std.sys.Env } {
+    let override = env_or("PLUME_DATA_DIR", "")
+    if !override.is_empty() {
+        return override
+    }
+    default_data_dir()
+}
+
+pub fn db_path(dir: str) -> str { std.path.join(dir, "plume.db") }
+
+pub fn audio_root(dir: str) -> str { std.path.join(dir, "audio") }
+
+pub fn logs_dir(dir: str) -> str { std.path.join(dir, "logs") }
+
+pub fn dictation_audio_dir(dir: str, id: u64) -> str {
+    std.path.join(audio_root(dir), "dictee-${id}")
+}
+
+pub fn meeting_audio_dir(dir: str, id: u64) -> str {
+    std.path.join(audio_root(dir), "reunion-${id}")
+}
+
+/// Chemin d'un fichier interne du dossier audio d'une session.
+pub fn session_file(session_dir: str, name: str) -> str {
+    std.path.join(session_dir, name)
+}
+
+/// Chemin du helper natif : `PLUME_NATIVE_PATH`, puis le paquet `PlumeNative.app` du bundle,
+/// puis `plume-native` à côté de l'exécutable.
+pub fn helper_path() -> str needs { std.sys.Env, Native, std.sys.Fs } {
+    let override = env_or("PLUME_NATIVE_PATH", "")
+    if !override.is_empty() {
+        return override
+    }
+    let dir = native_executable_dir()
+    if !dir.is_empty() {
+        let nested = std.path.join(dir, "../Helpers/PlumeNative.app/Contents/MacOS/plume-native")
+        let has_nested = try { std.sys.Fs.exists(nested)? } catch { std.sys.IoError { .. } => false }
+        if has_nested {
+            return nested
+        }
+        return std.path.join(dir, "plume-native")
+    }
+    "plume-native"
+}
+
+/// Vrai si le chemin est un dossier d'audio interne de Plume (jamais le dossier d'export).
+pub fn is_inside_audio_root(dir: str, path: str) -> bool {
+    let root = audio_root(dir)
+    path.starts_with(root)
+}
+
+test "paths data dir et sous-dossiers" {
+    assert db_path("/tmp/x") == "/tmp/x/plume.db"
+    assert audio_root("/tmp/x") == "/tmp/x/audio"
+    assert logs_dir("/tmp/x") == "/tmp/x/logs"
+    assert dictation_audio_dir("/tmp/x", 4u64) == "/tmp/x/audio/dictee-4"
+    assert meeting_audio_dir("/tmp/x", 7u64) == "/tmp/x/audio/reunion-7"
+    assert session_file("/tmp/x/audio/reunion-7", "mic.pcm") == "/tmp/x/audio/reunion-7/mic.pcm"
+    assert is_inside_audio_root("/tmp/x", "/tmp/x/audio/reunion-7/mic.pcm")
+    assert !is_inside_audio_root("/tmp/x", "/tmp/x/export/a.md")
+}
+
+/// Chemin d'une ressource : `Contents/Resources` du bundle, puis `design/stack-ui` en développement.
+pub fn resource_path(rel: str) -> str needs { std.sys.Env, std.sys.Fs, Native } {
+    let res = native_resources_dir()
+    if !res.is_empty() {
+        let candidate = std.path.join(res, rel)
+        let ok = std.sys.Fs.exists(candidate) ?? false
+        if ok { return candidate }
+    }
+    let local = std.path.join("design/stack-ui", rel)
+    let ok = try { std.sys.Fs.exists(local)? } catch { std.sys.IoError { .. } => false }
+    if ok { return local }
+    rel.clone()
+}
+
+pub fn font_file() -> str needs { std.sys.Env, std.sys.Fs, Native } {
+    let bundled = resource_path("stack-ui/fonts/Figtree-Variable.ttf")
+    let exists = try { std.sys.Fs.exists(bundled)? } catch { std.sys.IoError { .. } => false }
+    if exists { return bundled }
+    resource_path("fonts/Figtree-Variable.ttf")
+}

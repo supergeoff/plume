@@ -1,0 +1,92 @@
+namespace core
+
+priv fn mt_task(status: core.TaskStatus, output: str, error_message: str, expires_at_s: u64) -> TaskInfo {
+    TaskInfo {
+        id: "trn_test",
+        status,
+        progress_pct: 100u64,
+        has_output: output.len() > 0u64,
+        output: output.clone(),
+        error_code: "",
+        error_message: error_message.clone(),
+        created_at_s: 100u64,
+        completed_at_s: 200u64,
+        expires_at_s,
+        duration_ms: 1000u64,
+    }
+}
+
+test "meeting send_error_decision renvoi immediat, backoff et arret" {
+    assert send_error_decision(.TaskExpired, 0u32) == .ResendAudio
+    assert send_error_decision(.TaskExpired, 5u32) == .ResendAudio
+    assert send_error_decision(.Unreachable, 0u32) == .RetryAfter { delay_ms: 5000u64 }
+    assert send_error_decision(.Unreachable, 1u32) == .RetryAfter { delay_ms: 15000u64 }
+    assert send_error_decision(.RateLimited, 2u32) == .RetryAfter { delay_ms: 30000u64 }
+    assert send_error_decision(.ServerError, 99u32) == .RetryAfter { delay_ms: 300000u64 }
+    assert send_error_decision(.Unauthorized, 0u32) == .Halt { kind: .Unauthorized }
+    assert send_error_decision(.FileRejected, 0u32) == .Halt { kind: .FileRejected }
+    assert send_error_decision(.PayloadTooLarge, 0u32) == .Halt { kind: .PayloadTooLarge }
+    assert send_error_decision(.BadRequest, 0u32) == .Halt { kind: .BadRequest }
+}
+
+test "meeting poll_decision attente termine expire echec" {
+    let queued = mt_task(.Queued, "", "", 0u64)
+    assert poll_decision(queued, 500u64, "diarized_json") == .Wait
+    let running = mt_task(.InProgress, "", "", 0u64)
+    assert poll_decision(running, 500u64, "diarized_json") == .Wait
+    let done = mt_task(.Completed, "{\"segments\":[]}", "", 1000u64)
+    assert poll_decision(done, 999u64, "diarized_json") == .Done
+    let expired = mt_task(.Completed, "{\"segments\":[]}", "", 1000u64)
+    assert poll_decision(expired, 1000u64, "diarized_json") == .ResendAudio
+    let empty_output = mt_task(.Completed, "", "", 0u64)
+    assert poll_decision(empty_output, 500u64, "diarized_json") == .ResendAudio
+    let failed = mt_task(.Failed, "", "Audio corrompu", 0u64)
+    assert poll_decision(failed, 500u64, "diarized_json") == .Failed { message: "Audio corrompu" }
+    let cancelled = mt_task(.Cancelled, "", "", 0u64)
+    assert poll_decision(cancelled, 500u64, "diarized_json") == .Failed { message: "Transcription annulée" }
+    assert missing_task_decision(true) == .ResendAudio
+    let no_audio = missing_task_decision(false)
+    assert match no_audio {
+        .Failed { message } => message.len() > 0u64,
+        _ => false,
+    }
+}
+
+test "meeting tagged_transcription avec balises de partie et locuteur" {
+    let seg1 = core.Segment { start_ms: 0u64, end_ms: 1000u64, speaker: "A", text: "Bonjour." }
+    let seg2 = core.Segment { start_ms: 1000u64, end_ms: 2000u64, speaker: "B", text: "Salut." }
+    let seg_vide = core.Segment { start_ms: 2000u64, end_ms: 2100u64, speaker: "A", text: "   " }
+    let part1 = TaggedPart { part: 1u64, segments: [seg1, seg2, seg_vide] }
+    let seg3 = core.Segment { start_ms: 0u64, end_ms: 500u64, speaker: "A", text: "Suite." }
+    let part2 = TaggedPart { part: 2u64, segments: [seg3] }
+    let blocks = [part1, part2]
+    let tagged = tagged_transcription(blocks)
+    assert tagged == "[[1A]] Bonjour.\n[[1B]] Salut.\n\n[[2A]] Suite."
+    assert summary_tag(1u64, "A") == "[[1A]]"
+    assert summary_tag(12u64, "B") == "[[12B]]"
+}
+
+test "meeting apply_summary_names remplace les balises connues" {
+    let summary = "[[1A]] propose, [[1B]] répond. [[1A]] conclut. [[9Z]] reste."
+    let keys = ["1A", "1B"]
+    let names = ["Moi", "Paul"]
+    let out = apply_summary_names(summary, keys, names)
+    assert out == "Moi propose, Paul répond. Moi conclut. [[9Z]] reste."
+    let named_keys2 = ["1A", "2A"]
+    let named_vals2 = ["Alex", "Alex"]
+    let same = apply_summary_names("[[1A]] et [[2A]]", named_keys2, named_vals2)
+    assert same == "Alex et Alex"
+    let named_keys3 = ["1A"]
+    let named_vals3 = ["Moi"]
+    let unknown = apply_summary_names("rien", named_keys3, named_vals3)
+    assert unknown == "rien"
+}
+
+test "meeting statuts francais avec pourcentage" {
+    assert meeting_status_label(true, false, false, 0u64, false, false) == "Enregistrement"
+    assert meeting_status_label(false, true, false, 0u64, false, false) == "En attente du serveur"
+    assert meeting_status_label(false, false, false, 60u64, false, false) == "Transcription 60 %"
+    assert meeting_status_label(false, false, false, 100u64, true, false) == "Exportée"
+    assert meeting_status_label(false, false, false, 100u64, true, true) == "Nouvelle version exportée"
+    assert meeting_status_label(false, false, true, 0u64, false, false).len() > 0u64
+}

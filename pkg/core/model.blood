@@ -1,0 +1,22 @@
+namespace core
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ServerKind { Dictee, OpenAiCompatible }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum OutputMode { Paste, CopyOnly, HistoryOnly }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ShortcutMode { Toggle, PushToTalk }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Retention { Days7, Days30, Days90, Forever }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum TaskStatus { Queued, InProgress, Completed, Failed, Cancelled }
+
+@derive(std.Eq, std.Show)
+pub struct Segment { pub start_ms: u64, pub end_ms: u64, pub speaker: str, pub text: str }
+
+@derive(std.Eq, std.Show)
+pub struct Speaker { pub label: str, pub name: str }

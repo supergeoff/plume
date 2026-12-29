@@ -1,0 +1,261 @@
+namespace core
+
+// Règles pures des réglages : validation d'URL, clés, test de connexion, modèles, autorisations.
+
+@derive(Copy, std.Eq, std.Show)
+pub enum UrlError {
+    Empty,
+    Malformed,
+    HttpsRequired,
+    MustEndWithV1,
+}
+
+priv fn settings_parse_ipv4(host: str) -> Option<(u64, u64, u64, u64)> {
+    let parts = host.split(".")
+    if parts.len() != 4 {
+        return .None
+    }
+    let octets = Vec.new<u64>()
+    for p in parts {
+        if p.is_empty() {
+            return .None
+        }
+        let n = std.num.parse_u64(p) ?? 999
+        if n > 255 {
+            return .None
+        }
+        octets.push(n)
+    }
+    .Some((octets[0], octets[1], octets[2], octets[3]))
+}
+
+priv fn settings_host_without_port(host: str) -> str {
+    if host.starts_with("[") {
+        for i in 0..host.len() {
+            if host.byte(i) == 93 {
+                return host[0..(i + 1)].clone()
+            }
+        }
+        return host.clone()
+    }
+    let colons: u64 = 0
+    let first: i64 = -1
+    for i in 0..host.len() {
+        if host.byte(i) == 58 {
+            colons += 1
+            if first < 0 {
+                first = i.to_i64()
+            }
+        }
+    }
+    if colons == 1 && first >= 0 {
+        return host[0..first.to_u64()].clone()
+    }
+    host.clone()
+}
+
+priv fn settings_is_local_host(host: str) -> bool {
+    let bare = settings_host_without_port(host)
+    if bare == "[::1]" {
+        return true
+    }
+    let lower = std.text.lower(bare)
+    if lower == "localhost" {
+        return true
+    }
+    if lower.ends_with(".local") && lower.len() > 6 {
+        return true
+    }
+    if settings_parse_ipv4(bare) is .Some(ip) {
+        let (a, b, _c, _d) = ip
+        if a == 127 || a == 10 {
+            return true
+        }
+        if a == 192 && b == 168 {
+            return true
+        }
+        if a == 172 && b >= 16 && b <= 31 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn validate_server_url(raw: str) -> Result<str, UrlError> {
+    let s = raw.trim()
+    if s.is_empty() {
+        return .Err(.Empty)
+    }
+    let sl = std.text.lower(s)
+    let is_https = sl.starts_with("https://")
+    let is_http = sl.starts_with("http://")
+    if !is_https && !is_http {
+        return .Err(.Malformed)
+    }
+    let prefix_len: u64 = if is_https { 8 } else { 7 }
+    let rest = s[prefix_len..]
+    // Rejette espaces et caractères de contrôle, et exige un hôte non vide.
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b <= 32 || b == 127 {
+            return .Err(.Malformed)
+        }
+    }
+    // Retire tous les slashs finaux.
+    let end: u64 = rest.len()
+    let trimming = true
+    while end > 0 && trimming {
+        if rest.byte(end - 1) == 47 {
+            end -= 1
+        } else {
+            trimming = false
+        }
+    }
+    if end == 0 {
+        return .Err(.Malformed)
+    }
+    let norm = rest[0..end]
+    // Sépare hôte et chemin au premier slash.
+    let slash: i64 = -1
+    for i in 0..norm.len() {
+        if norm.byte(i) == 47 && slash < 0 {
+            slash = i.to_i64()
+        }
+    }
+    let host = if slash >= 0 { norm[0..slash.to_u64()] } else { norm }
+    let path = if slash >= 0 { norm[slash.to_u64()..] } else { "" }
+    if host.is_empty() {
+        return .Err(.Malformed)
+    }
+    if is_http && !settings_is_local_host(host) {
+        return .Err(.HttpsRequired)
+    }
+    if path.len() < 3 || !path.ends_with("/v1") {
+        return .Err(.MustEndWithV1)
+    }
+    let out = ""
+    if is_https {
+        out.push("https://")
+    } else {
+        out.push("http://")
+    }
+    out.push(norm)
+    .Ok(out)
+}
+
+pub fn normalize_key_input(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() >= 7 {
+        let p = std.text.lower(s[0..7])
+        if p == "bearer " {
+            return s[7..].trim().clone()
+        }
+    }
+    s.clone()
+}
+
+pub fn auth_header_value(raw_key: str) -> str {
+    let out = "Bearer "
+    out.push(normalize_key_input(raw_key))
+    out
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum TestOutcome {
+    Ok,
+    NoSpeakers,
+    KeyRefused,
+    ModelUnknown,
+    Unreachable,
+    ServerError,
+    BadRequest,
+}
+
+pub fn classify_http_failure(status: u16, body: str, _server: core.ServerKind) -> TestOutcome {
+    if status == 401 || status == 403 {
+        return .KeyRefused
+    }
+    let lower = std.text.lower(body)
+    let model_unknown = lower.contains("model_not_found") || lower.contains("does not exist") || lower.contains("unknown model")
+    if model_unknown || status == 404 {
+        return .ModelUnknown
+    }
+    if status == 400 {
+        return .BadRequest
+    }
+    if status >= 500 && status <= 599 {
+        return .ServerError
+    }
+    if status == 0 {
+        return .Unreachable
+    }
+    if status >= 200 && status <= 299 {
+        return .Ok
+    }
+    .ServerError
+}
+
+pub fn test_outcome_label(o: TestOutcome) -> str {
+    match o {
+        .Ok => "Connecté",
+        .NoSpeakers => "Modèle sans locuteurs",
+        .KeyRefused => "Clé refusée",
+        .ModelUnknown => "Modèle inconnu",
+        .Unreachable => "Serveur injoignable",
+        .ServerError => "Erreur du serveur",
+        .BadRequest => "Requête refusée",
+    }
+}
+
+priv fn settings_parse_models_inner(body: str) -> Vec<str> fails { std.json.Bad } {
+    let out = Vec.new<str>()
+    let root = std.json.Cursor.new(body)
+    let data = root.field("data")?
+    let going = true
+    while going {
+        let item = data.next_elem()?
+        if item is .Some(el) {
+            let id_opt = el.get_field("id")?
+            if id_opt is .Some(id_cur) {
+                let id = id_cur.as_str()?
+                if !id.is_empty() && !out.contains(id) {
+                    out.push(id)
+                }
+            }
+        } else {
+            going = false
+        }
+    }
+    out
+}
+
+pub fn parse_models_list(body: str) -> Vec<str> {
+    settings_parse_models_inner(body) ?? Vec.new<str>()
+}
+
+pub fn bounded_list(values: [str], query: str, limit: u64) -> Vec<str> {
+    let out = Vec.new<str>()
+    if limit == 0 {
+        return out
+    }
+    let q = query.trim()
+    for v in values {
+        if out.len() >= limit {
+            return out
+        }
+        if q.is_empty() || folded_contains(v, q) {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+pub fn permission_label(state: u64) -> str {
+    match state {
+        0 => "Non demandée",
+        1 => "Refusée",
+        2 => "Accordée",
+        3 => "Restreinte",
+        _ => "Inconnue",
+    }
+}

@@ -1,0 +1,96 @@
+namespace core
+
+test "api champs multipart dans l'ordre" {
+    let full = build_transcription_fields("dictee-diarize", "diarized_json", true, "fr", "Glossaire")
+    assert full.len() == 5u64
+    assert full[0].0 == "model" && full[0].1 == "dictee-diarize"
+    assert full[1].0 == "response_format" && full[1].1 == "diarized_json"
+    assert full[2].0 == "background" && full[2].1 == "true"
+    assert full[3].0 == "language" && full[3].1 == "fr"
+    assert full[4].0 == "prompt" && full[4].1 == "Glossaire"
+    let minimal = build_transcription_fields("dictee", "json", false, "", "")
+    assert minimal.len() == 2u64
+    assert minimal[0].0 == "model" && minimal[1].0 == "response_format"
+}
+
+test "api corps multipart complet analysable" {
+    let boundary = multipart_boundary(7u64)
+    assert boundary == "----plume-7"
+    let fields = build_transcription_fields("dictee", "json", false, "", "")
+    let file_bytes: Vec<u8> = b"FLACDATA"
+    let body = build_multipart_body(boundary, fields.view_of(), "file", "audio.flac", file_bytes.view_of())
+    let text = std.text.from_utf8_lossy(body.view_of())
+    assert std.text.starts_with(text, "--${boundary}\r\n")
+    assert std.text.contains(text, "Content-Disposition: form-data; name=\"model\"\r\n\r\ndictee\r\n")
+    assert std.text.contains(text, "Content-Disposition: form-data; name=\"file\"; filename=\"audio.flac\"\r\nContent-Type: audio/flac\r\n\r\nFLACDATA\r\n")
+    assert std.text.ends_with(text, "\r\n--${boundary}--\r\n")
+}
+
+test "api echappement json et chat body valide" {
+    let escaped = json_escape("a\"b\\c\nd\te é")
+    assert escaped == "a\\\"b\\\\c\\nd\\te é"
+    let body = build_chat_body("modele-1", "Consigne \"stricte\"\n{ligne}", "Texte utilisateur é")
+    let root = std.json.Value.parse(body)?
+    let model = root.get("model")?
+    assert (model.as_str() ?? "") == "modele-1"
+    let messages = root.get("messages")?
+    assert messages.len() == 2u64
+    let first = messages.at(0u64)?
+    let sys = first.get("content")?
+    assert (sys.as_str() ?? "") == "Consigne \"stricte\"\n{ligne}"
+    let second = messages.at(1u64)?
+    let usr = second.get("content")?
+    assert (usr.as_str() ?? "") == "Texte utilisateur é"
+}
+
+test "api url des routes" {
+    assert transcriptions_url("https://exemple.fr/v1") == "https://exemple.fr/v1/audio/transcriptions"
+    assert transcriptions_url("https://exemple.fr/v1/") == "https://exemple.fr/v1/audio/transcriptions"
+    assert task_url("https://exemple.fr/v1", "trn_1", "diarized_json") == "https://exemple.fr/v1/audio/transcriptions/trn_1?response_format=diarized_json"
+    assert task_url("https://exemple.fr/v1", "trn_1", "") == "https://exemple.fr/v1/audio/transcriptions/trn_1"
+    assert models_url("https://exemple.fr/v1") == "https://exemple.fr/v1/models"
+    assert chat_completions_url("https://exemple.fr/v1/") == "https://exemple.fr/v1/chat/completions"
+}
+
+test "api classification des statuts" {
+    assert classify_http_status(401u16, "", .Dictee) == .Unauthorized
+    assert classify_http_status(403u16, "", .OpenAiCompatible) == .Unauthorized
+    assert classify_http_status(404u16, "{\"error\":\"not found\"}", .Dictee) == .TaskExpired
+    assert classify_http_status(404u16, "", .OpenAiCompatible) == .ModelUnknown
+    assert classify_http_status(404u16, "model_not_found", .Dictee) == .ModelUnknown
+    assert classify_http_status(400u16, "{\"code\":\"incompatible_response_format\"}", .Dictee) == .IncompatibleFormat
+    assert classify_http_status(400u16, "unknown model foo", .OpenAiCompatible) == .ModelUnknown
+    assert classify_http_status(400u16, "invalid audio", .Dictee) == .FileRejected
+    assert classify_http_status(413u16, "", .Dictee) == .PayloadTooLarge
+    assert classify_http_status(429u16, "", .Dictee) == .RateLimited
+    assert classify_http_status(500u16, "", .Dictee) == .ServerError
+    assert classify_http_status(503u16, "", .Dictee) == .ServerError
+    assert classify_http_status(0u16, "", .Dictee) == .Unreachable
+    assert classify_http_status(200u16, "", .Dictee) == .None
+    assert classify_http_status(204u16, "", .OpenAiCompatible) == .None
+    assert classify_http_status(418u16, "", .Dictee) == .BadRequest
+}
+
+test "api retryabilite backoff plafonne et messages francais" {
+    assert is_retryable(.Unreachable)
+    assert is_retryable(.RateLimited)
+    assert is_retryable(.ServerError)
+    assert !is_retryable(.Unauthorized)
+    assert !is_retryable(.FileRejected)
+    assert !is_retryable(.PayloadTooLarge)
+    assert !is_retryable(.BadRequest)
+    assert !is_retryable(.TaskExpired)
+    assert backoff_delay_ms(0u32) == 5000u64
+    assert backoff_delay_ms(1u32) == 15000u64
+    assert backoff_delay_ms(2u32) == 30000u64
+    assert backoff_delay_ms(3u32) == 60000u64
+    assert backoff_delay_ms(4u32) == 120000u64
+    assert backoff_delay_ms(5u32) == 300000u64
+    assert backoff_delay_ms(99u32) == 300000u64
+    assert halt_reason_label(.Unauthorized) == "Clé refusée par le serveur audio"
+    assert halt_reason_label(.FileRejected) == "Fichier refusé par le serveur audio"
+    assert halt_reason_label(.PayloadTooLarge) == "Fichier trop volumineux pour le serveur"
+    assert halt_reason_label(.BadRequest) == "Requête refusée par le serveur audio"
+    assert halt_reason_label(.ModelUnknown).len() > 0u64
+    assert halt_reason_label(.ServerError).len() > 0u64
+}

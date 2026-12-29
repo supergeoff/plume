@@ -1,0 +1,212 @@
+/// Réglages de Plume : valeurs par défaut, lecture et écriture dans la table `settings`.
+/// Les clés d'API ne sont jamais ici : elles vivent dans le trousseau de macOS.
+namespace app
+
+pub const KEYCHAIN_SERVICE: str = "com.plume.app"
+pub const KEYCHAIN_ACCOUNT_AUDIO: str = "audio_key"
+pub const KEYCHAIN_ACCOUNT_TEXT: str = "text_key"
+
+pub struct Settings {
+    pub audio_url: str = ""
+    pub audio_kind: u64 = 0u64
+    pub audio_model: str = "dictee"
+    pub meeting_model: str = "dictee-diarize"
+    pub text_url: str = ""
+    pub clean_model: str = ""
+    pub summary_model: str = ""
+    pub clean_prompt: str = ""
+    pub summary_prompt: str = ""
+    pub dict_key: u32 = 49u32
+    pub dict_mods: u32 = 6144u32
+    pub shortcut_mode: u64 = 0u64
+    pub output_mode: u64 = 0u64
+    pub mic_uid: str = ""
+    pub mic_name: str = ""
+    pub cleanup_enabled: bool = true
+    pub sounds_enabled: bool = true
+    pub meet_key: u32 = 15u32
+    pub meet_mods: u32 = 6144u32
+    pub detect_enabled: bool = true
+    pub detect_muted: str = ""
+    pub summarize_auto: bool = true
+    pub export_dir: str = ""
+    pub retention_days: u64 = 30u64
+    pub launch_at_login: bool = false
+    pub menu_bar_icon: bool = false
+    pub onboarded: bool = false
+    pub max_seconds: u64 = 7200u64
+    pub max_mb: u64 = 300u64
+}
+
+pub fn default_settings() -> Settings { Settings {} }
+
+fn parse_bool(v: Option<str>, fallback: bool) -> bool {
+    match v {
+        .Some(s) => s == "1" || s == "true"
+        .None => fallback
+    }
+}
+
+fn parse_u64(v: Option<str>, fallback: u64) -> u64 {
+    match v {
+        .Some(s) => try { std.num.parse_u64(s)? } catch { std.Malformed { .. } => fallback, std.Overflow { .. } => fallback }
+        .None => fallback
+    }
+}
+
+fn parse_u32(v: Option<str>, fallback: u32) -> u32 {
+    let n = parse_u64(v, fallback.to_u64())
+    if n > 0xffffffffu64 { fallback } else { n.to_u32() }
+}
+
+fn str_or(v: Option<str>, fallback: str) -> str {
+    match v {
+        .Some(s) => s.clone()
+        .None => fallback.clone()
+    }
+}
+
+/// Lit tous les réglages de la base, en appliquant les valeurs par défaut.
+pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
+    let d = Settings {}
+    Settings {
+        audio_url: str_or(get_setting(path, "audio_url"), d.audio_url)
+        audio_kind: parse_u64(get_setting(path, "audio_kind"), d.audio_kind)
+        audio_model: str_or(get_setting(path, "audio_model"), d.audio_model)
+        meeting_model: str_or(get_setting(path, "meeting_model"), d.meeting_model)
+        text_url: str_or(get_setting(path, "text_url"), d.text_url)
+        clean_model: str_or(get_setting(path, "clean_model"), d.clean_model)
+        summary_model: str_or(get_setting(path, "summary_model"), d.summary_model)
+        clean_prompt: str_or(get_setting(path, "clean_prompt"), d.clean_prompt)
+        summary_prompt: str_or(get_setting(path, "summary_prompt"), d.summary_prompt)
+        dict_key: parse_u32(get_setting(path, "dict_key"), d.dict_key)
+        dict_mods: parse_u32(get_setting(path, "dict_mods"), d.dict_mods)
+        shortcut_mode: parse_u64(get_setting(path, "shortcut_mode"), d.shortcut_mode)
+        output_mode: parse_u64(get_setting(path, "output_mode"), d.output_mode)
+        mic_uid: str_or(get_setting(path, "mic_uid"), d.mic_uid)
+        mic_name: str_or(get_setting(path, "mic_name"), d.mic_name)
+        cleanup_enabled: parse_bool(get_setting(path, "cleanup_enabled"), d.cleanup_enabled)
+        sounds_enabled: parse_bool(get_setting(path, "sounds_enabled"), d.sounds_enabled)
+        meet_key: parse_u32(get_setting(path, "meet_key"), d.meet_key)
+        meet_mods: parse_u32(get_setting(path, "meet_mods"), d.meet_mods)
+        detect_enabled: parse_bool(get_setting(path, "detect_enabled"), d.detect_enabled)
+        detect_muted: str_or(get_setting(path, "detect_muted"), d.detect_muted)
+        summarize_auto: parse_bool(get_setting(path, "summarize_auto"), d.summarize_auto)
+        export_dir: str_or(get_setting(path, "export_dir"), d.export_dir)
+        retention_days: parse_u64(get_setting(path, "retention_days"), d.retention_days)
+        launch_at_login: parse_bool(get_setting(path, "launch_at_login"), d.launch_at_login)
+        menu_bar_icon: parse_bool(get_setting(path, "menu_bar_icon"), d.menu_bar_icon)
+        onboarded: parse_bool(get_setting(path, "onboarded"), d.onboarded)
+        max_seconds: parse_u64(get_setting(path, "max_seconds"), d.max_seconds)
+        max_mb: parse_u64(get_setting(path, "max_mb"), d.max_mb)
+    }
+}
+
+/// Enregistre tous les réglages (jamais de clé d'API).
+pub fn save_settings(path: str, s: Settings) -> bool needs { std.sys.Fs } {
+    let ok = true
+    ok = set_setting(path, "audio_url", s.audio_url) && ok
+    ok = set_setting(path, "audio_kind", "${s.audio_kind}") && ok
+    ok = set_setting(path, "audio_model", s.audio_model) && ok
+    ok = set_setting(path, "meeting_model", s.meeting_model) && ok
+    ok = set_setting(path, "text_url", s.text_url) && ok
+    ok = set_setting(path, "clean_model", s.clean_model) && ok
+    ok = set_setting(path, "summary_model", s.summary_model) && ok
+    ok = set_setting(path, "clean_prompt", s.clean_prompt) && ok
+    ok = set_setting(path, "summary_prompt", s.summary_prompt) && ok
+    ok = set_setting(path, "dict_key", "${s.dict_key}") && ok
+    ok = set_setting(path, "dict_mods", "${s.dict_mods}") && ok
+    ok = set_setting(path, "shortcut_mode", "${s.shortcut_mode}") && ok
+    ok = set_setting(path, "output_mode", "${s.output_mode}") && ok
+    ok = set_setting(path, "mic_uid", s.mic_uid) && ok
+    ok = set_setting(path, "mic_name", s.mic_name) && ok
+    ok = set_setting(path, "cleanup_enabled", if s.cleanup_enabled { "1" } else { "0" }) && ok
+    ok = set_setting(path, "sounds_enabled", if s.sounds_enabled { "1" } else { "0" }) && ok
+    ok = set_setting(path, "meet_key", "${s.meet_key}") && ok
+    ok = set_setting(path, "meet_mods", "${s.meet_mods}") && ok
+    ok = set_setting(path, "detect_enabled", if s.detect_enabled { "1" } else { "0" }) && ok
+    ok = set_setting(path, "detect_muted", s.detect_muted) && ok
+    ok = set_setting(path, "summarize_auto", if s.summarize_auto { "1" } else { "0" }) && ok
+    ok = set_setting(path, "export_dir", s.export_dir) && ok
+    ok = set_setting(path, "retention_days", "${s.retention_days}") && ok
+    ok = set_setting(path, "launch_at_login", if s.launch_at_login { "1" } else { "0" }) && ok
+    ok = set_setting(path, "menu_bar_icon", if s.menu_bar_icon { "1" } else { "0" }) && ok
+    ok = set_setting(path, "onboarded", if s.onboarded { "1" } else { "0" }) && ok
+    ok = set_setting(path, "max_seconds", "${s.max_seconds}") && ok
+    ok = set_setting(path, "max_mb", "${s.max_mb}") && ok
+    ok
+}
+
+pub fn server_kind(s: Settings) -> core.ServerKind {
+    if s.audio_kind == 1u64 { core.ServerKind.OpenAiCompatible } else { core.ServerKind.Dictee }
+}
+
+pub fn output_mode(s: Settings) -> core.OutputMode {
+    if s.output_mode == 1u64 { core.OutputMode.CopyOnly } else if s.output_mode == 2u64 { core.OutputMode.HistoryOnly } else { core.OutputMode.Paste }
+}
+
+pub fn shortcut_mode(s: Settings) -> core.ShortcutMode {
+    if s.shortcut_mode == 1u64 { core.ShortcutMode.PushToTalk } else { core.ShortcutMode.Toggle }
+}
+
+pub fn retention(s: Settings) -> core.Retention {
+    core.retention_from_days(s.retention_days)
+}
+
+pub fn clean_prompt_effective(s: Settings) -> str {
+    let p = s.clean_prompt.trim()
+    if p.is_empty() { core.default_clean_prompt() } else { s.clean_prompt }
+}
+
+pub fn summary_prompt_effective(s: Settings) -> str {
+    let p = s.summary_prompt.trim()
+    if p.is_empty() { core.default_summary_prompt() } else { s.summary_prompt }
+}
+
+test "settings valeurs par défaut et enregistrement" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-settings")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        let d = load_settings(path)
+        assert d.audio_model == "dictee"
+        assert d.meeting_model == "dictee-diarize"
+        assert d.dict_key == 49u32 && d.dict_mods == 6144u32
+        assert d.meet_key == 15u32
+        assert d.retention_days == 30u64
+        assert d.cleanup_enabled && d.sounds_enabled && d.detect_enabled && d.summarize_auto
+        assert !d.onboarded && !d.launch_at_login && !d.menu_bar_icon
+        assert server_kind(d) is .Dictee
+
+        let s = Settings {
+            audio_url: "https://dictee.exemple/v1"
+            audio_kind: 1u64
+            text_url: "https://texte.exemple/v1"
+            clean_model: "modele-rapide"
+            summary_model: "modele-precis"
+            export_dir: "/tmp/exports"
+            retention_days: 90u64
+            cleanup_enabled: false
+            summarize_auto: false
+            onboarded: true
+        }
+        assert save_settings(path, s)
+        let back = load_settings(path)
+        assert back.audio_url == "https://dictee.exemple/v1"
+        assert back.audio_kind == 1u64
+        assert server_kind(back) is .OpenAiCompatible
+        assert back.clean_model == "modele-rapide"
+        assert back.summary_model == "modele-precis"
+        assert back.export_dir == "/tmp/exports"
+        assert back.retention_days == 90u64
+        assert retention(back) is .Days90
+        assert !back.cleanup_enabled
+        assert !back.summarize_auto
+        assert back.onboarded
+        assert clean_prompt_effective(back) == core.default_clean_prompt()
+        assert summary_prompt_effective(back) == core.default_summary_prompt()
+        let custom = Settings { clean_prompt: "Corriger." }
+        assert clean_prompt_effective(custom) == "Corriger."
+    }
+}

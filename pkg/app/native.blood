@@ -1,0 +1,269 @@
+/// Éléments natifs du processus principal de Plume (macOS).
+///
+/// Ce fichier est l'enveloppe Blood de `pkg/app/mac/app_native.m` : icône et menu du Dock,
+/// icône de barre des menus, notifications à boutons, lancement à l'ouverture de session,
+/// activation, réglages système, accessibilité et icône du Dock selon le thème.
+/// Aucune règle métier n'y vit ; l'application lit la file d'actions avec `native_poll_action`.
+namespace app
+
+/// C ABI de `mac/app_native.m` (préfixe `plume_app_`).
+/// Les fonctions qui appellent ce service déclarent `needs { Native }`.
+@target(os = "macos")
+pub extern service Native {
+    fn init() = "plume_app_init"
+
+    fn dock_set_state(recording: i32, duration: std.ffi.CStr) = "plume_app_dock_set_state"
+
+    fn status_set_enabled(enabled: i32) = "plume_app_status_set_enabled"
+    fn status_set_state(state: i32) = "plume_app_status_set_state"
+
+    fn notifications_status() -> i32 = "plume_app_notifications_status"
+    fn notifications_refresh() = "plume_app_notifications_refresh"
+    fn notifications_request() = "plume_app_notifications_request"
+    fn notify_meeting(
+        ident: std.ffi.CStr,
+        title: std.ffi.CStr,
+        body: std.ffi.CStr,
+    ) = "plume_app_notify_meeting"
+    fn notify(
+        ident: std.ffi.CStr,
+        title: std.ffi.CStr,
+        body: std.ffi.CStr,
+    ) = "plume_app_notify"
+    fn notifications_clear(ident: std.ffi.CStr) = "plume_app_notifications_clear"
+
+    fn poll_action(mut out: [u8]) -> i64 = "plume_app_poll_action"
+
+    fn set_launch_at_login(enabled: i32) -> i32 = "plume_app_set_launch_at_login"
+    fn launch_at_login_status() -> i32 = "plume_app_launch_at_login_status"
+
+    fn accessibility_trusted() -> i32 = "plume_app_accessibility_trusted"
+    fn request_accessibility() = "plume_app_request_accessibility"
+    fn open_settings(pane: std.ffi.CStr) = "plume_app_open_settings"
+
+    fn activate() = "plume_app_activate"
+    fn quit() = "plume_app_quit"
+    fn sync_icon() = "plume_app_sync_icon"
+    fn version() -> std.ffi.CStr = "plume_app_version"
+    fn executable_dir() -> std.ffi.CStr = "plume_app_executable_dir"
+    fn resources_dir() -> std.ffi.CStr = "plume_app_resources_dir"
+    fn system_dark() -> i32 = "plume_app_system_dark"
+    fn pin_main_window(width: i32, height: i32) = "plume_app_pin_main_window"
+    fn open_path(path: std.ffi.CStr) = "plume_app_open_path"
+    fn pick_path(mode: i32) = "plume_app_pick_path"
+}
+
+priv fn cstr_or_empty(s: str) -> std.ffi.CStr needs { std.mem.Arena } {
+    try { std.ffi.CStr.from_str(s)? } catch { std.Malformed { .. } => c"" }
+}
+
+/// Appelle une fois au démarrage, après la création de NSApplication et avant la boucle UI.
+/// Installe le menu du Dock sur le délégué existant sans le remplacer, les catégories de
+/// notification, l'observateur du thème et l'icône de barre des menus masquée.
+pub fn native_init() needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.init()
+}
+
+/// Mémorise l'état d'enregistrement et la durée formatée (`MM:SS` ou `HH:MM:SS`) pour le menu
+/// du Dock et de la barre des menus, et affiche le point rouge sur l'icône du Dock.
+pub fn native_dock_set_state(recording: bool, duration: str) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.mem.Arena } {
+        let duration_c: std.ffi.CStr = cstr_or_empty(duration)
+        Native.dock_set_state(if recording { 1i32 } else { 0i32 }, duration_c)
+    }
+}
+
+/// Affiche (`true`) ou masque (`false`) l'icône facultative de la barre des menus.
+pub fn native_status_set_enabled(enabled: bool) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.status_set_enabled(if enabled { 1i32 } else { 0i32 })
+}
+
+/// Redessine l'icône de barre des menus : 0 repos, 1 enregistrement, 2 traitement.
+pub fn native_status_set_state(state: i32) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.status_set_state(state)
+}
+
+/// Dernier état connu d'autorisation des notifications : 0 non demandée, 1 refusée,
+/// 2 accordée, 3 provisoire ou autre. Met à jour la lecture asynchrone en tâche de fond.
+pub fn native_notifications_status() -> i32 needs { Native } {
+    if !(std.os.target() is .MacOs) { return 0i32 }
+    Native.notifications_status()
+}
+
+/// Relance la lecture asynchrone de l'état d'autorisation des notifications.
+pub fn native_notifications_refresh() needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.notifications_refresh()
+}
+
+/// Demande l'autorisation des notifications (alertes et sons). Dépose ensuite
+/// `notif_auth:<status>` dans la file d'actions.
+pub fn native_notifications_request() needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.notifications_request()
+}
+
+/// Notification de détection de réunion avec les boutons « Enregistrer », « Ignorer » et
+/// « Ne plus proposer » (catégorie `PLUME_MEETING`). Un clic dépose
+/// `notif:<ident>:record`, `notif:<ident>:ignore`, `notif:<ident>:never` ou `notif:<ident>:click`.
+pub fn native_notify_meeting(ident: str, title: str, body: str) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.mem.Arena } {
+        let ident_c: std.ffi.CStr = cstr_or_empty(ident)
+        let title_c: std.ffi.CStr = cstr_or_empty(title)
+        let body_c: std.ffi.CStr = cstr_or_empty(body)
+        Native.notify_meeting(ident_c, title_c, body_c)
+    }
+}
+
+/// Notification simple sans boutons ; un clic dépose `notif:<ident>:click`.
+pub fn native_notify(ident: str, title: str, body: str) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.mem.Arena } {
+        let ident_c: std.ffi.CStr = cstr_or_empty(ident)
+        let title_c: std.ffi.CStr = cstr_or_empty(title)
+        let body_c: std.ffi.CStr = cstr_or_empty(body)
+        Native.notify(ident_c, title_c, body_c)
+    }
+}
+
+/// Retire une notification délivrée et une notification en attente portant cet identifiant.
+pub fn native_notifications_clear(ident: str) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.mem.Arena } {
+        let ident_c: std.ffi.CStr = cstr_or_empty(ident)
+        Native.notifications_clear(ident_c)
+    }
+}
+
+/// Dépile la prochaine action UI dans `out`, terminée par NUL et tronquée si `out` est trop
+/// petit. Rend la longueur UTF-8 complète de l'action, ou -1 si la file est vide.
+pub fn native_poll_action(mut out: [u8]) -> i64 needs { Native } {
+    if !(std.os.target() is .MacOs) { return -1i64 }
+    Native.poll_action(mut out)
+}
+
+/// Variante pratique : dépile la prochaine action UI dans une chaîne possédée, ou `.None`.
+pub fn native_poll_action_str() -> Option<str> needs { Native } {
+    if !(std.os.target() is .MacOs) { return .None }
+    provide { std.mem.Arena } {
+        let buf: [u8] = std.slice.new<u8>(2048u64, 0u8)
+        let n: i64 = Native.poll_action(mut buf)
+        if n < 0i64 { return .None }
+        let full: u64 = n.to_u64()
+        let len: u64 = if full > 2047u64 { 2047u64 } else { full }
+        let text: str = try {
+            std.text.from_utf8_slice(buf[0u64..len])?
+        } catch {
+            std.Malformed { .. } => return .None
+        }
+        .Some(text)
+    }
+}
+
+/// Active ou désactive le lancement de Plume à l'ouverture de session. Rend 0 si le changement
+/// est accepté, -1 sinon (hors bundle ou erreur de ServiceManagement).
+pub fn native_set_launch_at_login(enabled: bool) -> i32 needs { Native } {
+    if !(std.os.target() is .MacOs) { return -1i32 }
+    Native.set_launch_at_login(if enabled { 1i32 } else { 0i32 })
+}
+
+/// État du lancement à l'ouverture de session : 0 désactivé, 1 activé, 2 à confirmer, 3 erreur.
+pub fn native_launch_at_login_status() -> i32 needs { Native } {
+    if !(std.os.target() is .MacOs) { return 3i32 }
+    Native.launch_at_login_status()
+}
+
+/// Vrai si le processus est autorisé pour l'accessibilité (collage).
+pub fn native_accessibility_trusted() -> bool needs { Native } {
+    if !(std.os.target() is .MacOs) { return false }
+    Native.accessibility_trusted() == 1i32
+}
+
+/// Demande à macOS d'afficher la demande d'autorisation d'accessibilité.
+pub fn native_request_accessibility() needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.request_accessibility()
+}
+
+/// Ouvre les Réglages Système sur `microphone`, `screen_capture`, `accessibility` ou
+/// `notifications`. Un autre nom ne fait rien.
+pub fn native_open_settings(pane: str) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    provide { std.mem.Arena } {
+        let pane_c: std.ffi.CStr = cstr_or_empty(pane)
+        Native.open_settings(pane_c)
+    }
+}
+
+/// Amène Plume au premier plan et remet sa fenêtre principale devant.
+pub fn native_activate() needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.activate()
+}
+
+/// Dépose `dock:quit` dans la file d'actions pour que l'application quitte proprement.
+pub fn native_quit() needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.quit()
+}
+
+/// Resynchronise l'icône du Dock avec le thème système (clair ou sombre).
+pub fn native_sync_icon() needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.sync_icon()
+}
+
+/// Version du module natif (`0.1.0`).
+pub fn native_version() -> str needs { Native } {
+    if !(std.os.target() is .MacOs) { return "0.1.0" }
+    let version_c: std.ffi.CStr = Native.version()
+    version_c.to_str() ?? "0.1.0"
+}
+
+/// Dossier de l'exécutable courant (utile pour trouver `plume-native` à côté).
+pub fn native_executable_dir() -> str needs { Native } {
+    if !(std.os.target() is .MacOs) { return "" }
+    let c: std.ffi.CStr = Native.executable_dir()
+    c.to_str() ?? ""
+}
+
+/// Dossier `Contents/Resources` du bundle `.app`, ou `""` hors bundle.
+pub fn native_resources_dir() -> str needs { Native } {
+    if !(std.os.target() is .MacOs) { return "" }
+    let c: std.ffi.CStr = Native.resources_dir()
+    c.to_str() ?? ""
+}
+
+/// Vrai si le thème système actif est sombre.
+pub fn native_system_dark() -> bool needs { Native } {
+    if !(std.os.target() is .MacOs) { return false }
+    Native.system_dark() == 1i32
+}
+
+/// Fige la fenêtre principale de Plume à `width` × `height` points, sans redimensionnement.
+pub fn native_pin_main_window(width: i32, height: i32) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.pin_main_window(width, height)
+}
+
+/// Ouvre un dossier ou un fichier dans l'application associée (Finder pour un dossier).
+pub fn native_open_path(path: str) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    if path.is_empty() { return }
+    provide { std.mem.Arena } {
+        let p: std.ffi.CStr = cstr_or_empty(path)
+        Native.open_path(p)
+    }
+}
+
+/// Affiche le sélecteur système. mode 0 : fichier audio ou vidéo ; mode 1 : dossier.
+/// Le chemin choisi arrive dans la file d'actions sous `path:<mode>:<chemin>`.
+pub fn native_pick_path(mode: i32) needs { Native } {
+    if !(std.os.target() is .MacOs) { return }
+    Native.pick_path(mode)
+}

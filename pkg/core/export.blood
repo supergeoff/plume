@@ -1,0 +1,308 @@
+namespace core
+
+// Règles pures d'export : noms de fichiers, Markdown, VTT, empreinte et conflits.
+
+pub fn sanitize_filename_part(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let forbidden = c < 32 || c == 127 || c == 60 || c == 62 || c == 58 || c == 34 || c == 47 || c == 92 || c == 124 || c == 63 || c == 42
+        if forbidden {
+            out.push("-")
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    let start: u64 = 0
+    let end: u64 = out.len()
+    while start < end && out.byte(start) == 32 {
+        start += 1
+    }
+    let trimming = true
+    while end > start && trimming {
+        let b = out.byte(end - 1)
+        if b == 32 || b == 46 {
+            end -= 1
+        } else {
+            trimming = false
+        }
+    }
+    if end <= start {
+        return "Sans titre"
+    }
+    out[start..end].clone()
+}
+
+pub fn export_base_name(title: str, epoch_s: u64, offset_minutes: i64) -> str {
+    let out = ""
+    out.push(format_date_prefix(epoch_s, offset_minutes))
+    out.push(" ")
+    out.push(sanitize_filename_part(title))
+    out
+}
+
+priv fn export_name_taken(existing: [str], name: str) -> bool {
+    for e in existing {
+        if e == name {
+            return true
+        }
+    }
+    false
+}
+
+pub fn unique_name(base: str, ext: str, existing: [str]) -> str {
+    let e = ext.trim()
+    if e.starts_with(".") {
+        e = e[1..].clone()
+    }
+    let cand = ""
+    cand.push(base)
+    cand.push(".")
+    cand.push(e)
+    if !export_name_taken(existing, cand) {
+        return cand
+    }
+    loop (n: u64 = 2) {
+        let c2 = ""
+        c2.push(base)
+        c2.push(" (")
+        c2.push_u64(n)
+        c2.push(").")
+        c2.push(e)
+        if !export_name_taken(existing, c2) {
+            break c2
+        } else {
+            continue(n + 1)
+        }
+    }
+}
+
+pub struct ExportMeta {
+    pub title: str
+    pub date_iso: str
+    pub duration_s: u64
+}
+
+pub struct TranscriptBlock {
+    pub part: u64
+    pub segments: Vec<core.Segment>
+    pub speakers: Vec<core.Speaker>
+}
+
+priv fn export_is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+priv fn export_strip_date_prefix(title: str) -> str {
+    let t = title.trim()
+    if t.len() >= 17 {
+        let is_prefix = export_is_digit(t.byte(0)) && export_is_digit(t.byte(1)) && export_is_digit(t.byte(2)) && export_is_digit(t.byte(3)) && t.byte(4) == 45 && export_is_digit(t.byte(5)) && export_is_digit(t.byte(6)) && t.byte(7) == 45 && export_is_digit(t.byte(8)) && export_is_digit(t.byte(9)) && t.byte(10) == 32 && export_is_digit(t.byte(11)) && export_is_digit(t.byte(12)) && t.byte(13) == 104 && export_is_digit(t.byte(14)) && export_is_digit(t.byte(15)) && t.byte(16) == 32
+        if is_prefix {
+            let rest = t[17..].trim()
+            if !rest.is_empty() {
+                return rest.clone()
+            }
+        }
+    }
+    t.clone()
+}
+
+pub fn render_markdown(meta: ExportMeta, summary: str, blocks: [TranscriptBlock]) -> str {
+    let title = export_strip_date_prefix(meta.title)
+
+    // Noms affichés uniques dans l'ordre d'apparition.
+    let names = Vec.new<str>()
+    for block in blocks {
+        for seg in block.segments {
+            if !seg.speaker.is_empty() {
+                let nm = display_name(block.speakers, seg.speaker)
+                if !names.contains(nm) {
+                    names.push(nm)
+                }
+            }
+        }
+    }
+
+    let out = ""
+    out.push("---\n")
+    out.push("title: ")
+    out.push(title)
+    out.push("\ndate: ")
+    out.push(meta.date_iso)
+    out.push("\nduration: ")
+    out.push(format_duration(meta.duration_s))
+    out.push("\nspeakers: [")
+    for i in 0..names.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        let nm = names[i]
+        if nm.contains(",") {
+            out.push("\"")
+            out.push(nm)
+            out.push("\"")
+        } else {
+            out.push(nm)
+        }
+    }
+    out.push("]\n---\n")
+    out.push("\n# ")
+    out.push(title)
+    out.push("\n")
+
+    let sum = summary.trim()
+    if !sum.is_empty() {
+        out.push("\n## Résumé\n\n")
+        out.push(sum)
+        out.push("\n")
+    }
+
+    out.push("\n## Transcription\n")
+    for bi in 0..blocks.len() {
+        let block = blocks[bi]
+        if blocks.len() > 1 {
+            out.push("\n### Partie ")
+            out.push_u64(block.part)
+            out.push("\n")
+        }
+        for seg in block.segments {
+            out.push("\n")
+            let time = format_duration(seg.start_ms / 1000)
+            if seg.speaker.is_empty() {
+                out.push("(")
+                out.push(time)
+                out.push(") : ")
+            } else {
+                out.push("**")
+                out.push(display_name(block.speakers, seg.speaker))
+                out.push("** (")
+                out.push(time)
+                out.push(") : ")
+            }
+            out.push(seg.text.trim())
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn export_vtt_time(ms: u64) -> str {
+    let h = ms / 3600000
+    let m = (ms % 3600000) / 60000
+    let s = (ms % 60000) / 1000
+    let milli = ms % 1000
+    let out = ""
+    out.push(text_pad(h, 2))
+    out.push(":")
+    out.push(text_pad(m, 2))
+    out.push(":")
+    out.push(text_pad(s, 2))
+    out.push(".")
+    out.push(text_pad(milli, 3))
+    out
+}
+
+pub fn render_vtt(blocks: [TranscriptBlock]) -> str {
+    let out = ""
+    out.push("WEBVTT\n")
+    for bi in 0..blocks.len() {
+        let block = blocks[bi]
+        if bi > 0 {
+            out.push("\nNOTE Partie ")
+            out.push_u64(block.part)
+            out.push("\n")
+        }
+        for seg in block.segments {
+            out.push("\n")
+            out.push(export_vtt_time(seg.start_ms))
+            out.push(" --> ")
+            out.push(export_vtt_time(seg.end_ms))
+            out.push("\n")
+            if seg.speaker.is_empty() {
+                out.push(seg.text.trim())
+            } else {
+                out.push("<v ")
+                out.push(display_name(block.speakers, seg.speaker))
+                out.push(">")
+                out.push(seg.text.trim())
+            }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+pub fn fingerprint(text: str) -> str {
+    let digest = std.hash.blake3(text)
+    let digits = "0123456789abcdef"
+    let buf = std.bytes.Bytes.new()
+    for i in 0..32 {
+        let b = digest[i].to_u64()
+        buf.push_byte(digits.byte(b / 16))
+        buf.push_byte(digits.byte(b % 16))
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ExportDecision {
+    Write,
+    Overwrite,
+    Unchanged,
+    WriteBeside { suffix: u64 },
+}
+
+pub fn decide_export(
+    existing_content: Option<str>,
+    last_exported_fingerprint: Option<str>,
+    new_content: str,
+) -> ExportDecision {
+    if existing_content is .Some(content) {
+        if content == new_content {
+            return .Unchanged
+        }
+        if last_exported_fingerprint is .Some(expected) {
+            if fingerprint(content) == expected {
+                return .Overwrite
+            }
+        }
+        return .WriteBeside { suffix: 2 }
+    }
+    .Write
+}
+
+pub fn temp_path_for(target: str) -> str {
+    std.text.concat(target, ".tmp")
+}
+
+priv fn export_extension_of(path: str) -> Option<str> {
+    // Dernier séparateur de chemin.
+    let sep: i64 = -1
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 47 || b == 92 {
+            sep = i.to_i64()
+        }
+    }
+    let base_start = if sep >= 0 { sep.to_u64() + 1 } else { 0 }
+    let mut_dot: i64 = -1
+    for i in base_start..path.len() {
+        if path.byte(i) == 46 {
+            mut_dot = i.to_i64()
+        }
+    }
+    if mut_dot < 0 {
+        return .None
+    }
+    let dot = mut_dot.to_u64()
+    .Some(path[(dot + 1)..].clone())
+}
+
+pub fn is_export_path_allowed(path: str) -> bool {
+    if export_extension_of(path) is .Some(raw_ext) {
+        let ext = std.text.lower(raw_ext.trim())
+        if ext == "pcm" || ext == "wav" || ext == "flac" || ext == "m4a" || ext == "mp3" || ext == "mp4" || ext == "mov" || ext == "aiff" || ext == "ogg" || ext == "opus" || ext == "webm" || ext == "mkv" {
+            return false
+        }
+    }
+    true
+}

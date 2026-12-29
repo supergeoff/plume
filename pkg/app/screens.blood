@@ -1,0 +1,829 @@
+/// Écrans de Plume : coquille, barre latérale, listes, réglages, autorisations et bureau.
+namespace app
+
+pub fn theme_of(dark: bool) -> ui.tokens.Theme {
+    if dark { .Dark } else { .Light }
+}
+
+fn action_msg(name: str) -> Msg {
+    Msg.Action { name: name.clone() }
+}
+
+fn nav_active(s: AppState, target: Screen) -> bool {
+    if target is Screen.Meetings {
+        s.screen is Screen.Meetings || s.screen is Screen.MeetingDetail
+    } else if target is Screen.Settings {
+        s.screen is Screen.Settings || s.screen is Screen.SettingsAudio || s.screen is Screen.SettingsText || s.screen is Screen.SettingsDictation || s.screen is Screen.SettingsMeetings || s.screen is Screen.SettingsExport || s.screen is Screen.SettingsApp || s.screen is Screen.Permissions
+    } else {
+        s.screen is Screen.Dictations
+    }
+}
+
+fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    let side = v.style(ui.Style {
+        bg: .Some(p.background)
+        border_w: 1.0
+        border: .Some(p.border)
+        pad: ui.Insets.xy(tokens.SPACE_20, tokens.SPACE_24)
+    })
+    v.col("sidebar", ui.Box { style: side, w: .Fixed { pt: tokens.LAYOUT_SIDEBAR_WIDTH }, h: .Fill, gap: tokens.SPACE_24 }, |mut v| {
+        v.row("brand", ui.Box { h: .Fixed { pt: 40.0 }, gap: tokens.SPACE_12, align: .Center }, |mut v| {
+            let logo_st = v.style(ui.Style {
+                bg: .Some(p.primary)
+                radius: tokens.RADIUS_RADIUS_MD
+            })
+            v.row("logo-tile", ui.Box { style: logo_st, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }, |mut v| {
+                icon_line(mut v, "logo", "waveform", 22.0, p.primary_foreground)
+            })
+            text_line(mut v, "wordmark", "Plume", wordmark_font(), p.foreground)
+            v.describe_heading()
+        })
+        v.col("nav", ui.Box { w: .Fill, gap: tokens.SPACE_8 }, |mut v| {
+            nav_item(mut v, "nav-meetings", "person.2", "Réunions", nav_active(s, Screen.Meetings), th, action_msg("nav:meetings"))
+            nav_item(mut v, "nav-dictations", "mic", "Dictées", nav_active(s, Screen.Dictations), th, action_msg("nav:dictations"))
+            nav_item(mut v, "nav-settings", "slider.horizontal.3", "Réglages", nav_active(s, Screen.Settings), th, action_msg("nav:settings"))
+        })
+        v.spacer("grow", .Fill, .Fill)
+        let ok = s.audio_connected && s.text_connected
+        v.col("footer", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
+            list_divider(mut v, "fdiv", th)
+            v.row("servers", ui.Box { w: .Fill, align: .Center }, |mut v| {
+                badge(mut v, "server-badge", if ok { "Serveurs joignables" } else { "Serveurs à régler" }, if ok { Tone.Ok } else { Tone.Neutral }, th)
+            })
+        })
+    })
+}
+
+fn crumb_header(s: AppState, mut v: ui.View<Msg>, crumb: str, title: str, th: ui.tokens.Theme) {
+    let p = pal(th)
+    v.col("header", ui.Box { gap: tokens.SPACE_4, w: .Fill }, |mut v| {
+        if !crumb.is_empty() {
+            let st = v.style(ui.Style {
+                font: caption_font()
+                color: .Some(p.muted_foreground)
+                hover_bg: .Some(p.muted)
+                pad: ui.Insets.xy(tokens.SPACE_4, tokens.SPACE_4)
+                radius: tokens.RADIUS_RADIUS_SM
+            })
+            v.button_box("crumb", crumb, .Hug, .Hug, st, action_msg("nav:settings"))
+        }
+        text_line(mut v, "title", title, title_font(), p.foreground)
+    })
+}
+
+fn draw_main_background(mut v: ui.View<Msg>, th: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
+    let p = pal(th)
+    let st = v.style(ui.Style { bg: .Some(p.background) })
+    v.col("content", ui.Box { style: st, w: .Fill, h: .Fill, pad: ui.Insets.all(tokens.SPACE_24), gap: tokens.SPACE_16 }, |mut v| {
+        body(mut v)
+    })
+}
+
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    let th = theme_of(s.dark)
+    let p = pal(th)
+    let root_st = v.style(ui.Style { bg: .Some(p.background) })
+    if s.dict_phase == 1u64 {
+        v.key(.Escape, ui.Mods {}, Msg.Action { name: "dict:cancel" })
+    }
+    v.stack("root-layer", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+            let title_label = if s.screen is Screen.Onboarding { "Bienvenue" } else { "Plume" }
+            v.col("titlebar", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }, |mut v| {
+                text_line(mut v, "title", title_label, ui.Font.sized(tokens.TYPE_LABEL_SIZE, ui.FACE_SEMIBOLD), p.foreground)
+            })
+            list_divider(mut v, "title-div", th)
+            v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                if s.screen is Screen.Onboarding {
+                    draw_onboarding(s, mut v, th)
+                } else {
+                    v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                        draw_sidebar(s, mut v, th)
+                        draw_main_background(mut v, th, |mut v| {
+                            match s.screen {
+                                .Meetings => draw_meetings(s, mut v, th)
+                                .MeetingDetail => draw_meeting_detail(s, mut v, th)
+                                .Dictations => draw_dictations(s, mut v, th)
+                                .Settings => draw_settings_home(s, mut v, th)
+                                .SettingsAudio => draw_settings_audio(s, mut v, th)
+                                .SettingsText => draw_settings_text(s, mut v, th)
+                                .SettingsDictation => draw_settings_dictation(s, mut v, th)
+                                .SettingsMeetings => draw_settings_meetings(s, mut v, th)
+                                .SettingsExport => draw_settings_export(s, mut v, th)
+                                .SettingsApp => draw_settings_app(s, mut v, th)
+                                .Permissions => draw_permissions(s, mut v, th)
+                                .Onboarding => {}
+                            }
+                        })
+                    })
+                }
+            })
+        })
+        if !s.confirm_kind.is_empty() {
+            draw_confirm(s, mut v, th)
+        }
+    })
+}
+
+fn draw_confirm(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    modal(mut v, "confirm", tokens.LAYOUT_MODAL_NARROW * 0.62, th, |mut v| {
+        text_line(mut v, "ctitle", "Supprimer ?", item_font(), p.foreground)
+        text_wrapped(mut v, "cdetail", s.confirm_label, small_font(), p.muted_foreground)
+        v.row("cactions", ui.Box { w: .Fill, justify: .End, gap: tokens.SPACE_8 }, |mut v| {
+            button(mut v, "cancel", "Annuler", ButtonKind.Secondary, th, action_msg("confirm:cancel"))
+            button(mut v, "ok", "Supprimer", ButtonKind.Danger, th, action_msg("confirm:ok"))
+        })
+    })
+}
+
+// --- Premier lancement et autorisations ---
+
+fn perm_badge(s: AppState, kind: str, th: ui.tokens.Theme, mut v: ui.View<Msg>) {
+    if kind == "microphone" {
+        let ok = s.perm_mic == "authorized"
+        badge(mut v, "b", if ok { "Accordé" } else if s.perm_mic == "denied" { "Refusé" } else { "À autoriser" }, if ok { Tone.Ok } else { Tone.Neutral }, th)
+    } else if kind == "system" {
+        let ok = s.perm_screen == "authorized"
+        badge(mut v, "b", if ok { "Accordé" } else if s.perm_screen == "denied" { "Refusé" } else { "À autoriser" }, if ok { Tone.Ok } else { Tone.Neutral }, th)
+    } else if kind == "accessibility" {
+        badge(mut v, "b", if s.perm_access { "Accordé" } else { "À autoriser" }, if s.perm_access { Tone.Ok } else { Tone.Neutral }, th)
+    } else {
+        badge(mut v, "b", if s.perm_notif == 2i32 { "Accordé" } else if s.perm_notif == 1i32 { "Refusé" } else { "À autoriser" }, if s.perm_notif == 2i32 { Tone.Ok } else { Tone.Neutral }, th)
+    }
+}
+
+fn perm_row(s: AppState, mut v: ui.View<Msg>, kind: str, symbol: str, title: str, detail: str, th: ui.tokens.Theme) {
+    let p = pal(th)
+    list_row(mut v, kind, th, |mut v| {
+        icon_tile(mut v, "ico", symbol, th)
+        v.col("txt", ui.Box { gap: tokens.SPACE_4, w: .Fill }, |mut v| {
+            text_line(mut v, "t", title, row_font(), p.foreground)
+            text_wrapped(mut v, "d", detail, caption_font(), p.muted_foreground)
+        })
+        let granted = if kind == "microphone" { s.perm_mic == "authorized" } else if kind == "system" { s.perm_screen == "authorized" } else if kind == "accessibility" { s.perm_access } else { s.perm_notif == 2i32 }
+        let refused = if kind == "microphone" { s.perm_mic == "denied" || s.perm_mic == "restricted" } else if kind == "system" { s.perm_screen == "denied" } else if kind == "accessibility" { false } else { s.perm_notif == 1i32 }
+        if granted || refused {
+            perm_badge(s, kind, th, mut v)
+        } else {
+            button(mut v, "ask", "Autoriser", ButtonKind.Secondary, th, action_msg("perm:ask:${kind}"))
+        }
+    })
+}
+
+fn draw_onboarding(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    v.col("onboarding", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(tokens.SPACE_48), gap: tokens.SPACE_24, align: .Center, justify: .Center }, |mut v| {
+        v.col("intro", ui.Box { w: .Fixed { pt: tokens.LAYOUT_MODAL_NARROW }, gap: tokens.SPACE_12 }, |mut v| {
+            let logo_st = v.style(ui.Style {
+                bg: .Some(p.primary)
+                radius: tokens.RADIUS_RADIUS_LG
+            })
+            v.row("logo-tile", ui.Box { style: logo_st, w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center }, |mut v| {
+                icon_line(mut v, "logo", "waveform", 34.0, p.primary_foreground)
+            })
+            text_line(mut v, "title", "Plume a besoin de quatre accès", title_font(), p.foreground)
+            text_wrapped(mut v, "sub", "Chaque accès sert à une seule chose. Un refus ne bloque que la fonction concernée.", body_font(), p.muted_foreground)
+        })
+        v.col("plist", ui.Box { w: .Fixed { pt: tokens.LAYOUT_MODAL_NARROW } }, |mut v| {
+            list_group(mut v, "grp", th, |mut v| {
+                perm_row(s, mut v, "microphone", "mic", "Micro", "Pour enregistrer ta voix.", th)
+                list_divider(mut v, "d1", th)
+                perm_row(s, mut v, "system", "speaker.wave.2", "Son du système", "Pour entendre les autres participants d'une réunion.", th)
+                list_divider(mut v, "d2", th)
+                perm_row(s, mut v, "accessibility", "hand.raised", "Accessibilité", "Pour coller le texte dans l'application active.", th)
+                list_divider(mut v, "d3", th)
+                perm_row(s, mut v, "notifications", "bell", "Notifications", "Pour proposer d'enregistrer une réunion détectée.", th)
+            })
+        })
+        v.row("continue-row", ui.Box { w: .Fixed { pt: tokens.LAYOUT_MODAL_NARROW }, justify: .End }, |mut v| {
+            link_button(mut v, "continue", "Continuer", th, action_msg("onboard:continue"))
+        })
+    })
+}
+
+fn draw_permissions(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    crumb_header(s, mut v, "Réglages", "Autorisations", th)
+    v.col("intro", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+        text_wrapped(mut v, "intro", "Un refus ne bloque que la fonction concernée. Tout se règle dans Réglages Système.", small_font(), p.muted_foreground)
+    })
+    list_group(mut v, "grp", th, |mut v| {
+        perm_row(s, mut v, "microphone", "mic", "Micro", "Pour enregistrer ta voix.", th)
+        list_divider(mut v, "d1", th)
+        perm_row(s, mut v, "system", "speaker.wave.2", "Son du système", "Pour entendre les autres participants d'une réunion.", th)
+        list_divider(mut v, "d2", th)
+        perm_row(s, mut v, "accessibility", "hand.raised", "Accessibilité", "Pour coller le texte dans l'application active.", th)
+        list_divider(mut v, "d3", th)
+        perm_row(s, mut v, "notifications", "bell", "Notifications", "Pour proposer d'enregistrer une réunion détectée.", th)
+    })
+    v.row("sys", ui.Box { w: .Fill, gap: tokens.SPACE_8 }, |mut v| {
+        button(mut v, "open-mic", "Réglages micro", ButtonKind.Secondary, th, action_msg("perm:settings:microphone"))
+        button(mut v, "open-screen", "Réglages son", ButtonKind.Secondary, th, action_msg("perm:settings:screen_capture"))
+        button(mut v, "open-access", "Réglages accessibilité", ButtonKind.Secondary, th, action_msg("perm:settings:accessibility"))
+        button(mut v, "open-notif", "Réglages notifications", ButtonKind.Secondary, th, action_msg("perm:settings:notifications"))
+    })
+}
+
+// --- Réunions ---
+
+fn meeting_duration_label(m: Meeting, s: AppState) -> str {
+    if s.rec_active && s.rec_meeting_id == m.id {
+        return "en cours depuis ${core.format_duration_short(s.rec_elapsed_ms / 1000u64)}"
+    }
+    if m.duration_ms == 0u64 { return "0 min" }
+    core.format_duration_short(m.duration_ms / 1000u64)
+}
+
+fn meeting_badge(s: AppState, m: Meeting) -> (str, Tone) {
+    if s.rec_active && s.rec_meeting_id == m.id {
+        return ("Enregistrement", Tone.Danger)
+    }
+    if m.halted.len() > 0u64 {
+        return ("Transcription arrêtée", Tone.Danger)
+    }
+    if s.rec_stopping && s.rec_meeting_id == m.id {
+        return ("Traitement", Tone.Accent)
+    }
+    if m.status == "waiting" || m.next_try_at > 0u64 {
+        return ("En attente du serveur", Tone.Warn)
+    }
+    if m.transcribed {
+        if m.export_md.len() > 0u64 {
+            return ("Exportée", Tone.Ok)
+        }
+        if m.summary_pending {
+            return ("Résumé en cours", Tone.Accent)
+        }
+        return ("Transcription terminée", Tone.Accent)
+    }
+    if m.progress > 0u64 {
+        return ("Transcription, ${m.progress} %", Tone.Accent)
+    }
+    if m.export_conflict {
+        return ("Nouvelle version exportée", Tone.Warn)
+    }
+    return ("En attente", Tone.Neutral)
+}
+
+fn draw_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs { std.sys.Clock } {
+    let p = pal(th)
+    v.row("head", ui.Box { w: .Fill, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
+        text_line(mut v, "title", "Réunions", title_font(), p.foreground)
+        v.spacer("grow", .Fill, .Hug)
+        button(mut v, "import", "Importer un fichier", ButtonKind.Secondary, th, action_msg("import:pick"))
+        button(mut v, "record", if s.rec_active { "Arrêter" } else { "Enregistrer" }, if s.rec_active { ButtonKind.Danger } else { ButtonKind.Primary }, th, action_msg("meeting:toggle"))
+    })
+    search_field(mut v, "search-m", "Rechercher dans les réunions", s.query_meetings, th, |move x| Msg.Field { field: "query_meetings", value: move x })
+    if s.rec_active && s.rec_warning.len() > 0u64 {
+        notice(mut v, "rwarn", s.rec_warning, Tone.Warn, th)
+    }
+    let off = offset_minutes()
+    let shown = 0u64
+    v.scroll("meetings-scroll", ui.Box { w: .Fill, h: .Fill, gap: tokens.SPACE_8 }, |mut v| {
+        let i = 0u64
+        while i < s.meetings.len() {
+            let m = s.meetings[i]
+            if core.folded_contains(m.title, s.query_meetings) || core.folded_contains(m.app_name, s.query_meetings) || core.folded_contains(m.summary, s.query_meetings) {
+                shown += 1u64
+                let rk = "m-${m.id}"
+                list_group(mut v, rk, th, |mut v| {
+                    list_row(mut v, "row", th, |mut v| {
+                        icon_tile(mut v, "ico", if m.kind == "import" { "film" } else { "waveform" }, th)
+                        v.col("txt", ui.Box { gap: tokens.SPACE_4, w: .Fill }, |mut v| {
+                            text_line(mut v, "t", m.title, row_font(), p.foreground)
+                            let sub = "${if m.kind == "import" { "Fichier importé" } else if m.app_name.is_empty() { "Réunion" } else { m.app_name }}, ${core.format_date_french(m.created_at, off)}, ${meeting_duration_label(m, s)}"
+                            text_line(mut v, "s", sub, caption_font(), p.muted_foreground)
+                        })
+                        let bg = meeting_badge(s, m)
+                        badge(mut v, "state", bg.0, bg.1, th)
+                        if s.rec_active && s.rec_meeting_id == m.id {
+                            button(mut v, "stop", "Arrêter", ButtonKind.Danger, th, action_msg("meeting:toggle"))
+                        } else if m.status == "waiting" || m.next_try_at > 0u64 || m.halted.len() > 0u64 {
+                            button(mut v, "resend", "Renvoyer", ButtonKind.Secondary, th, action_msg("meeting:resend:${m.id}"))
+                        }
+                    })
+                    v.on_click(action_msg("meeting:open:${m.id}"))
+                })
+            }
+            i += 1u64
+        }
+        if shown == 0u64 {
+            empty_state(mut v, "empty", if s.query_meetings.len() > 0u64 { "Aucune réunion trouvée" } else { "Aucune réunion" }, "Enregistre une réunion ou dépose un fichier audio ou vidéo.", th)
+        }
+    })
+    let drop = v.style(ui.Style {
+        bg: .Some(p.card)
+        radius: tokens.RADIUS_RADIUS_LG
+        border_w: 1.0
+        border: .Some(p.border)
+        pad: ui.Insets.xy(tokens.SPACE_16, tokens.SPACE_12)
+    })
+    v.row("drop", ui.Box { style: drop, w: .Fill, align: .Center, justify: .Center }, |mut v| {
+        text_line(mut v, "drop-t", "Déposer ici un fichier audio ou vidéo", caption_font(), p.muted_foreground)
+    })
+    v.on_click(action_msg("import:pick"))
+}
+
+fn find_meeting(s: AppState, id: u64) -> Option<Meeting> {
+    for i in 0..s.meetings.len() {
+        if s.meetings[i].id == id {
+            return .Some(s.meetings[i].clone())
+        }
+    }
+    .None
+}
+
+fn draw_meeting_detail(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs { std.sys.Clock } {
+    let p = pal(th)
+    let mopt = find_meeting(s, s.detail_id)
+    if mopt is .None {
+        empty_state(mut v, "missing", "Réunion introuvable", "Reviens à la liste des réunions.", th)
+        button(mut v, "back", "Réunions", ButtonKind.Secondary, th, action_msg("nav:meetings"))
+        return
+    }
+    let m = match mopt {
+        .Some(x) => x
+        .None => Meeting {}
+    }
+    let off = offset_minutes()
+    v.row("head", ui.Box { w: .Fill, gap: tokens.SPACE_8, align: .Center }, |mut v| {
+        v.col("left", ui.Box { gap: tokens.SPACE_4, w: .Fill }, |mut v| {
+            let st = v.style(ui.Style {
+                font: caption_font()
+                color: .Some(p.muted_foreground)
+                hover_bg: .Some(p.muted)
+                pad: ui.Insets.xy(tokens.SPACE_4, tokens.SPACE_4)
+                radius: tokens.RADIUS_RADIUS_SM
+            })
+            v.button_box("crumb", "Réunions", .Hug, .Hug, st, action_msg("nav:meetings"))
+            field(mut v, "edit_title", "", s.edit_title, false, th, |move x| Msg.Field { field: "edit_title", value: move x })
+        })
+        button(mut v, "open-dir", "Ouvrir le dossier", ButtonKind.Secondary, th, action_msg("meeting:reveal:${m.id}"))
+        button(mut v, "delete", "Supprimer", ButtonKind.Danger, th, action_msg("meeting:ask-delete:${m.id}"))
+    })
+    let tabs: [str] = ["Résumé", "Transcription", "Locuteurs et fichiers"]
+    segmented_at(mut v, "tabs", tabs, s.detail_tab, th, 560.0, |ix| action_msg("meeting:tab:${ix}"))
+    if s.rec_active && s.rec_meeting_id == m.id && s.rec_warning.len() > 0u64 {
+        notice(mut v, "rwarn-d", s.rec_warning, Tone.Warn, th)
+    }
+    if s.detail_tab == 0u64 {
+        v.row("sum-head", ui.Box { w: .Fill, gap: tokens.SPACE_8, align: .Center }, |mut v| {
+            text_line(mut v, "sub", "${if m.app_name.is_empty() { "Réunion" } else { m.app_name }}, ${core.format_date_french(m.created_at, off)}, ${core.format_duration_short(m.duration_ms / 1000u64)}", caption_font(), p.muted_foreground)
+            v.spacer("grow", .Fill, .Hug)
+            button(mut v, "redo", "Refaire", ButtonKind.Secondary, th, action_msg("meeting:summary:${m.id}"))
+        })
+        if m.summary_pending {
+            notice(mut v, "pending", "Le résumé est en cours de préparation.", Tone.Accent, th)
+        }
+        if m.summary_error.len() > 0u64 {
+            notice(mut v, "err", m.summary_error, Tone.Danger, th)
+        }
+        if m.halted.len() > 0u64 {
+            notice(mut v, "halt", m.halted, Tone.Danger, th)
+        }
+        if m.status == "waiting" || m.next_try_at > 0u64 {
+            notice(mut v, "wait", "En attente du serveur audio. L'envoi reprendra automatiquement.", Tone.Warn, th)
+        }
+        v.scroll("summary-scroll", ui.Box { w: .Fill, h: .Fill, gap: tokens.SPACE_8 }, |mut v| {
+            if m.summary.len() > 0u64 {
+                text_wrapped(mut v, "summary", summary_display(s, m), body_font(), p.foreground)
+            } else {
+                empty_state(mut v, "nosum", "Pas encore de résumé", "La transcription reste disponible et le résumé peut être lancé à la demande.", th)
+            }
+        })
+    } else if s.detail_tab == 1u64 {
+        v.row("tr-head", ui.Box { w: .Fill, gap: tokens.SPACE_8, align: .Center }, |mut v| {
+            text_line(mut v, "sub", "Transcription par locuteur", caption_font(), p.muted_foreground)
+            v.spacer("grow", .Fill, .Hug)
+            button(mut v, "retry-tr", "Transcrire de nouveau", ButtonKind.Secondary, th, action_msg("meeting:retranscribe:${m.id}"))
+        })
+        if m.progress > 0u64 && m.progress < 100u64 {
+            progress(mut v, "progress", m.progress.to_f64().to_f32() / 100.0f32, th)
+        }
+        v.scroll("transcript-scroll", ui.Box { w: .Fill, h: .Fill, gap: tokens.SPACE_10 }, |mut v| {
+            if s.detail_segments.len() == 0u64 {
+                empty_state(mut v, "empty", "Pas encore de transcription", "Lance la transcription ou attends le serveur audio.", th)
+            } else {
+                for i in 0..s.detail_segments.len() {
+                    let seg = s.detail_segments[i]
+                    let part_no = if i < s.detail_segment_parts.len() { s.detail_segment_parts[i] } else { 0u64 }
+                    let spk = speaker_for(s, part_no, seg.speaker)
+                    v.col("seg-${i}", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+                        v.row("who", ui.Box { gap: tokens.SPACE_8, align: .Center }, |mut v| {
+                            text_line(mut v, "name", spk, row_font(), p.foreground)
+                            text_line(mut v, "time", core.format_duration(seg.start_ms / 1000u64), caption_font(), p.muted_foreground)
+                        })
+                        text_wrapped(mut v, "text", seg.text, body_font(), p.foreground)
+                    })
+                }
+            }
+        })
+    } else {
+        v.scroll("speakers-scroll", ui.Box { w: .Fill, h: .Fill, gap: tokens.SPACE_16 }, |mut v| {
+            v.col("sp", ui.Box { w: .Fill, gap: tokens.SPACE_8 }, |mut v| {
+                text_line(mut v, "h", "Locuteurs", item_font(), p.foreground)
+                text_line(mut v, "d", "Un nom s'applique à toute la réunion et aux fichiers exportés.", caption_font(), p.muted_foreground)
+            })
+            if s.detail_speakers.len() == 0u64 {
+                text_line(mut v, "none", "Aucun locuteur pour le moment.", small_font(), p.muted_foreground)
+            }
+            for i in 0..s.detail_speakers.len() {
+                let row = s.detail_speakers[i]
+                let field_key = "speaker:${row.part}:${row.label}"
+                v.row("spk-${i}", ui.Box { w: .Fill, gap: tokens.SPACE_10, align: .Center }, |mut v| {
+                    badge(mut v, "lab", row.label, Tone.Neutral, th)
+                    v.col("f", ui.Box { w: .Fill }, |mut v| {
+                        field(mut v, field_key, if s.detail_parts.len() > 1u64 { "Partie ${row.part}" } else { "" }, row.name, false, th, |move x| Msg.Field { field: field_key.clone(), value: move x })
+                    })
+                })
+            }
+            v.col("files", ui.Box { w: .Fill, gap: tokens.SPACE_8 }, |mut v| {
+                text_line(mut v, "fh", "Fichiers exportés", item_font(), p.foreground)
+                if m.export_md.is_empty() && m.export_vtt.is_empty() {
+                    text_line(mut v, "fnone", "Le dossier d'export est réglé dans Réglages > Export et données.", caption_font(), p.muted_foreground)
+                } else {
+                    let fst = v.style(ui.Style {
+                        font: small_font()
+                        color: .Some(p.foreground)
+                        hover_bg: .Some(p.muted)
+                        pad: ui.Insets.xy(tokens.SPACE_8, tokens.SPACE_4)
+                        radius: tokens.RADIUS_RADIUS_SM
+                    })
+                    v.button_box("fmd", m.export_md, .Hug, .Hug, fst, action_msg("meeting:open-file:${m.export_md}"))
+                    v.button_box("fvtt", m.export_vtt, .Hug, .Hug, fst, action_msg("meeting:open-file:${m.export_vtt}"))
+                }
+            })
+            v.col("audio", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+                text_line(mut v, "ah", "Audio", item_font(), p.foreground)
+                text_line(mut v, "ad", "Sur cet ordinateur seulement, ${s.detail_purge_text}.", caption_font(), p.muted_foreground)
+            })
+        })
+    }
+}
+
+// --- Dictées ---
+
+fn dict_label(d: Dictation) -> (str, Tone) {
+    if d.status == "cancelled" || d.is_cancelled {
+        return ("Annulée", Tone.Neutral)
+    }
+    if d.status == "pending" || d.status == "transcribing" {
+        return ("En attente du serveur", Tone.Warn)
+    }
+    if d.status == "failed" {
+        return ("Échec", Tone.Danger)
+    }
+    if d.clean_ok && d.clean_text.trim().len() > 0u64 {
+        return ("Nettoyée", Tone.Ok)
+    }
+    ("Non nettoyée", Tone.Warn)
+}
+
+fn draw_dictations(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs { std.sys.Clock } {
+    let p = pal(th)
+    let off = offset_minutes()
+    v.row("head", ui.Box { w: .Fill, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
+        text_line(mut v, "title", "Dictées", title_font(), p.foreground)
+        v.spacer("grow", .Fill, .Hug)
+        button(mut v, "dictate", if s.dict_phase == 0u64 { "Dicter" } else { "Arrêter" }, if s.dict_phase == 0u64 { ButtonKind.Primary } else { ButtonKind.Danger }, th, action_msg("dict:toggle"))
+    })
+    search_field(mut v, "search-d", "Rechercher dans les dictées", s.query_dictations, th, |move x| Msg.Field { field: "query_dictations", value: move x })
+    if s.dict_warning.len() > 0u64 {
+        notice(mut v, "dwarn", s.dict_warning, Tone.Warn, th)
+    }
+    v.scroll("dict-scroll", ui.Box { w: .Fill, h: .Fill, gap: tokens.SPACE_8 }, |mut v| {
+        let shown = 0u64
+        for i in 0..s.dictations.len() {
+            let d = s.dictations[i]
+            let text = if d.raw_text.len() > 0u64 { d.raw_text.clone() } else { d.clean_text.clone() }
+            if core.folded_contains(text, s.query_dictations) || core.folded_contains(d.clean_text, s.query_dictations) {
+                shown += 1u64
+                let bk = "d-${d.id}"
+                list_group(mut v, bk, th, |mut v| {
+                    list_row(mut v, "row", th, |mut v| {
+                        v.col("txt", ui.Box { gap: tokens.SPACE_4, w: .Fill }, |mut v| {
+                            let title = if d.status == "cancelled" || d.is_cancelled { "Dictée annulée" } else if d.clean_ok && d.clean_text.trim().len() > 0u64 { d.clean_text.clone() } else if text.len() > 0u64 { text.clone() } else if d.status == "failed" { "Dictée non transcrite" } else { "Dictée en attente de transcription" }
+                            text_wrapped(mut v, "t", title, body_font(), p.foreground)
+                            let dl = dict_label(d)
+                            let clean = d.clean_ok && d.clean_text.trim().len() > 0u64 && !(d.status == "cancelled" || d.is_cancelled)
+                            let suffix = if d.status == "cancelled" || d.is_cancelled { ", audio conservé" } else if clean { ", nettoyée" } else { "" }
+                            v.row("meta", ui.Box { gap: tokens.SPACE_8, align: .Center }, |mut v| {
+                                text_line(mut v, "s", "${core.format_date_french(d.created_at, off)}, ${std.num.max(d.duration_ms / 1000u64, 1u64)} s${suffix}", caption_font(), p.muted_foreground)
+                                if !clean && !(d.status == "cancelled" || d.is_cancelled) {
+                                    badge(mut v, "b", dl.0, dl.1, th)
+                                }
+                            })
+                            if clean && d.raw_text.len() > 0u64 {
+                                let raw_st = v.style(ui.Style {
+                                    bg: .Some(p.muted)
+                                    radius: tokens.RADIUS_RADIUS_MD
+                                    pad: ui.Insets.xy(tokens.SPACE_12, tokens.SPACE_10)
+                                })
+                                v.col("rawbox", ui.Box { style: raw_st, w: .Fill, h: .Hug, gap: tokens.SPACE_4 }, |mut v| {
+                                    text_line(mut v, "rh", "Texte brut", label_font(), p.foreground)
+                                    text_wrapped(mut v, "rt", d.raw_text, body_font(), p.foreground)
+                                })
+                            }
+                            if d.error.len() > 0u64 {
+                                text_line(mut v, "err", d.error, caption_font(), p.destructive)
+                            }
+                        })
+                        v.row("acts", ui.Box { gap: tokens.SPACE_4, align: .Center }, |mut v| {
+                            if d.status == "cancelled" || d.is_cancelled || (d.raw_text.is_empty() && d.audio_dir.len() > 0u64) {
+                                button(mut v, "tr", "Transcrire", ButtonKind.Secondary, th, action_msg("dictation:transcribe:${d.id}"))
+                            } else {
+                                icon_button(mut v, "copy", "doc.on.doc", "Copier", th, action_msg("dictation:copy:${d.id}"))
+                                icon_button(mut v, "retry", "arrow.clockwise", "Transcrire de nouveau", th, action_msg("dictation:retranscribe:${d.id}"))
+                            }
+                            icon_button(mut v, "del", "trash", "Supprimer", th, action_msg("dictation:ask-delete:${d.id}"))
+                        })
+                    })
+                })
+            }
+        }
+        if shown == 0u64 {
+            empty_state(mut v, "empty", if s.query_dictations.len() > 0u64 { "Aucune dictée trouvée" } else { "Aucune dictée" }, "Le raccourci ou le bouton Dicter enregistre ta voix et range le texte ici.", th)
+        }
+    })
+}
+
+// --- Réglages ---
+
+fn settings_row(s: AppState, mut v: ui.View<Msg>, key: str, symbol: str, title: str, detail: str, target: str, th: ui.tokens.Theme, extra: str) {
+    let p = pal(th)
+    list_row(mut v, key, th, |mut v| {
+        icon_tile(mut v, "ico", symbol, th)
+        v.col("txt", ui.Box { gap: tokens.SPACE_4, w: .Fill }, |mut v| {
+            text_line(mut v, "t", title, row_font(), p.foreground)
+            text_line(mut v, "d", detail, caption_font(), p.muted_foreground)
+        })
+        if extra == "audio" {
+            badge(mut v, "b", if s.audio_connected { "Connecté" } else { "À régler" }, if s.audio_connected { Tone.Ok } else { Tone.Neutral }, th)
+        } else if extra == "text" {
+            badge(mut v, "b", if s.text_connected { "Connecté" } else { "À régler" }, if s.text_connected { Tone.Ok } else { Tone.Neutral }, th)
+        }
+        icon_line(mut v, "chev", "chevron.right", 14.0, p.muted_foreground)
+    })
+    v.on_click(action_msg("nav:settings:${target}"))
+}
+
+fn draw_settings_home(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    page_header(mut v, "head", "", "Réglages", th)
+    v.scroll("settings-scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        list_group(mut v, "grp", th, |mut v| {
+            settings_row(s, mut v, "row-audio", "waveform", "Serveur audio", "Dictées, réunions et imports", "audio", th, "audio")
+            list_divider(mut v, "d1", th)
+            settings_row(s, mut v, "row-text", "text.bubble", "Serveur de texte", "Nettoyage et résumé", "text", th, "text")
+            list_divider(mut v, "d2", th)
+            settings_row(s, mut v, "row-dict", "mic", "Dictée", "Raccourci, micro et nettoyage", "dictation", th, "")
+            list_divider(mut v, "d3", th)
+            settings_row(s, mut v, "row-meet", "person.2", "Réunions", "Raccourci, détection et résumé", "meetings", th, "")
+            list_divider(mut v, "d4", th)
+            settings_row(s, mut v, "row-export", "folder", "Export et données", "Dossier et durée de conservation", "export", th, "")
+            list_divider(mut v, "d5", th)
+            settings_row(s, mut v, "row-app", "gearshape", "Application", "Démarrage, réduction et autorisations", "app", th, "")
+        })
+    })
+}
+
+fn test_banner(mut v: ui.View<Msg>, msg: str, tone: u64, th: ui.tokens.Theme) {
+    if !msg.is_empty() {
+        let t = if tone == 1u64 { Tone.Ok } else if tone == 2u64 { Tone.Warn } else { Tone.Danger }
+        notice(mut v, "test-result", msg, t, th)
+    }
+}
+
+fn draw_settings_audio(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    crumb_header(s, mut v, "Réglages", "Serveur audio", th)
+    v.row("top", ui.Box { w: .Fill, align: .Center }, |mut v| {
+        test_banner(mut v, s.audio_test_msg, s.audio_test_tone, th)
+        v.spacer("grow", .Fill, .Hug)
+        button(mut v, "test", "Tester la connexion", ButtonKind.Secondary, th, action_msg("audio:test"))
+    })
+    v.col("form", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
+        v.col("kind", ui.Box { gap: tokens.SPACE_6, w: .Fill }, |mut v| {
+            text_line(mut v, "kl", "Type de serveur", label_font(), p.muted_foreground)
+            let labels: [str] = ["dictee", "Compatible OpenAI"]
+            segmented(mut v, "seg", labels, s.settings.audio_kind, th, |ix| action_msg("audio:kind:${ix}"))
+        })
+        field(mut v, "audio_url", "Adresse", s.settings.audio_url, true, th, |move x| Msg.Field { field: "audio_url", value: move x })
+        v.row("models", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
+            v.col("m1", ui.Box { w: .Fill }, |mut v| {
+                field(mut v, "audio_model", "Modèle des dictées", s.settings.audio_model, true, th, |move x| Msg.Field { field: "audio_model", value: move x })
+            })
+            v.col("m2", ui.Box { w: .Fill }, |mut v| {
+                field(mut v, "meeting_model", "Modèle des réunions", s.settings.meeting_model, true, th, |move x| Msg.Field { field: "meeting_model", value: move x })
+            })
+        })
+        text_line(mut v, "mnote", "Le test vérifie que ce modèle sépare les locuteurs.", caption_font(), p.muted_foreground)
+        secret_input(mut v, "audio-key", "Clé", s.key_editing == "audio", s.audio_key_set, s.key_value, th, action_msg("key:edit:audio"), action_msg("key:cancel"), action_msg("key:save:audio"), |move x| Msg.Field { field: "key_value", value: move x })
+    })
+}
+
+fn draw_settings_text(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    crumb_header(s, mut v, "Réglages", "Serveur de texte", th)
+    v.row("top", ui.Box { w: .Fill, align: .Center }, |mut v| {
+        test_banner(mut v, s.text_test_msg, s.text_test_tone, th)
+        v.spacer("grow", .Fill, .Hug)
+        button(mut v, "test", "Tester la connexion", ButtonKind.Secondary, th, action_msg("text:test"))
+    })
+    v.col("form", ui.Box { w: .Fill, gap: tokens.SPACE_10 }, |mut v| {
+        field(mut v, "text_url", "Adresse", s.settings.text_url, true, th, |move x| Msg.Field { field: "text_url", value: move x })
+        secret_input(mut v, "text-key", "Clé", s.key_editing == "text", s.text_key_set, s.key_value, th, action_msg("key:edit:text"), action_msg("key:cancel"), action_msg("key:save:text"), |move x| Msg.Field { field: "key_value", value: move x })
+        v.row("models", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
+            v.col("m1", ui.Box { w: .Fill }, |mut v| {
+                field(mut v, "clean_model", "Modèle de nettoyage", s.settings.clean_model, true, th, |move x| Msg.Field { field: "clean_model", value: move x })
+            })
+            v.col("m2", ui.Box { w: .Fill }, |mut v| {
+                field(mut v, "summary_model", "Modèle de résumé", s.settings.summary_model, true, th, |move x| Msg.Field { field: "summary_model", value: move x })
+            })
+        })
+        text_line(mut v, "mnote", "Liste lue sur le serveur. Un nom peut aussi être saisi.", caption_font(), p.muted_foreground)
+        if s.text_models.len() > 0u64 {
+            v.col("mlist", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+                v.row("mc-clean", ui.Box { w: .Fill, gap: tokens.SPACE_4, align: .Center }, |mut v| {
+                    text_line(mut v, "lbl", "Nettoyage :", caption_font(), p.muted_foreground)
+                    let n = std.num.min(s.text_models.len(), 5u64)
+                    for i in 0..n {
+                        let m = s.text_models[i]
+                        link_button(mut v, "mc-${i}", m, th, action_msg("model:pick:clean:${m}"))
+                    }
+                    if s.text_models.len() > 5u64 {
+                        text_line(mut v, "more", "+${s.text_models.len() - 5u64}", caption_font(), p.muted_foreground)
+                    }
+                })
+                v.row("mc-summary", ui.Box { w: .Fill, gap: tokens.SPACE_4, align: .Center }, |mut v| {
+                    text_line(mut v, "lbl", "Résumé :", caption_font(), p.muted_foreground)
+                    let n = std.num.min(s.text_models.len(), 5u64)
+                    for i in 0..n {
+                        let m = s.text_models[i]
+                        link_button(mut v, "ms-${i}", m, th, action_msg("model:pick:summary:${m}"))
+                    }
+                    if s.text_models.len() > 5u64 {
+                        text_line(mut v, "more", "+${s.text_models.len() - 5u64}", caption_font(), p.muted_foreground)
+                    }
+                })
+            })
+        }
+        v.row("prompts", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
+            v.col("p1", ui.Box { w: .Fill }, |mut v| {
+                let val = if s.settings.clean_prompt.is_empty() { core.default_clean_prompt() } else { s.settings.clean_prompt.clone() }
+                field(mut v, "clean_prompt", "Consigne de nettoyage", val, false, th, |move x| Msg.Field { field: "clean_prompt", value: move x })
+                link_button(mut v, "reset-clean", "Retour à la consigne par défaut", th, action_msg("prompt:reset:clean"))
+            })
+            v.col("p2", ui.Box { w: .Fill }, |mut v| {
+                let val = if s.settings.summary_prompt.is_empty() { core.default_summary_prompt() } else { s.settings.summary_prompt.clone() }
+                field(mut v, "summary_prompt", "Consigne de résumé", val, false, th, |move x| Msg.Field { field: "summary_prompt", value: move x })
+                link_button(mut v, "reset-summary", "Retour à la consigne par défaut", th, action_msg("prompt:reset:summary"))
+            })
+        })
+    })
+}
+
+fn setting_card(mut v: ui.View<Msg>, key: str, th: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
+    let p = pal(th)
+    let st = v.style(ui.Style {
+        bg: .Some(p.card)
+        radius: tokens.RADIUS_RADIUS_LG
+        border_w: 1.0
+        border: .Some(p.border)
+        pad: ui.Insets.xy(tokens.SPACE_16, tokens.SPACE_12)
+    })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: tokens.SPACE_8 }, |mut v| { body(mut v) })
+}
+
+fn draw_settings_dictation(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    crumb_header(s, mut v, "Réglages", "Dictée", th)
+    v.col("cards", ui.Box { w: .Fill, gap: tokens.SPACE_10 }, |mut v| {
+        setting_card(mut v, "c-shortcut", th, |mut v| {
+            v.row("r", ui.Box { w: .Fill, align: .Center }, |mut v| {
+                text_line(mut v, "t", core.shortcut_label(s.settings.dict_key, s.settings.dict_mods), row_font(), p.foreground)
+            })
+            text_line(mut v, "d", "Démarre et termine une dictée.", caption_font(), p.muted_foreground)
+        })
+        setting_card(mut v, "c-mode", th, |mut v| {
+            v.row("r", ui.Box { w: .Fill, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
+                v.col("txt", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+                    text_line(mut v, "t", "Mode", row_font(), p.foreground)
+                    text_line(mut v, "d", "Appuyer deux fois, ou parler touche maintenue.", caption_font(), p.muted_foreground)
+                })
+                let labels: [str] = ["Appuyer", "Maintenir"]
+                segmented(mut v, "seg", labels, s.settings.shortcut_mode, th, |ix| action_msg("setting:mode:${ix}"))
+            })
+        })
+        setting_card(mut v, "c-out", th, |mut v| {
+            v.row("r", ui.Box { w: .Fill, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
+                v.col("txt", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+                    text_line(mut v, "t", "À la fin de la dictée", row_font(), p.foreground)
+                    text_line(mut v, "d", "Le presse-papiers retrouve ensuite son contenu.", caption_font(), p.muted_foreground)
+                })
+                let labels: [str] = ["Coller", "Copier", "Historique"]
+                segmented(mut v, "seg", labels, s.settings.output_mode, th, |ix| action_msg("setting:output:${ix}"))
+            })
+        })
+        setting_card(mut v, "c-mic", th, |mut v| {
+            field(mut v, "mic_uid", "Micro (vide = micro du système)", s.settings.mic_uid, false, th, |move x| Msg.Field { field: "mic_uid", value: move x })
+            text_line(mut v, "d", "Le micro du système est repris s'il est débranché.", caption_font(), p.muted_foreground)
+        })
+        setting_card(mut v, "c-clean", th, |mut v| {
+            switch_row(mut v, "sw", "Nettoyer le texte", "Le texte brut reste dans l'historique.", s.settings.cleanup_enabled, th, action_msg("setting:toggle:cleanup"))
+        })
+        setting_card(mut v, "c-sounds", th, |mut v| {
+            switch_row(mut v, "sw", "Sons de début et de fin", "Un son court à chaque fois.", s.settings.sounds_enabled, th, action_msg("setting:toggle:sounds"))
+        })
+    })
+}
+
+fn draw_settings_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    crumb_header(s, mut v, "Réglages", "Réunions", th)
+    v.col("cards", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
+        setting_card(mut v, "c1", th, |mut v| {
+            text_line(mut v, "t", "Raccourci", row_font(), p.foreground)
+            text_line(mut v, "k", core.shortcut_label(s.settings.meet_key, s.settings.meet_mods), body_font(), p.foreground)
+            text_line(mut v, "d", "Démarre et arrête l'enregistrement.", caption_font(), p.muted_foreground)
+        })
+        setting_card(mut v, "c2", th, |mut v| {
+            switch_row(mut v, "sw", "Détecter les réunions", "Une notification propose d'enregistrer. Rien ne démarre seul.", s.settings.detect_enabled, th, action_msg("setting:toggle:detect"))
+        })
+        setting_card(mut v, "c3", th, |mut v| {
+            switch_row(mut v, "sw", "Résumer automatiquement", "Après chaque transcription.", s.settings.summarize_auto, th, action_msg("setting:toggle:summarize"))
+        })
+        if s.settings.audio_kind == 1u64 {
+            v.row("lim", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
+                v.col("l1", ui.Box { w: .Fill }, |mut v| {
+                    field(mut v, "max_seconds", "Durée maximale par envoi (secondes)", "${s.settings.max_seconds}", true, th, |move x| Msg.Field { field: "max_seconds", value: move x })
+                })
+                v.col("l2", ui.Box { w: .Fill }, |mut v| {
+                    field(mut v, "max_mb", "Taille maximale par envoi (Mo)", "${s.settings.max_mb}", true, th, |move x| Msg.Field { field: "max_mb", value: move x })
+                })
+            })
+        }
+    })
+}
+
+fn draw_settings_export(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    crumb_header(s, mut v, "Réglages", "Export et données", th)
+    v.col("cards", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
+        setting_card(mut v, "c1", th, |mut v| {
+            v.row("r", ui.Box { w: .Fill, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
+                v.col("txt", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+                    text_line(mut v, "t", "Dossier d'export", row_font(), p.foreground)
+                    text_line(mut v, "d", if s.settings.export_dir.is_empty() { "Aucun dossier choisi" } else { s.settings.export_dir }, caption_font(), p.muted_foreground)
+                })
+                button(mut v, "change", "Changer", ButtonKind.Secondary, th, action_msg("export:pick"))
+            })
+        })
+        setting_card(mut v, "c2", th, |mut v| {
+            text_line(mut v, "t", "Fichiers exportés", row_font(), p.foreground)
+            text_line(mut v, "d", "Le texte seulement. L'audio n'est jamais copié dans ce dossier.", caption_font(), p.muted_foreground)
+            v.row("badges", ui.Box { gap: tokens.SPACE_8 }, |mut v| {
+                badge(mut v, "md", ".md", Tone.Neutral, th)
+                badge(mut v, "vtt", ".vtt", Tone.Neutral, th)
+            })
+        })
+        setting_card(mut v, "c3", th, |mut v| {
+            v.row("r", ui.Box { w: .Fill, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
+                v.col("txt", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+                    text_line(mut v, "t", "Audio sur cet ordinateur", row_font(), p.foreground)
+                    text_line(mut v, "d", if s.settings.retention_days == 0u64 { "Conservé sans limite. Le texte est gardé sans limite." } else { "Effacé après ${s.settings.retention_days} jours. Le texte est gardé sans limite." }, caption_font(), p.muted_foreground)
+                })
+                let labels: [str] = ["7 jours", "30 jours", "90 jours", "Sans limite"]
+                let choice = if s.settings.retention_days == 7u64 { 0u64 } else if s.settings.retention_days == 30u64 { 1u64 } else if s.settings.retention_days == 90u64 { 2u64 } else { 3u64 }
+                segmented_at(mut v, "seg", labels, choice, th, 340.0, |ix| action_msg("setting:retention:${ix}"))
+            })
+        })
+    })
+}
+
+fn draw_settings_app(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    crumb_header(s, mut v, "Réglages", "Application", th)
+    let all_ok = s.perm_mic == "authorized" && s.perm_screen == "authorized" && s.perm_access && s.perm_notif == 2i32
+    v.col("cards", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
+        setting_card(mut v, "c1", th, |mut v| {
+            switch_row(mut v, "sw", "Lancer à l'ouverture de session", "La fenêtre démarre réduite.", s.settings.launch_at_login, th, action_msg("setting:toggle:launch"))
+        })
+        setting_card(mut v, "c2", th, |mut v| {
+            switch_row(mut v, "sw", "Icône dans la barre des menus", "Désactivée, Plume se réduit dans le Dock.", s.settings.menu_bar_icon, th, action_msg("setting:toggle:menubar"))
+        })
+        setting_card(mut v, "c3", th, |mut v| {
+            v.row("r", ui.Box { w: .Fill, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
+                icon_tile(mut v, "ico", "checkmark.shield", th)
+                v.col("txt", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+                    text_line(mut v, "t", "Autorisations", row_font(), p.foreground)
+                    text_line(mut v, "d", "Micro, son du système, accessibilité et notifications", caption_font(), p.muted_foreground)
+                })
+                badge(mut v, "b", if all_ok { "Toutes accordées" } else { "À vérifier" }, if all_ok { Tone.Ok } else { Tone.Warn }, th)
+                icon_line(mut v, "chev", "chevron.right", 14.0, p.muted_foreground)
+            })
+            v.on_click(action_msg("nav:permissions"))
+        })
+    })
+}

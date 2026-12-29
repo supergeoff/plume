@@ -1,0 +1,664 @@
+/// Base SQLite de Plume (`bsqlite`) : réglages, dictées, réunions, parties, locuteurs, segments.
+namespace app
+
+pub struct Dictation {
+    pub id: u64 = 0u64
+    pub created_at: u64 = 0u64
+    pub duration_ms: u64 = 0u64
+    pub raw_text: str = ""
+    pub clean_text: str = ""
+    pub clean_ok: bool = false
+    pub status: str = "done"
+    pub output: str = "paste"
+    pub audio_dir: str = ""
+    pub has_audio: bool = true
+    pub error: str = ""
+    pub is_cancelled: bool = false
+}
+
+pub struct Meeting {
+    pub id: u64 = 0u64
+    pub title: str = ""
+    pub app_name: str = ""
+    pub kind: str = "meeting"
+    pub created_at: u64 = 0u64
+    pub duration_ms: u64 = 0u64
+    pub status: str = "recorded"
+    pub audio_dir: str = ""
+    pub summary: str = ""
+    pub summary_model: str = ""
+    pub summary_error: str = ""
+    pub summary_pending: bool = false
+    pub transcribed: bool = false
+    pub halted: str = ""
+    pub attempt: u64 = 0u64
+    pub next_try_at: u64 = 0u64
+    pub export_md: str = ""
+    pub export_vtt: str = ""
+    pub export_md_fp: str = ""
+    pub export_vtt_fp: str = ""
+    pub export_conflict: bool = false
+    pub has_system: bool = false
+    pub import_name: str = ""
+    pub parts_count: u64 = 1u64
+    pub task_id: str = ""
+    pub progress: u64 = 0u64
+    pub part_seconds: u64 = 7200u64
+}
+
+pub struct PartRow {
+    pub meeting_id: u64 = 0u64
+    pub part: u64 = 1u64
+    pub task_id: str = ""
+    pub status: str = "pending"
+    pub progress: u64 = 0u64
+    pub error: str = ""
+    pub nonce: str = ""
+    pub started_at: u64 = 0u64
+}
+
+pub struct SpeakerRow {
+    pub meeting_id: u64 = 0u64
+    pub part: u64 = 1u64
+    pub label: str = ""
+    pub name: str = ""
+}
+
+const SCHEMA: str = "
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dictations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  raw_text TEXT NOT NULL DEFAULT '',
+  clean_text TEXT NOT NULL DEFAULT '',
+  clean_ok INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'done',
+  output TEXT NOT NULL DEFAULT 'paste',
+  audio_dir TEXT NOT NULL DEFAULT '',
+  has_audio INTEGER NOT NULL DEFAULT 1,
+  error TEXT NOT NULL DEFAULT '',
+  is_cancelled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS meetings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  app_name TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'meeting',
+  created_at INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'recorded',
+  audio_dir TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  summary_model TEXT NOT NULL DEFAULT '',
+  summary_error TEXT NOT NULL DEFAULT '',
+  summary_pending INTEGER NOT NULL DEFAULT 0,
+  transcribed INTEGER NOT NULL DEFAULT 0,
+  halted TEXT NOT NULL DEFAULT '',
+  attempt INTEGER NOT NULL DEFAULT 0,
+  next_try_at INTEGER NOT NULL DEFAULT 0,
+  export_md TEXT NOT NULL DEFAULT '',
+  export_vtt TEXT NOT NULL DEFAULT '',
+  export_md_fp TEXT NOT NULL DEFAULT '',
+  export_vtt_fp TEXT NOT NULL DEFAULT '',
+  export_conflict INTEGER NOT NULL DEFAULT 0,
+  has_system INTEGER NOT NULL DEFAULT 0,
+  import_name TEXT NOT NULL DEFAULT '',
+  parts_count INTEGER NOT NULL DEFAULT 1,
+  task_id TEXT NOT NULL DEFAULT '',
+  progress INTEGER NOT NULL DEFAULT 0,
+  part_seconds INTEGER NOT NULL DEFAULT 7200
+);
+CREATE TABLE IF NOT EXISTS meeting_parts (
+  meeting_id INTEGER NOT NULL,
+  part INTEGER NOT NULL,
+  task_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  progress INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  nonce TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (meeting_id, part)
+);
+CREATE TABLE IF NOT EXISTS meeting_speakers (
+  meeting_id INTEGER NOT NULL,
+  part INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY (meeting_id, part, label)
+);
+CREATE TABLE IF NOT EXISTS meeting_segments (
+  meeting_id INTEGER NOT NULL,
+  part INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  start_ms INTEGER NOT NULL,
+  end_ms INTEGER NOT NULL,
+  speaker TEXT NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (meeting_id, part, seq)
+);
+"
+
+fn cell_text(rows: bsqlite.RowSet, r: u64, c: u64) -> str {
+    match rows.cell(r, c) {
+        .Some(v) => v.as_str() ?? ""
+        .None => ""
+    }
+}
+
+fn cell_int(rows: bsqlite.RowSet, r: u64, c: u64) -> i64 {
+    match rows.cell(r, c) {
+        .Some(v) => v.as_i64() ?? 0i64
+        .None => 0i64
+    }
+}
+
+fn cell_u64(rows: bsqlite.RowSet, r: u64, c: u64) -> u64 {
+    let v = cell_int(rows, r, c)
+    if v < 0i64 { 0u64 } else { v.to_u64() }
+}
+
+fn cell_bool(rows: bsqlite.RowSet, r: u64, c: u64) -> bool {
+    cell_int(rows, r, c) != 0i64
+}
+
+/// Crée les tables si besoin. Rend `false` en cas d'erreur.
+pub fn store_init(path: str) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec(SCHEMA)?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+pub fn get_setting(path: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return .None }
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query_params("SELECT value FROM settings WHERE key = ?", [bsqlite.OwnedVal.text(key)])? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return .None }
+    if rows.len() == 0u64 { return .None }
+    .Some(cell_text(rows, 0u64, 0u64))
+}
+
+pub fn set_setting(path: str, key: str, value: str) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params(
+            "INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [bsqlite.OwnedVal.text(key), bsqlite.OwnedVal.text(value)],
+        )?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+fn dictation_from_row(rows: bsqlite.RowSet, r: u64) -> Dictation {
+    Dictation {
+        id: cell_u64(rows, r, 0u64)
+        created_at: cell_u64(rows, r, 1u64)
+        duration_ms: cell_u64(rows, r, 2u64)
+        raw_text: cell_text(rows, r, 3u64)
+        clean_text: cell_text(rows, r, 4u64)
+        clean_ok: cell_bool(rows, r, 5u64)
+        status: cell_text(rows, r, 6u64)
+        output: cell_text(rows, r, 7u64)
+        audio_dir: cell_text(rows, r, 8u64)
+        has_audio: cell_bool(rows, r, 9u64)
+        error: cell_text(rows, r, 10u64)
+        is_cancelled: cell_bool(rows, r, 11u64)
+    }
+}
+
+const DICTATION_COLS: str = "id, created_at, duration_ms, raw_text, clean_text, clean_ok, status, output, audio_dir, has_audio, error, is_cancelled"
+
+pub fn insert_dictation(path: str, rec: Dictation) -> u64 needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return 0u64 }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params(
+            "INSERT INTO dictations(created_at, duration_ms, raw_text, clean_text, clean_ok, status, output, audio_dir, has_audio, error, is_cancelled) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                bsqlite.OwnedVal.Int(rec.created_at.to_i64())
+                bsqlite.OwnedVal.Int(rec.duration_ms.to_i64())
+                bsqlite.OwnedVal.text(rec.raw_text)
+                bsqlite.OwnedVal.text(rec.clean_text)
+                bsqlite.OwnedVal.bool(rec.clean_ok)
+                bsqlite.OwnedVal.text(rec.status)
+                bsqlite.OwnedVal.text(rec.output)
+                bsqlite.OwnedVal.text(rec.audio_dir)
+                bsqlite.OwnedVal.bool(rec.has_audio)
+                bsqlite.OwnedVal.text(rec.error)
+                bsqlite.OwnedVal.bool(rec.is_cancelled)
+            ],
+        )?
+        let id = db.last_insert_rowid()
+        if id <= 0i64 { return 0u64 }
+        id.to_u64()
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => 0u64 }
+}
+
+pub fn update_dictation(path: str, rec: Dictation) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params(
+            "UPDATE dictations SET created_at = ?, duration_ms = ?, raw_text = ?, clean_text = ?, clean_ok = ?, status = ?, output = ?, audio_dir = ?, has_audio = ?, error = ?, is_cancelled = ? WHERE id = ?",
+            [
+                bsqlite.OwnedVal.Int(rec.created_at.to_i64())
+                bsqlite.OwnedVal.Int(rec.duration_ms.to_i64())
+                bsqlite.OwnedVal.text(rec.raw_text)
+                bsqlite.OwnedVal.text(rec.clean_text)
+                bsqlite.OwnedVal.bool(rec.clean_ok)
+                bsqlite.OwnedVal.text(rec.status)
+                bsqlite.OwnedVal.text(rec.output)
+                bsqlite.OwnedVal.text(rec.audio_dir)
+                bsqlite.OwnedVal.bool(rec.has_audio)
+                bsqlite.OwnedVal.text(rec.error)
+                bsqlite.OwnedVal.bool(rec.is_cancelled)
+                bsqlite.OwnedVal.Int(rec.id.to_i64())
+            ],
+        )?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+pub fn list_dictations(path: str) -> Vec<Dictation> needs { std.sys.Fs } {
+    let out: Vec<Dictation> = []
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query("SELECT ${DICTATION_COLS} FROM dictations ORDER BY created_at DESC, id DESC")? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    let i = 0u64
+    while i < rows.len() {
+        out.push(dictation_from_row(rows, i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn get_dictation(path: str, id: u64) -> Option<Dictation> needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return .None }
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query_params("SELECT ${DICTATION_COLS} FROM dictations WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return .None }
+    if rows.len() == 0u64 { return .None }
+    .Some(dictation_from_row(rows, 0u64))
+}
+
+pub fn delete_dictation(path: str, id: u64) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params("DELETE FROM dictations WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+fn meeting_from_row(rows: bsqlite.RowSet, r: u64) -> Meeting {
+    Meeting {
+        id: cell_u64(rows, r, 0u64)
+        title: cell_text(rows, r, 1u64)
+        app_name: cell_text(rows, r, 2u64)
+        kind: cell_text(rows, r, 3u64)
+        created_at: cell_u64(rows, r, 4u64)
+        duration_ms: cell_u64(rows, r, 5u64)
+        status: cell_text(rows, r, 6u64)
+        audio_dir: cell_text(rows, r, 7u64)
+        summary: cell_text(rows, r, 8u64)
+        summary_model: cell_text(rows, r, 9u64)
+        summary_error: cell_text(rows, r, 10u64)
+        summary_pending: cell_bool(rows, r, 11u64)
+        transcribed: cell_bool(rows, r, 12u64)
+        halted: cell_text(rows, r, 13u64)
+        attempt: cell_u64(rows, r, 14u64)
+        next_try_at: cell_u64(rows, r, 15u64)
+        export_md: cell_text(rows, r, 16u64)
+        export_vtt: cell_text(rows, r, 17u64)
+        export_md_fp: cell_text(rows, r, 18u64)
+        export_vtt_fp: cell_text(rows, r, 19u64)
+        export_conflict: cell_bool(rows, r, 20u64)
+        has_system: cell_bool(rows, r, 21u64)
+        import_name: cell_text(rows, r, 22u64)
+        parts_count: cell_u64(rows, r, 23u64)
+        task_id: cell_text(rows, r, 24u64)
+        progress: cell_u64(rows, r, 25u64)
+        part_seconds: {
+            let ps = cell_u64(rows, r, 26u64)
+            if ps == 0u64 { 7200u64 } else { ps }
+        }
+    }
+}
+
+const MEETING_COLS: str = "id, title, app_name, kind, created_at, duration_ms, status, audio_dir, summary, summary_model, summary_error, summary_pending, transcribed, halted, attempt, next_try_at, export_md, export_vtt, export_md_fp, export_vtt_fp, export_conflict, has_system, import_name, parts_count, task_id, progress, part_seconds"
+
+pub fn insert_meeting(path: str, rec: Meeting) -> u64 needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return 0u64 }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params(
+            "INSERT INTO meetings(title, app_name, kind, created_at, duration_ms, status, audio_dir, summary, summary_model, summary_error, summary_pending, transcribed, halted, attempt, next_try_at, export_md, export_vtt, export_md_fp, export_vtt_fp, export_conflict, has_system, import_name, parts_count, task_id, progress, part_seconds) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                bsqlite.OwnedVal.text(rec.title)
+                bsqlite.OwnedVal.text(rec.app_name)
+                bsqlite.OwnedVal.text(rec.kind)
+                bsqlite.OwnedVal.Int(rec.created_at.to_i64())
+                bsqlite.OwnedVal.Int(rec.duration_ms.to_i64())
+                bsqlite.OwnedVal.text(rec.status)
+                bsqlite.OwnedVal.text(rec.audio_dir)
+                bsqlite.OwnedVal.text(rec.summary)
+                bsqlite.OwnedVal.text(rec.summary_model)
+                bsqlite.OwnedVal.text(rec.summary_error)
+                bsqlite.OwnedVal.bool(rec.summary_pending)
+                bsqlite.OwnedVal.bool(rec.transcribed)
+                bsqlite.OwnedVal.text(rec.halted)
+                bsqlite.OwnedVal.Int(rec.attempt.to_i64())
+                bsqlite.OwnedVal.Int(rec.next_try_at.to_i64())
+                bsqlite.OwnedVal.text(rec.export_md)
+                bsqlite.OwnedVal.text(rec.export_vtt)
+                bsqlite.OwnedVal.text(rec.export_md_fp)
+                bsqlite.OwnedVal.text(rec.export_vtt_fp)
+                bsqlite.OwnedVal.bool(rec.export_conflict)
+                bsqlite.OwnedVal.bool(rec.has_system)
+                bsqlite.OwnedVal.text(rec.import_name)
+                bsqlite.OwnedVal.Int(rec.parts_count.to_i64())
+                bsqlite.OwnedVal.text(rec.task_id)
+                bsqlite.OwnedVal.Int(rec.progress.to_i64())
+                bsqlite.OwnedVal.Int(rec.part_seconds.to_i64())
+            ],
+        )?
+        let id = db.last_insert_rowid()
+        if id <= 0i64 { return 0u64 }
+        id.to_u64()
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => 0u64 }
+}
+
+pub fn update_meeting(path: str, rec: Meeting) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params(
+            "UPDATE meetings SET title = ?, app_name = ?, kind = ?, created_at = ?, duration_ms = ?, status = ?, audio_dir = ?, summary = ?, summary_model = ?, summary_error = ?, summary_pending = ?, transcribed = ?, halted = ?, attempt = ?, next_try_at = ?, export_md = ?, export_vtt = ?, export_md_fp = ?, export_vtt_fp = ?, export_conflict = ?, has_system = ?, import_name = ?, parts_count = ?, task_id = ?, progress = ?, part_seconds = ? WHERE id = ?",
+            [
+                bsqlite.OwnedVal.text(rec.title)
+                bsqlite.OwnedVal.text(rec.app_name)
+                bsqlite.OwnedVal.text(rec.kind)
+                bsqlite.OwnedVal.Int(rec.created_at.to_i64())
+                bsqlite.OwnedVal.Int(rec.duration_ms.to_i64())
+                bsqlite.OwnedVal.text(rec.status)
+                bsqlite.OwnedVal.text(rec.audio_dir)
+                bsqlite.OwnedVal.text(rec.summary)
+                bsqlite.OwnedVal.text(rec.summary_model)
+                bsqlite.OwnedVal.text(rec.summary_error)
+                bsqlite.OwnedVal.bool(rec.summary_pending)
+                bsqlite.OwnedVal.bool(rec.transcribed)
+                bsqlite.OwnedVal.text(rec.halted)
+                bsqlite.OwnedVal.Int(rec.attempt.to_i64())
+                bsqlite.OwnedVal.Int(rec.next_try_at.to_i64())
+                bsqlite.OwnedVal.text(rec.export_md)
+                bsqlite.OwnedVal.text(rec.export_vtt)
+                bsqlite.OwnedVal.text(rec.export_md_fp)
+                bsqlite.OwnedVal.text(rec.export_vtt_fp)
+                bsqlite.OwnedVal.bool(rec.export_conflict)
+                bsqlite.OwnedVal.bool(rec.has_system)
+                bsqlite.OwnedVal.text(rec.import_name)
+                bsqlite.OwnedVal.Int(rec.parts_count.to_i64())
+                bsqlite.OwnedVal.text(rec.task_id)
+                bsqlite.OwnedVal.Int(rec.progress.to_i64())
+                bsqlite.OwnedVal.Int(rec.part_seconds.to_i64())
+                bsqlite.OwnedVal.Int(rec.id.to_i64())
+            ],
+        )?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+pub fn list_meetings(path: str) -> Vec<Meeting> needs { std.sys.Fs } {
+    let out: Vec<Meeting> = []
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query("SELECT ${MEETING_COLS} FROM meetings ORDER BY created_at DESC, id DESC")? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    let i = 0u64
+    while i < rows.len() {
+        out.push(meeting_from_row(rows, i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn get_meeting(path: str, id: u64) -> Option<Meeting> needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return .None }
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query_params("SELECT ${MEETING_COLS} FROM meetings WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return .None }
+    if rows.len() == 0u64 { return .None }
+    .Some(meeting_from_row(rows, 0u64))
+}
+
+pub fn delete_meeting(path: str, id: u64) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params("DELETE FROM meeting_segments WHERE meeting_id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+        let _ = db.exec_params("DELETE FROM meeting_speakers WHERE meeting_id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+        let _ = db.exec_params("DELETE FROM meeting_parts WHERE meeting_id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+        let _ = db.exec_params("DELETE FROM meetings WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+pub fn upsert_part(path: str, p: PartRow) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params(
+            "INSERT INTO meeting_parts(meeting_id, part, task_id, status, progress, error, nonce, started_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(meeting_id, part) DO UPDATE SET task_id = excluded.task_id, status = excluded.status, progress = excluded.progress, error = excluded.error, nonce = excluded.nonce, started_at = excluded.started_at",
+            [
+                bsqlite.OwnedVal.Int(p.meeting_id.to_i64())
+                bsqlite.OwnedVal.Int(p.part.to_i64())
+                bsqlite.OwnedVal.text(p.task_id)
+                bsqlite.OwnedVal.text(p.status)
+                bsqlite.OwnedVal.Int(p.progress.to_i64())
+                bsqlite.OwnedVal.text(p.error)
+                bsqlite.OwnedVal.text(p.nonce)
+                bsqlite.OwnedVal.Int(p.started_at.to_i64())
+            ],
+        )?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+pub fn list_parts(path: str, meeting_id: u64) -> Vec<PartRow> needs { std.sys.Fs } {
+    let out: Vec<PartRow> = []
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query_params("SELECT meeting_id, part, task_id, status, progress, error, nonce, started_at FROM meeting_parts WHERE meeting_id = ? ORDER BY part", [bsqlite.OwnedVal.Int(meeting_id.to_i64())])? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    let i = 0u64
+    while i < rows.len() {
+        out.push(PartRow {
+            meeting_id: cell_u64(rows, i, 0u64)
+            part: cell_u64(rows, i, 1u64)
+            task_id: cell_text(rows, i, 2u64)
+            status: cell_text(rows, i, 3u64)
+            progress: cell_u64(rows, i, 4u64)
+            error: cell_text(rows, i, 5u64)
+            nonce: cell_text(rows, i, 6u64)
+            started_at: cell_u64(rows, i, 7u64)
+        })
+        i += 1u64
+    }
+    out
+}
+
+pub fn set_speaker_name(path: str, meeting_id: u64, part: u64, label: str, name: str) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params(
+            "INSERT INTO meeting_speakers(meeting_id, part, label, name) VALUES(?, ?, ?, ?) ON CONFLICT(meeting_id, part, label) DO UPDATE SET name = excluded.name",
+            [
+                bsqlite.OwnedVal.Int(meeting_id.to_i64())
+                bsqlite.OwnedVal.Int(part.to_i64())
+                bsqlite.OwnedVal.text(label)
+                bsqlite.OwnedVal.text(name)
+            ],
+        )?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+pub fn list_speakers(path: str, meeting_id: u64, part: u64) -> Vec<SpeakerRow> needs { std.sys.Fs } {
+    let out: Vec<SpeakerRow> = []
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query_params("SELECT meeting_id, part, label, name FROM meeting_speakers WHERE meeting_id = ? AND part = ? ORDER BY label", [bsqlite.OwnedVal.Int(meeting_id.to_i64()), bsqlite.OwnedVal.Int(part.to_i64())])? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    let i = 0u64
+    while i < rows.len() {
+        out.push(SpeakerRow {
+            meeting_id: cell_u64(rows, i, 0u64)
+            part: cell_u64(rows, i, 1u64)
+            label: cell_text(rows, i, 2u64)
+            name: cell_text(rows, i, 3u64)
+        })
+        i += 1u64
+    }
+    out
+}
+
+pub fn has_speakers_named(path: str, meeting_id: u64, part: u64) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query_params("SELECT COUNT(*) FROM meeting_speakers WHERE meeting_id = ? AND part = ?", [bsqlite.OwnedVal.Int(meeting_id.to_i64()), bsqlite.OwnedVal.Int(part.to_i64())])? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    cell_u64(rows, 0u64, 0u64) > 0u64
+}
+
+pub fn replace_segments(path: str, meeting_id: u64, part: u64, segments: [core.Segment]) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params("DELETE FROM meeting_segments WHERE meeting_id = ? AND part = ?", [bsqlite.OwnedVal.Int(meeting_id.to_i64()), bsqlite.OwnedVal.Int(part.to_i64())])?
+        let i = 0u64
+        while i < segments.len() {
+            let s = segments[i]
+            let _ = db.exec_params(
+                "INSERT INTO meeting_segments(meeting_id, part, seq, start_ms, end_ms, speaker, text) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                [
+                    bsqlite.OwnedVal.Int(meeting_id.to_i64())
+                    bsqlite.OwnedVal.Int(part.to_i64())
+                    bsqlite.OwnedVal.Int(i.to_i64())
+                    bsqlite.OwnedVal.Int(s.start_ms.to_i64())
+                    bsqlite.OwnedVal.Int(s.end_ms.to_i64())
+                    bsqlite.OwnedVal.text(s.speaker)
+                    bsqlite.OwnedVal.text(s.text)
+                ],
+            )?
+            i += 1u64
+        }
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+pub fn list_segments(path: str, meeting_id: u64, part: u64) -> Vec<core.Segment> needs { std.sys.Fs } {
+    let out: Vec<core.Segment> = []
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    defer bsqlite.Database.close(move db)
+    let rows = try { db.query_params("SELECT start_ms, end_ms, speaker, text FROM meeting_segments WHERE meeting_id = ? AND part = ? ORDER BY seq", [bsqlite.OwnedVal.Int(meeting_id.to_i64()), bsqlite.OwnedVal.Int(part.to_i64())])? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return out }
+    let i = 0u64
+    while i < rows.len() {
+        out.push(core.Segment {
+            start_ms: cell_u64(rows, i, 0u64)
+            end_ms: cell_u64(rows, i, 1u64)
+            speaker: cell_text(rows, i, 2u64)
+            text: cell_text(rows, i, 3u64)
+        })
+        i += 1u64
+    }
+    out
+}
+
+pub fn delete_segments(path: str, meeting_id: u64) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec_params("DELETE FROM meeting_segments WHERE meeting_id = ?", [bsqlite.OwnedVal.Int(meeting_id.to_i64())])?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+test "store settings dictionnées et réunions" {
+    provide { std.sys.Host } {
+    let td = std.test.TempDir.with_prefix("plume-store")?
+    defer td.close_quiet()
+    let path = std.path.join(td.path(), "plume.db")
+    assert store_init(path)
+    assert get_setting(path, "absent") is .None
+    assert set_setting(path, "langue", "fr")
+    assert get_setting(path, "langue") == .Some("fr")
+    assert set_setting(path, "langue", "fr-CA")
+    assert get_setting(path, "langue") == .Some("fr-CA")
+
+    let id = insert_dictation(path, Dictation {
+        created_at: 1700000000u64
+        duration_ms: 1200u64
+        raw_text: "bonjour"
+        clean_text: "Bonjour."
+        clean_ok: true
+        status: "done"
+        output: "paste"
+        audio_dir: "/tmp/a"
+    })
+    assert id > 0u64
+    let got = get_dictation(path, id) ?? Dictation {}
+    assert got.raw_text == "bonjour"
+    assert got.clean_text == "Bonjour."
+    assert got.clean_ok
+    assert got.has_audio
+    let mut_got = got
+    mut_got.raw_text = "bonjour modifié"
+    assert update_dictation(path, mut_got)
+    assert (get_dictation(path, id) ?? Dictation {}).raw_text == "bonjour modifié"
+    assert list_dictations(path).len() == 1u64
+    assert delete_dictation(path, id)
+    assert list_dictations(path).len() == 0u64
+
+    let mid = insert_meeting(path, Meeting {
+        title: "Teams, 29 décembre 2026, 14 h 30"
+        app_name: "Teams"
+        created_at: 1700000100u64
+        duration_ms: 5000u64
+        status: "transcribed"
+        transcribed: true
+        has_system: true
+    })
+    assert mid > 0u64
+    let m = get_meeting(path, mid) ?? Meeting {}
+    assert m.title.contains("Teams")
+    assert m.transcribed && m.has_system
+    assert m.part_seconds == 7200u64
+    let mut_m = m
+    mut_m.summary = "Résumé"
+    mut_m.progress = 60u64
+    assert update_meeting(path, mut_m)
+    assert (get_meeting(path, mid) ?? Meeting {}).summary == "Résumé"
+    assert list_meetings(path).len() == 1u64
+
+    assert upsert_part(path, PartRow { meeting_id: mid, part: 1u64, task_id: "trn_1", status: "queued", progress: 10u64 })
+    assert upsert_part(path, PartRow { meeting_id: mid, part: 1u64, task_id: "trn_1", status: "completed", progress: 100u64 })
+    let parts = list_parts(path, mid)
+    assert parts.len() == 1u64
+    assert parts[0].status == "completed"
+
+    assert set_speaker_name(path, mid, 1u64, "A", "Moi")
+    assert set_speaker_name(path, mid, 1u64, "B", "Paul")
+    assert has_speakers_named(path, mid, 1u64)
+    assert list_speakers(path, mid, 1u64).len() == 2u64
+
+    let segs: Vec<core.Segment> = [
+        core.Segment { start_ms: 0u64, end_ms: 1000u64, speaker: "A", text: "Bonjour." },
+        core.Segment { start_ms: 1000u64, end_ms: 2000u64, speaker: "B", text: "Salut." }
+    ]
+    assert replace_segments(path, mid, 1u64, segs.view_of())
+    let back = list_segments(path, mid, 1u64)
+    assert back.len() == 2u64
+    assert back[1u64].text == "Salut."
+    assert delete_meeting(path, mid)
+    assert list_meetings(path).len() == 0u64
+    assert list_segments(path, mid, 1u64).len() == 0u64
+    }
+}
