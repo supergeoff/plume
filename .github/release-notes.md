@@ -1,5 +1,9 @@
 ## Plume pour macOS
 
+Cette version propose une interface refondue alignée sur le style Stack UI : navigation par barre
+latérale (Réunions, Dictées, Réglages), listes groupées, fils d'Ariane, réglages en lignes et
+formulaires serveur en grille. Les fonctions de dictée et de réunions restent inchangées.
+
 Téléchargez `Plume-<version>-macos-arm64.dmg`, ouvrez-le et glissez Plume dans le dossier Applications.
 Le fichier `Plume-<version>-macos-arm64.zip` contient la même application, et `SHA256SUMS.txt` permet de vérifier les fichiers.
 

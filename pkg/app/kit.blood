@@ -1,6 +1,6 @@
-/// Composants d'interface de Plume, reproduits depuis Stack UI avec les jetons générés
-/// dans `tokens.blood` : Button, Field, SecretInput, Switch, Segmented, ListGroup, ListRow,
-/// Card, Badge, Notice, Progress, Modal, EmptyState, Nav et PageHeader.
+/// Composants d'interface de Plume, alignés sur la feuille Stack UI et les maquettes
+/// dans la fenêtre fixe de 1040 × 660 : Button, Field, SecretInput, Switch, Segmented,
+/// ListGroup, ListRow, Card, Badge, Notice, Progress, Modal, EmptyState, Nav, PageHeader.
 namespace app
 
 pub fn pal(theme: ui.tokens.Theme) -> tokens.Palette {
@@ -10,12 +10,38 @@ pub fn pal(theme: ui.tokens.Theme) -> tokens.Palette {
     }
 }
 
+fn surface_shadow_alpha(theme: ui.tokens.Theme) -> f32 {
+    match theme {
+        .Light => 0.06
+        .Dark => 0.0
+    }
+}
+
+fn pressed_shadow_alpha(theme: ui.tokens.Theme) -> f32 {
+    match theme {
+        .Light => 0.16
+        .Dark => 0.5
+    }
+}
+
 pub fn body_font() -> ui.Font {
     ui.Font.sized(tokens.TYPE_BODY_SIZE, tokens.weight_face(tokens.TYPE_BODY_WEIGHT))
 }
 
+pub fn page_title_font() -> ui.Font {
+    ui.Font.sized(26.0, ui.FACE_BOLD)
+}
+
+pub fn bar_title_font() -> ui.Font {
+    ui.Font.sized(tokens.TYPE_TITLE_SECTION_SIZE, tokens.weight_face(tokens.TYPE_TITLE_SECTION_WEIGHT))
+}
+
+pub fn modal_title_font() -> ui.Font {
+    ui.Font.sized(tokens.TYPE_TITLE_MODAL_SIZE, tokens.weight_face(tokens.TYPE_TITLE_MODAL_WEIGHT))
+}
+
 pub fn title_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_TITLE_PAGE_SIZE, tokens.weight_face(tokens.TYPE_TITLE_PAGE_WEIGHT))
+    page_title_font()
 }
 
 pub fn heading_font() -> ui.Font {
@@ -23,7 +49,7 @@ pub fn heading_font() -> ui.Font {
 }
 
 pub fn item_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_TITLE_ITEM_SIZE, tokens.weight_face(tokens.TYPE_TITLE_ITEM_WEIGHT))
+    ui.Font.sized(22.0, ui.FACE_BOLD)
 }
 
 pub fn label_font() -> ui.Font {
@@ -34,12 +60,20 @@ pub fn row_font() -> ui.Font {
     ui.Font.sized(tokens.TYPE_ROW_TITLE_SIZE, tokens.weight_face(tokens.TYPE_ROW_TITLE_WEIGHT))
 }
 
+pub fn row_strong_font() -> ui.Font {
+    ui.Font.sized(tokens.TYPE_ROW_TITLE_SIZE, ui.FACE_SEMIBOLD)
+}
+
 pub fn caption_font() -> ui.Font {
     ui.Font.sized(tokens.TYPE_CAPTION_SIZE, tokens.weight_face(tokens.TYPE_CAPTION_WEIGHT))
 }
 
 pub fn small_font() -> ui.Font {
     ui.Font.sized(tokens.TYPE_BODY_SM_SIZE, tokens.weight_face(tokens.TYPE_BODY_SM_WEIGHT))
+}
+
+pub fn control_small_font() -> ui.Font {
+    ui.Font.sized(tokens.TYPE_CONTROL_SM_SIZE, tokens.weight_face(tokens.TYPE_CONTROL_SM_WEIGHT))
 }
 
 pub fn overline_font() -> ui.Font {
@@ -72,36 +106,57 @@ pub fn text_wrapped<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, text: str, fo
 
 @derive(Copy, Eq) pub enum ButtonKind { Primary, Secondary, Ghost, Danger }
 
-pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, kind: ButtonKind, theme: ui.tokens.Theme, msg: Msg) {
-    let p = pal(theme)
-    let (bg, hover, fg, border) = match kind {
-        ButtonKind.Primary => (p.button_primary_bg, p.button_primary_bg_hover, p.button_primary_text, p.button_primary_bg)
-        ButtonKind.Secondary => (p.button_secondary_bg, p.button_secondary_bg_hover, p.foreground, p.border)
-        ButtonKind.Ghost => (ui.Color.clear(), p.muted, p.foreground, ui.Color.clear())
-        ButtonKind.Danger => (p.button_danger_bg, p.button_danger_bg_hover, p.button_danger_text, ui.Color.clear())
+fn button_colors(kind: ButtonKind, p: tokens.Palette) -> (ui.Color, ui.Color, ui.Color) {
+    match kind {
+        ButtonKind.Primary => (p.button_primary_bg, p.button_primary_bg_hover, p.button_primary_text)
+        ButtonKind.Secondary => (p.button_secondary_bg, p.button_secondary_bg_hover, p.foreground)
+        ButtonKind.Ghost => (ui.Color.clear(), p.accent, p.muted_foreground)
+        ButtonKind.Danger => (p.button_danger_bg, p.button_danger_bg_hover, p.button_danger_text)
     }
-    let st = v.style(ui.Style {
-        font: ui.Font.aligned(tokens.TYPE_CONTROL_SM_SIZE, ui.FACE_SEMIBOLD, .Center)
+}
+
+fn button_style<Msg: std.Clone>(mut v: ui.View<Msg>, kind: ButtonKind, theme: ui.tokens.Theme) -> ui.StyleId {
+    let p = pal(theme)
+    let (bg, hover, fg) = button_colors(kind, p)
+    v.style(ui.Style {
+        font: control_small_font()
         bg: .Some(bg)
         hover_bg: .Some(hover)
-        pressed_bg: .Some(p.border)
+        pressed_bg: .Some(hover)
         color: .Some(fg)
-        border_w: if kind is ButtonKind.Secondary { 1.0 } else { 0.0 }
-        border: .Some(border)
-        radius: tokens.RADIUS_RADIUS_SM
-        pad: ui.Insets.xy(tokens.SPACE_12, tokens.SPACE_6)
+        hover_color: if kind is ButtonKind.Ghost { .Some(p.accent_foreground) } else { .Some(fg) }
+        radius: tokens.RADIUS_RADIUS_MD
+        pad: ui.Insets.xy(tokens.SPACE_14, tokens.SPACE_6)
     })
+}
+
+pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, kind: ButtonKind, theme: ui.tokens.Theme, msg: Msg) {
+    let st = button_style(mut v, kind, theme)
     v.button_box(key, label, .Hug, .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT_SM }, st, msg.clone())
+}
+
+pub fn button_icon<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, kind: ButtonKind, theme: ui.tokens.Theme, move msg: Msg) {
+    let p = pal(theme)
+    let (_, _, fg) = button_colors(kind, p)
+    let st = button_style(mut v, kind, theme)
+    let text_st = v.style(ui.Style { font: control_small_font(), color: .Some(fg) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT_SM }, align: .Center, justify: .Center, gap: tokens.SPACE_8 }, |mut v| {
+        icon_line(mut v, "ico", symbol, 15.0, fg)
+        v.text("label", label, text_st)
+    })
+    v.on_click(move msg)
+    v.describe_click_label(label)
+    v.describe_label(label)
 }
 
 pub fn button_disabled<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, theme: ui.tokens.Theme) {
     let p = pal(theme)
     let st = v.style(ui.Style {
-        font: ui.Font.aligned(tokens.TYPE_CONTROL_SM_SIZE, ui.FACE_SEMIBOLD, .Center)
+        font: control_small_font()
         bg: .Some(p.button_secondary_bg)
         color: .Some(p.muted_foreground)
-        radius: tokens.RADIUS_RADIUS_SM
-        pad: ui.Insets.xy(tokens.SPACE_12, tokens.SPACE_6)
+        radius: tokens.RADIUS_RADIUS_MD
+        pad: ui.Insets.xy(tokens.SPACE_14, tokens.SPACE_6)
         opacity: tokens.OPACITY_OPACITY_DISABLED
     })
     v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT_SM }, align: .Center }, |mut v| {
@@ -115,8 +170,9 @@ pub fn link_button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, th
     let st = v.style(ui.Style {
         font: ui.Font.sized(tokens.TYPE_BODY_SM_SIZE, ui.FACE_MEDIUM)
         bg: .Some(ui.Color.clear())
-        hover_bg: .Some(p.muted)
+        hover_bg: .Some(p.accent)
         color: .Some(p.foreground)
+        hover_color: .Some(p.accent_foreground)
         radius: tokens.RADIUS_RADIUS_SM
         pad: ui.Insets.xy(tokens.SPACE_8, tokens.SPACE_4)
     })
@@ -124,6 +180,24 @@ pub fn link_button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, th
 }
 
 // --- Field et SecretInput ---
+
+fn input_style<Msg: std.Clone>(mut v: ui.View<Msg>, mono: bool, theme: ui.tokens.Theme, id: ui.Id) -> ui.StyleId {
+    let p = pal(theme)
+    v.style(ui.Style {
+        font: if mono { mono_font() } else { body_font() }
+        pad: ui.Insets.xy(tokens.SPACE_14, tokens.SPACE_10)
+        radius: tokens.RADIUS_RADIUS_MD
+        focus_for: id
+        bg: .Some(p.field_bg)
+        hover_bg: .Some(p.field_bg_hover)
+        pressed_bg: .Some(p.field_bg_focus)
+        color: .Some(p.foreground)
+        border_w: 1.0
+        border: .Some(p.input)
+        hover_border: .Some(p.input)
+        pressed_border: .Some(p.primary)
+    })
+}
 
 pub fn field<Msg: std.Clone>(
     mut v: ui.View<Msg>,
@@ -136,27 +210,42 @@ pub fn field<Msg: std.Clone>(
 ) {
     let p = pal(theme)
     let id = v.scope_id().child(key)
-    let st = v.style(ui.Style {
-        font: if mono { mono_font() } else { body_font() }
-        pad: ui.Insets.xy(tokens.SPACE_10, tokens.SPACE_8)
-        radius: tokens.RADIUS_RADIUS_SM
-        focus_for: id
-        bg: .Some(p.field_bg)
-        hover_bg: .Some(p.field_bg_hover)
-        pressed_bg: .Some(p.field_bg_focus)
-        color: .Some(p.foreground)
-        border_w: 1.0
-        border: .Some(p.border)
-        hover_border: .Some(p.border)
-        pressed_border: .Some(p.focus)
-    })
-    v.col(key, ui.Box { gap: tokens.SPACE_4, w: .Fill }, |mut v| {
+    let st = input_style(mut v, mono, theme, id)
+    v.col(key, ui.Box { gap: tokens.SPACE_8, w: .Fill }, |mut v| {
         if !label.is_empty() {
-            let label_st = st_text(mut v, label_font(), p.muted_foreground)
+            let label_st = st_text(mut v, label_font(), p.foreground)
             v.text("label", label, label_st)
         }
         v.field("input", "", value, ui.FieldSpec { style: st, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT } }, |move s| send(move s))
     })
+}
+
+pub fn field_compact<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    value: str,
+    mono: bool,
+    theme: ui.tokens.Theme,
+    send: |move str| -> Msg,
+) {
+    let id = v.scope_id().child(key)
+    let st = input_style(mut v, mono, theme, id)
+    v.field(key, "", value, ui.FieldSpec { style: st, h: .Fixed { pt: 38.0 } }, |move s| send(move s))
+}
+
+pub fn field_inline<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    key: str,
+    placeholder: str,
+    value: str,
+    mono: bool,
+    width: f32,
+    theme: ui.tokens.Theme,
+    send: |move str| -> Msg,
+) {
+    let id = v.scope_id().child(key)
+    let st = input_style(mut v, mono, theme, id)
+    v.field(key, placeholder, value, ui.FieldSpec { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: 38.0 } }, |move s| send(move s))
 }
 
 pub fn search_field<Msg: std.Clone>(
@@ -171,8 +260,11 @@ pub fn search_field<Msg: std.Clone>(
     let id = v.scope_id().child(key)
     let wrap_st = v.style(ui.Style {
         bg: .Some(p.field_bg)
+        hover_bg: .Some(p.field_bg_hover)
         radius: tokens.RADIUS_RADIUS_MD
-        pad: ui.Insets.xy(tokens.SPACE_12, tokens.SPACE_4)
+        border_w: 1.0
+        border: .Some(p.input)
+        pad: ui.Insets.xy(tokens.SPACE_12, 0.0)
         focus_for: id
     })
     let field_st = v.style(ui.Style {
@@ -183,7 +275,7 @@ pub fn search_field<Msg: std.Clone>(
         focus_for: id
     })
     v.row(key, ui.Box { style: wrap_st, w: .Fill, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT }, align: .Center, gap: tokens.SPACE_8 }, |mut v| {
-        icon_line(mut v, "ico", "magnifyingglass", 18.0, p.muted_foreground)
+        icon_line(mut v, "ico", "magnifyingglass", 16.0, p.muted_foreground)
         v.field("input", placeholder, value, ui.FieldSpec { style: field_st, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT_SM } }, |move s| send(move s))
     })
 }
@@ -192,13 +284,12 @@ pub fn icon_button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, l
     let p = pal(theme)
     let st = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
-        hover_bg: .Some(p.muted)
+        hover_bg: .Some(p.accent)
         pressed_bg: .Some(p.border)
-        radius: tokens.RADIUS_RADIUS_SM
-        pad: ui.Insets.all(tokens.SPACE_8)
+        radius: tokens.RADIUS_RADIUS_INNER
     })
-    v.row(key, ui.Box { style: st, w: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT_SM }, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT_SM }, align: .Center, justify: .Center }, |mut v| {
-        icon_line(mut v, "ico", symbol, 18.0, p.muted_foreground)
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }, |mut v| {
+        icon_line(mut v, "ico", symbol, 16.0, p.muted_foreground)
     })
     v.on_click(move msg)
     v.describe_click_label(label)
@@ -220,19 +311,14 @@ pub fn secret_input<Msg: std.Clone>(
 ) {
     let p = pal(theme)
     let shown = if has_secret { "••••••••••••••••••••••••" } else { "Aucune clé enregistrée" }
-    v.col(key, ui.Box { gap: tokens.SPACE_4, w: .Fill }, |mut v| {
-        let label_st = st_text(mut v, label_font(), p.muted_foreground)
-        v.text("label", label, label_st)
+    v.col(key, ui.Box { gap: tokens.SPACE_8, w: .Fill }, |mut v| {
+        if !label.is_empty() {
+            let label_st = st_text(mut v, label_font(), p.foreground)
+            v.text("label", label, label_st)
+        }
         if editing {
-            let st = v.style(ui.Style {
-                font: mono_font()
-                pad: ui.Insets.xy(tokens.SPACE_10, tokens.SPACE_8)
-                radius: tokens.RADIUS_RADIUS_SM
-                bg: .Some(p.field_bg)
-                color: .Some(p.foreground)
-                border_w: 1.0
-                border: .Some(p.focus)
-            })
+            let id = v.scope_id().child(key)
+            let st = input_style(mut v, true, theme, id)
             v.row("editrow", ui.Box { gap: tokens.SPACE_8, w: .Fill, align: .Center }, |mut v| {
                 v.field("keyfield", "", value, ui.FieldSpec { style: st, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT } }, |move s| on_change(move s))
                 button(mut v, "savekey", "Ranger", ButtonKind.Primary, theme, on_save)
@@ -241,11 +327,11 @@ pub fn secret_input<Msg: std.Clone>(
         } else {
             let box_st = v.style(ui.Style {
                 font: body_font()
-                pad: ui.Insets.xy(tokens.SPACE_10, tokens.SPACE_8)
-                radius: tokens.RADIUS_RADIUS_SM
+                pad: ui.Insets.xy(tokens.SPACE_14, tokens.SPACE_10)
+                radius: tokens.RADIUS_RADIUS_MD
                 bg: .Some(p.field_bg)
                 border_w: 1.0
-                border: .Some(p.border)
+                border: .Some(p.input)
                 color: .Some(if has_secret { p.foreground } else { p.muted_foreground })
             })
             v.row("maskedrow", ui.Box { gap: tokens.SPACE_8, w: .Fill, align: .Center }, |mut v| {
@@ -263,6 +349,28 @@ pub fn secret_input<Msg: std.Clone>(
 
 // --- Switch ---
 
+pub fn switch_control<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, checked: bool, theme: ui.tokens.Theme, move toggle: Msg) {
+    let p = pal(theme)
+    let track_st = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(if checked { p.primary } else { p.switch_bg_off })
+        pad: ui.Insets.xy(3.0, 3.0)
+    })
+    let knob_st = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(p.card)
+        shadow_blur: 3.0
+        shadow_dy: 1.0
+        shadow_alpha: pressed_shadow_alpha(theme)
+    })
+    let knob_size: f32 = tokens.LAYOUT_SWITCH_HEIGHT - 6.0
+    let justify = if checked { ui.Justify.End } else { ui.Justify.Start }
+    v.row(key, ui.Box { style: track_st, w: .Fixed { pt: tokens.LAYOUT_SWITCH_WIDTH }, h: .Fixed { pt: tokens.LAYOUT_SWITCH_HEIGHT }, align: .Center, justify: justify }, |mut v| {
+        v.button_box("knob", "", .Fixed { pt: knob_size }, .Fixed { pt: knob_size }, knob_st, move toggle)
+        v.describe_switch(checked)
+    })
+}
+
 pub fn switch_row<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,
@@ -277,24 +385,10 @@ pub fn switch_row<Msg: std.Clone>(
         v.col("texts", ui.Box { gap: tokens.SPACE_4, w: ui.Sizing.Fill }, |mut v| {
             text_line(mut v, "title", title, row_font(), p.foreground)
             if !detail.is_empty() {
-                text_line(mut v, "detail", detail, caption_font(), p.muted_foreground)
+                text_wrapped(mut v, "detail", detail, caption_font(), p.muted_foreground)
             }
         })
-        let track_st = v.style(ui.Style {
-            corners: .Capsule
-            bg: .Some(if checked { p.primary } else { p.switch_bg_off })
-            pad: ui.Insets.xy(tokens.SPACE_4, tokens.SPACE_4)
-        })
-        let knob_st = v.style(ui.Style {
-            corners: .Capsule
-            bg: .Some(p.card)
-        })
-        let knob_size: f32 = tokens.LAYOUT_SWITCH_HEIGHT - tokens.SPACE_6
-        let justify = if checked { ui.Justify.End } else { ui.Justify.Start }
-        v.row("switch", ui.Box { style: track_st, w: .Fixed { pt: tokens.LAYOUT_SWITCH_WIDTH }, h: .Fixed { pt: tokens.LAYOUT_SWITCH_HEIGHT }, align: .Center, justify: justify }, |mut v| {
-            v.button_box("knob", "", .Fixed { pt: knob_size }, .Fixed { pt: knob_size }, knob_st, move toggle)
-            v.describe_switch(checked)
-        })
+        switch_control(mut v, "switch", checked, theme, toggle)
     })
 }
 
@@ -327,21 +421,23 @@ pub fn segmented_at<Msg: std.Clone>(
     if n == 0u64 { return }
     let w = (total_width - 8.0) / n.to_f64().to_f32()
     let shell = v.style(ui.Style {
-        radius: tokens.RADIUS_RADIUS_INNER
+        radius: tokens.RADIUS_RADIUS_LG
         pad: ui.Insets.xy(tokens.SPACE_4, tokens.SPACE_4)
         bg: .Some(p.muted)
-        border_w: 1.0
-        border: .Some(p.border)
     })
-    v.row(key, ui.Box { style: shell, w: .Fixed { pt: total_width }, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT_SM }, gap: 0.0 }, |mut v| {
+    v.row(key, ui.Box { style: shell, w: .Fixed { pt: total_width }, h: .Fixed { pt: 40.0 }, align: .Center, gap: 0.0 }, |mut v| {
         for i in 0..n {
             let selected = i == choice
             let st = v.style(ui.Style {
                 font: ui.Font.aligned(tokens.TYPE_CONTROL_SM_SIZE, ui.FACE_SEMIBOLD, .Center)
                 bg: .Some(if selected { p.card } else { ui.Color.clear() })
-                hover_bg: .Some(p.card)
+                hover_bg: .Some(if selected { p.card } else { ui.Color.clear() })
                 color: .Some(if selected { p.foreground } else { p.muted_foreground })
-                radius: tokens.RADIUS_RADIUS_SM
+                hover_color: .Some(p.foreground)
+                radius: tokens.RADIUS_RADIUS_INNER
+                shadow_blur: if selected { 3.0 } else { 0.0 }
+                shadow_dy: if selected { 1.0 } else { 0.0 }
+                shadow_alpha: if selected { pressed_shadow_alpha(theme) } else { 0.0 }
             })
             v.button_box(labels[i], labels[i], .Fixed { pt: w }, .Fill, st, pick(i))
             v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
@@ -351,15 +447,37 @@ pub fn segmented_at<Msg: std.Clone>(
 
 // --- Card, Badge, Notice, Progress ---
 
-pub fn card<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
+pub fn card_style<Msg: std.Clone>(mut v: ui.View<Msg>, theme: ui.tokens.Theme) -> ui.StyleId {
     let p = pal(theme)
-    let st = v.style(ui.Style {
+    v.style(ui.Style {
         bg: .Some(p.card)
-        radius: tokens.RADIUS_RADIUS_LG
+        radius: tokens.RADIUS_RADIUS_XL
         border_w: 1.0
         border: .Some(p.border)
-        pad: ui.Insets.all(tokens.SPACE_16)
+        pad: ui.Insets.all(tokens.SPACE_20)
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: surface_shadow_alpha(theme)
     })
+}
+
+pub fn scroll_card_style<Msg: std.Clone>(mut v: ui.View<Msg>, theme: ui.tokens.Theme) -> ui.StyleId {
+    let p = pal(theme)
+    v.style(ui.Style {
+        bg: .Some(p.card)
+        radius: tokens.RADIUS_RADIUS_XL
+        border_w: 1.0
+        border: .Some(p.border)
+        clip_children: true
+        pad: ui.Insets.xy(tokens.SPACE_20, tokens.SPACE_8)
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: surface_shadow_alpha(theme)
+    })
+}
+
+pub fn card<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
+    let st = card_style(mut v, theme)
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: tokens.SPACE_12 }, |mut v| {
         body(mut v)
     })
@@ -379,14 +497,14 @@ pub fn badge<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, tone: To
     let st = v.style(ui.Style {
         bg: .Some(bg)
         radius: tokens.RADIUS_RADIUS_PILL
-        pad: ui.Insets.xy(tokens.SPACE_8, tokens.SPACE_4)
+        pad: ui.Insets.xy(tokens.SPACE_10, 3.0)
     })
     v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: tokens.LAYOUT_BADGE_HEIGHT }, align: .Center, gap: tokens.SPACE_6 }, |mut v| {
         let dot_st = v.style(ui.Style {
             bg: .Some(fg)
             radius: tokens.RADIUS_RADIUS_PILL
         })
-        v.col("dot", ui.Box { style: dot_st, w: .Fixed { pt: tokens.SPACE_6 }, h: .Fixed { pt: tokens.SPACE_6 } }, |mut v| {
+        v.col("dot", ui.Box { style: dot_st, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } }, |mut v| {
             v.decorative()
         })
         let text_st = v.style(ui.Style {
@@ -406,25 +524,35 @@ pub fn notice<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, text: str, tone: To
         Tone.Accent => (p.info_surface, p.info)
         Tone.Neutral => (p.muted, p.muted_foreground)
     }
+    let border = match tone {
+        Tone.Neutral => p.border
+        _ => fg.with_alpha(0.28f32)
+    }
+    let text_color = match tone {
+        Tone.Neutral => p.muted_foreground
+        _ => p.foreground
+    }
     let st = v.style(ui.Style {
         bg: .Some(bg)
-        radius: tokens.RADIUS_RADIUS_MD
-        pad: ui.Insets.xy(tokens.SPACE_12, tokens.SPACE_10)
+        radius: tokens.RADIUS_RADIUS_LG
+        border_w: 1.0
+        border: .Some(border)
+        pad: ui.Insets.xy(tokens.SPACE_16, tokens.SPACE_14)
     })
     v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, align: .Center }, |mut v| {
-        let text_st = st_text(mut v, small_font(), fg)
+        let text_st = st_text(mut v, small_font(), text_color)
         v.text_box("text", text, .Fill, .Hug, text_st)
     })
 }
 
-pub fn progress<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, fraction: f32, theme: ui.tokens.Theme) {
+pub fn progress_at<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, fraction: f32, width: f32, theme: ui.tokens.Theme) {
     let p = pal(theme)
     let f = if fraction < 0.0 { 0.0 } else if fraction > 1.0 { 1.0 } else { fraction }
-    let shell = v.style(ui.Style { corners: .Capsule, bg: .Some(p.muted) })
+    let shell = v.style(ui.Style { corners: .Capsule, bg: .Some(p.border) })
     let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(p.primary) })
-    v.row(key, ui.Box { style: shell, w: .Fill, h: .Fixed { pt: tokens.LAYOUT_PROGRESS_HEIGHT * 2.0 }, gap: 0.0 }, |mut v| {
+    v.row(key, ui.Box { style: shell, w: .Fixed { pt: width }, h: .Fixed { pt: tokens.LAYOUT_PROGRESS_HEIGHT }, gap: 0.0 }, |mut v| {
         if f > 0.0 {
-            v.rect("fill", ui.Box { style: fill, w: ui.Sizing.Fixed { pt: 520.0 * f }, h: .Fill })
+            v.rect("fill", ui.Box { style: fill, w: ui.Sizing.Fixed { pt: width * f }, h: .Fill })
         }
         v.spacer("rest", .Fill, .Fill)
     })
@@ -432,14 +560,22 @@ pub fn progress<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, fraction: f32, th
 
 // --- ListGroup, ListRow ---
 
-pub fn list_group<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
+pub fn list_group_style<Msg: std.Clone>(mut v: ui.View<Msg>, theme: ui.tokens.Theme) -> ui.StyleId {
     let p = pal(theme)
-    let st = v.style(ui.Style {
+    v.style(ui.Style {
         bg: .Some(p.card)
-        radius: tokens.RADIUS_RADIUS_LG
+        radius: tokens.RADIUS_RADIUS_XL
         border_w: 1.0
         border: .Some(p.border)
+        clip_children: true
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: surface_shadow_alpha(theme)
     })
+}
+
+pub fn list_group<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
+    let st = list_group_style(mut v, theme)
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 0.0 }, |mut v| {
         body(mut v)
     })
@@ -465,6 +601,18 @@ pub fn list_row<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.
     })
 }
 
+pub fn list_row_top<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, theme: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
+    let p = pal(theme)
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.muted)
+        pad: ui.Insets.xy(tokens.SPACE_16, tokens.SPACE_12)
+    })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, align: .Start, gap: tokens.SPACE_12 }, |mut v| {
+        body(mut v)
+    })
+}
+
 // --- PageHeader, EmptyState, Modal ---
 
 pub fn page_header<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, crumb: str, title: str, theme: ui.tokens.Theme) {
@@ -473,15 +621,22 @@ pub fn page_header<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, crumb: str, ti
         if !crumb.is_empty() {
             text_line(mut v, "crumb", crumb, caption_font(), p.muted_foreground)
         }
-        text_line(mut v, "title", title, title_font(), p.foreground)
+        text_line(mut v, "title", title, page_title_font(), p.foreground)
     })
 }
 
 pub fn empty_state<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, title: str, detail: str, theme: ui.tokens.Theme) {
     let p = pal(theme)
-    v.col(key, ui.Box { gap: tokens.SPACE_8, w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.all(tokens.SPACE_32) }, |mut v| {
-        text_line(mut v, "title", title, item_font(), p.foreground)
-        let st = st_text(mut v, small_font(), p.muted_foreground)
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        radius: tokens.RADIUS_RADIUS_LG
+        border_w: 1.0
+        border: .Some(p.border)
+        pad: ui.Insets.xy(tokens.SPACE_16, tokens.SPACE_24)
+    })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: tokens.SPACE_6, align: .Center, justify: .Center }, |mut v| {
+        text_line(mut v, "title", title, row_font(), p.foreground)
+        let st = st_text(mut v, caption_font(), p.muted_foreground)
         v.text_box("detail", detail, .Hug, .Hug, st)
     })
 }
@@ -494,12 +649,19 @@ pub fn modal<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, width: f32, theme: u
         blocks_input: true
         bg: .Some(p.overlay)
     })
+    let shadow = match theme {
+        .Light => 0.28
+        .Dark => 0.7
+    }
     let panel = v.style(ui.Style {
         bg: .Some(p.card)
-        radius: tokens.RADIUS_RADIUS_LG
+        radius: tokens.RADIUS_RADIUS_XL
         border_w: 1.0
         border: .Some(p.border)
         pad: ui.Insets.all(tokens.SPACE_24)
+        shadow_blur: 48.0
+        shadow_dy: 24.0
+        shadow_alpha: shadow
     })
     v.stack(key, ui.Box { style: overlay, w: .Fill, h: .Fill }, |mut v| {
         v.col("modal-center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
@@ -510,27 +672,28 @@ pub fn modal<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, width: f32, theme: u
     })
 }
 
-// --- Nav ---
+// --- Nav, marque, puces ---
 
 pub fn nav_item<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, active: bool, theme: ui.tokens.Theme, move msg: Msg) {
     let p = pal(theme)
     let st = v.style(ui.Style {
-        bg: .Some(if active { p.muted } else { ui.Color.clear() })
-        hover_bg: .Some(p.muted)
-        radius: tokens.RADIUS_RADIUS_SM
+        bg: .Some(if active { p.accent } else { ui.Color.clear() })
+        hover_bg: .Some(p.accent)
+        radius: tokens.RADIUS_RADIUS_MD
         pad: ui.Insets.xy(tokens.SPACE_10, tokens.SPACE_8)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT }, align: .Center, gap: tokens.SPACE_10 }, |mut v| {
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
         let tile_st = v.style(ui.Style {
             bg: .Some(if active { p.primary } else { p.muted })
             radius: tokens.RADIUS_RADIUS_SM
         })
-        v.row("tile", ui.Box { style: tile_st, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }, |mut v| {
-            icon_line(mut v, "ico", symbol, 16.0, if active { p.primary_foreground } else { p.muted_foreground })
+        v.row("tile", ui.Box { style: tile_st, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center }, |mut v| {
+            icon_line(mut v, "ico", symbol, 13.0, if active { p.primary_foreground } else { p.muted_foreground })
         })
         let text_st = v.style(ui.Style {
             font: ui.Font.sized(tokens.TYPE_BODY_SIZE, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
-            color: .Some(if active { p.foreground } else { p.foreground })
+            color: .Some(if active { p.accent_foreground } else { p.muted_foreground })
+            hover_color: .Some(p.accent_foreground)
         })
         v.text("label", label, text_st)
     })
@@ -538,14 +701,66 @@ pub fn nav_item<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, labe
     v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label)
 }
 
+pub fn brand_mark<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, size: f32, theme: ui.tokens.Theme) {
+    let p = pal(theme)
+    let k = size / 38.0
+    let tile = v.style(ui.Style {
+        bg: .Some(p.primary)
+        radius: 12.0 * k
+    })
+    let unit = size / 100.0
+    let sc = 0.76
+    let sw = 6.0 * sc * unit
+    let ink = p.primary_foreground
+    let segs: [f32] = [
+        31.0, 54.0, 31.0, 73.0,
+        40.0, 38.0, 40.0, 72.0,
+        49.0, 27.0, 49.0, 68.0,
+        58.0, 19.0, 58.0, 61.0,
+        67.0, 14.0, 67.0, 52.0,
+        76.0, 10.0, 76.0, 40.0,
+        85.0, 8.0, 85.0, 24.0,
+        13.0, 91.0, 27.0, 75.0,
+    ]
+    v.row(key, ui.Box { style: tile, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }, |mut v| {
+        v.canvas_static("onde", ui.Size.new(size, size), |mut c| {
+            let n = segs.len() / 4u64
+            for i in 0..n {
+                let x1 = (50.0 + (segs[i * 4u64] - 50.0) * sc) * unit
+                let y1 = (50.0 + (segs[i * 4u64 + 1u64] - 50.0) * sc) * unit
+                let x2 = (50.0 + (segs[i * 4u64 + 2u64] - 50.0) * sc) * unit
+                let y2 = (50.0 + (segs[i * 4u64 + 3u64] - 50.0) * sc) * unit
+                c.line(ui.canvas.Pt { x: x1, y: y1 }, ui.canvas.Pt { x: x2, y: y2 }, ui.canvas.StrokeStyle { width: sw, ink: ink, caps: ui.CAP_ROUND })
+            }
+        })
+    })
+    v.decorative()
+}
+
+pub fn key_cap<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, theme: ui.tokens.Theme) {
+    let p = pal(theme)
+    let st = v.style(ui.Style {
+        bg: .Some(p.field_bg)
+        radius: tokens.RADIUS_RADIUS_INNER
+        pad: ui.Insets.xy(tokens.SPACE_10, tokens.SPACE_6)
+    })
+    let text_st = v.style(ui.Style {
+        font: control_small_font()
+        color: .Some(p.foreground)
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center, justify: .Center }, |mut v| {
+        v.text("k", label, text_st)
+    })
+}
+
 pub fn icon_tile<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, theme: ui.tokens.Theme) {
     let p = pal(theme)
     let st = v.style(ui.Style {
         bg: .Some(p.muted)
-        radius: tokens.RADIUS_RADIUS_SM
+        radius: tokens.RADIUS_RADIUS_MD
     })
     v.row(key, ui.Box { style: st, w: .Fixed { pt: tokens.LAYOUT_ICON_TILE_SIZE }, h: .Fixed { pt: tokens.LAYOUT_ICON_TILE_SIZE }, align: .Center, justify: .Center }, |mut v| {
-        v.icon("ico", symbol, ui.Size.new(20.0, 20.0), ui.IconSpec { pt_size: 20.0, tint: ui.IconTint.Color { color: p.muted_foreground } })
+        icon_line(mut v, "ico", symbol, 18.0, p.foreground)
     })
     v.decorative()
 }

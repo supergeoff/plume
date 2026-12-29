@@ -16,7 +16,7 @@ jobs:
     permissions:
       contents: write
     env:
-      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '0.1.0-dev' }}
+      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '2.0.0-dev' }}
     steps:
       - uses: actions/checkout@v4
 
