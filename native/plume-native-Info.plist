@@ -5,17 +5,19 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>fr</string>
     <key>CFBundleDisplayName</key>
-    <string>Plume</string>
+    <string>PlumeNative</string>
     <key>CFBundleExecutable</key>
     <string>plume-native</string>
     <key>CFBundleIdentifier</key>
-    <string>com.plume.app</string>
+    <string>com.plume.app.native</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Plume</string>
+    <string>PlumeNative</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>LSUIElement</key>
+    <true/>
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleVersion</key>

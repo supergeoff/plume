@@ -39,6 +39,8 @@ mkdir -p "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS"
 cp build/plume "$APP/Contents/MacOS/Plume"
 cp build/plume-native "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS/plume-native"
 cp native/plume-native-Info.plist "$APP/Contents/Helpers/PlumeNative.app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Helpers/PlumeNative.app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Helpers/PlumeNative.app/Contents/Info.plist"
 chmod 755 "$APP/Contents/MacOS/Plume" "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS/plume-native"
 
 cp icones/plume-clair.icns "$APP/Contents/Resources/plume-clair.icns"
