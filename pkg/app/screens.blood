@@ -143,10 +143,11 @@ fn draw_confirm(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
 fn perm_badge(s: AppState, kind: str, th: ui.tokens.Theme, mut v: ui.View<Msg>) {
     if kind == "microphone" {
         let ok = s.perm_mic == "authorized"
-        badge(mut v, "b", if ok { "Accordé" } else if s.perm_mic == "denied" { "Refusé" } else { "À autoriser" }, if ok { Tone.Ok } else { Tone.Neutral }, th)
-    } else if kind == "system" {
-        let ok = s.perm_screen == "authorized"
-        badge(mut v, "b", if ok { "Accordé" } else if s.perm_screen == "denied" { "Refusé" } else { "À autoriser" }, if ok { Tone.Ok } else { Tone.Neutral }, th)
+        let refused = s.perm_mic == "denied" || s.perm_mic == "restricted"
+        badge(mut v, "b", if ok { "Accordé" } else if refused { "Refusé" } else { "À autoriser" }, if ok { Tone.Ok } else { Tone.Neutral }, th)
+    } else if kind == "system_audio" {
+        let ok = s.perm_system == "authorized"
+        badge(mut v, "b", if ok { "Accordé" } else if s.perm_system == "denied" { "Refusé" } else { "À autoriser" }, if ok { Tone.Ok } else { Tone.Neutral }, th)
     } else if kind == "accessibility" {
         badge(mut v, "b", if s.perm_access { "Accordé" } else { "À autoriser" }, if s.perm_access { Tone.Ok } else { Tone.Neutral }, th)
     } else {
@@ -162,10 +163,15 @@ fn perm_row(s: AppState, mut v: ui.View<Msg>, kind: str, symbol: str, title: str
             text_line(mut v, "t", title, row_font(), p.foreground)
             text_wrapped(mut v, "d", detail, caption_font(), p.muted_foreground)
         })
-        let granted = if kind == "microphone" { s.perm_mic == "authorized" } else if kind == "system" { s.perm_screen == "authorized" } else if kind == "accessibility" { s.perm_access } else { s.perm_notif == 2i32 }
-        let refused = if kind == "microphone" { s.perm_mic == "denied" || s.perm_mic == "restricted" } else if kind == "system" { s.perm_screen == "denied" } else if kind == "accessibility" { false } else { s.perm_notif == 1i32 }
-        if granted || refused {
+        let granted = if kind == "microphone" { s.perm_mic == "authorized" } else if kind == "system_audio" { s.perm_system == "authorized" } else if kind == "accessibility" { s.perm_access } else { s.perm_notif == 2i32 }
+        let refused = if kind == "microphone" { s.perm_mic == "denied" || s.perm_mic == "restricted" } else if kind == "system_audio" { s.perm_system == "denied" } else if kind == "accessibility" { false } else { s.perm_notif == 1i32 }
+        if granted {
             perm_badge(s, kind, th, mut v)
+        } else if refused {
+            v.row("act", ui.Box { gap: tokens.SPACE_8, align: .Center }, |mut v| {
+                perm_badge(s, kind, th, mut v)
+                button(mut v, "open", "Réglages…", ButtonKind.Secondary, th, action_msg("perm:settings:${perm_pane_for(kind)}"))
+            })
         } else {
             button(mut v, "ask", "Autoriser", ButtonKind.Secondary, th, action_msg("perm:ask:${kind}"))
         }
@@ -190,7 +196,7 @@ fn draw_onboarding(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
             list_group(mut v, "grp", th, |mut v| {
                 perm_row(s, mut v, "microphone", "mic", "Micro", "Pour enregistrer ta voix.", th)
                 list_divider(mut v, "d1", th)
-                perm_row(s, mut v, "system", "speaker.wave.2", "Son du système", "Pour entendre les autres participants d'une réunion.", th)
+                perm_row(s, mut v, "system_audio", "speaker.wave.2", "Son du système", "Pour entendre les autres participants d'une réunion.", th)
                 list_divider(mut v, "d2", th)
                 perm_row(s, mut v, "accessibility", "hand.raised", "Accessibilité", "Pour coller le texte dans l'application active.", th)
                 list_divider(mut v, "d3", th)
@@ -212,7 +218,7 @@ fn draw_permissions(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
     list_group(mut v, "grp", th, |mut v| {
         perm_row(s, mut v, "microphone", "mic", "Micro", "Pour enregistrer ta voix.", th)
         list_divider(mut v, "d1", th)
-        perm_row(s, mut v, "system", "speaker.wave.2", "Son du système", "Pour entendre les autres participants d'une réunion.", th)
+        perm_row(s, mut v, "system_audio", "speaker.wave.2", "Son du système", "Pour entendre les autres participants d'une réunion.", th)
         list_divider(mut v, "d2", th)
         perm_row(s, mut v, "accessibility", "hand.raised", "Accessibilité", "Pour coller le texte dans l'application active.", th)
         list_divider(mut v, "d3", th)
@@ -220,7 +226,7 @@ fn draw_permissions(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
     })
     v.row("sys", ui.Box { w: .Fill, gap: tokens.SPACE_8 }, |mut v| {
         button(mut v, "open-mic", "Réglages micro", ButtonKind.Secondary, th, action_msg("perm:settings:microphone"))
-        button(mut v, "open-screen", "Réglages son", ButtonKind.Secondary, th, action_msg("perm:settings:screen_capture"))
+        button(mut v, "open-screen", "Réglages son", ButtonKind.Secondary, th, action_msg("perm:settings:system_audio"))
         button(mut v, "open-access", "Réglages accessibilité", ButtonKind.Secondary, th, action_msg("perm:settings:accessibility"))
         button(mut v, "open-notif", "Réglages notifications", ButtonKind.Secondary, th, action_msg("perm:settings:notifications"))
     })
@@ -806,7 +812,7 @@ fn draw_settings_export(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
 fn draw_settings_app(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
     let p = pal(th)
     crumb_header(s, mut v, "Réglages", "Application", th)
-    let all_ok = s.perm_mic == "authorized" && s.perm_screen == "authorized" && s.perm_access && s.perm_notif == 2i32
+    let all_ok = s.perm_mic == "authorized" && s.perm_system == "authorized" && s.perm_access && s.perm_notif == 2i32
     v.col("cards", ui.Box { w: .Fill, gap: tokens.SPACE_12 }, |mut v| {
         setting_card(mut v, "c1", th, |mut v| {
             switch_row(mut v, "sw", "Lancer à l'ouverture de session", "La fenêtre démarre réduite.", s.settings.launch_at_login, th, action_msg("setting:toggle:launch"))

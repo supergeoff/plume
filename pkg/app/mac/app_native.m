@@ -196,6 +196,7 @@ static void plume_sync_icon_main(void);
 static NSImage *plume_make_status_image(int state);
 static void plume_apply_status_icon_main(void);
 static id plume_applicationDockMenu(id self, SEL _cmd, NSApplication *sender);
+static void plume_refresh_notifications_impl(void);
 
 @interface PlumeController : NSObject
 - (void)actionDictate:(id)sender;
@@ -203,6 +204,7 @@ static id plume_applicationDockMenu(id self, SEL _cmd, NSApplication *sender);
 - (void)actionOpenSettings:(id)sender;
 - (void)actionQuit:(id)sender;
 - (void)appDidFinishLaunching:(NSNotification *)note;
+- (void)appDidBecomeActive:(NSNotification *)note;
 @end
 
 @implementation PlumeController
@@ -230,6 +232,11 @@ static id plume_applicationDockMenu(id self, SEL _cmd, NSApplication *sender);
 - (void)appDidFinishLaunching:(NSNotification *)note {
     (void)note;
     plume_install_dock_menu_hook();
+}
+
+- (void)appDidBecomeActive:(NSNotification *)note {
+    (void)note;
+    plume_refresh_notifications_impl();
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath
@@ -433,6 +440,10 @@ static void plume_install_observers(void) {
     [center addObserver:plume_controller()
                selector:@selector(appDidFinishLaunching:)
                    name:NSApplicationDidFinishLaunchingNotification
+                 object:nil];
+    [center addObserver:plume_controller()
+               selector:@selector(appDidBecomeActive:)
+                   name:NSApplicationDidBecomeActiveNotification
                  object:nil];
     @try {
         [[NSApplication sharedApplication] addObserver:plume_controller()
@@ -858,12 +869,12 @@ void plume_app_open_settings(const char *pane) {
         NSString *urlString = nil;
         if ([key isEqualToString:@"microphone"]) {
             urlString = @"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
-        } else if ([key isEqualToString:@"screen_capture"]) {
+        } else if ([key isEqualToString:@"system_audio"] || [key isEqualToString:@"screen_capture"]) {
             urlString = @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
         } else if ([key isEqualToString:@"accessibility"]) {
             urlString = @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
         } else if ([key isEqualToString:@"notifications"]) {
-            urlString = @"x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+            urlString = @"x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.plume.app";
         }
         if (urlString == nil) {
             return;

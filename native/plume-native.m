@@ -16,6 +16,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UserNotifications/UserNotifications.h>
 #import <signal.h>
+#import <dlfcn.h>
 #import <unistd.h>
 #import <fcntl.h>
 #import <sys/stat.h>
@@ -117,11 +118,63 @@ static NSString *micAuthorizationString(void) {
     }
 }
 
+// TCC expose le service « Enregistrement de l'audio du système » (kTCCServiceAudioCapture)
+// uniquement par SPI privé, comme le fait AudioCap. Le tap Core Audio exige ce service, distinct
+// de l'enregistrement de l'écran. Si le SPI manque, on retombe sur l'API publique précédente.
+typedef int (*PlumeTCCPreflightFn)(CFStringRef, CFDictionaryRef);
+typedef void (*PlumeTCCRequestFn)(CFStringRef, CFDictionaryRef, void (^)(BOOL));
+
+static void *plume_tcc_handle(void) {
+    static dispatch_once_t once;
+    static void *handle = NULL;
+    dispatch_once(&once, ^{
+        handle = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_LAZY | RTLD_LOCAL);
+    });
+    return handle;
+}
+
+static PlumeTCCPreflightFn plume_tcc_preflight(void) {
+    static dispatch_once_t once;
+    static PlumeTCCPreflightFn fn = NULL;
+    dispatch_once(&once, ^{
+        void *handle = plume_tcc_handle();
+        if (handle != NULL) {
+            void *sym = dlsym(handle, "TCCAccessPreflight");
+            if (sym != NULL) memcpy(&fn, &sym, sizeof(fn));
+        }
+    });
+    return fn;
+}
+
+static PlumeTCCRequestFn plume_tcc_request(void) {
+    static dispatch_once_t once;
+    static PlumeTCCRequestFn fn = NULL;
+    dispatch_once(&once, ^{
+        void *handle = plume_tcc_handle();
+        if (handle != NULL) {
+            void *sym = dlsym(handle, "TCCAccessRequest");
+            if (sym != NULL) memcpy(&fn, &sym, sizeof(fn));
+        }
+    });
+    return fn;
+}
+
+static NSString *systemAudioAuthorizationString(void) {
+    PlumeTCCPreflightFn preflight = plume_tcc_preflight();
+    if (preflight != NULL) {
+        int status = preflight(CFSTR("kTCCServiceAudioCapture"), NULL);
+        if (status == 0) return @"authorized";
+        if (status == 1) return @"denied";
+        return @"not_determined";
+    }
+    return CGPreflightScreenCaptureAccess() ? @"authorized" : @"not_determined";
+}
+
 static void handlePermissionsStatus(id rid) {
     respondFields(rid, @{
         @"microphone": micAuthorizationString(),
         @"accessibility": @(AXIsProcessTrusted()),
-        @"screen_capture": @(CGPreflightScreenCaptureAccess()),
+        @"system_audio": systemAudioAuthorizationString(),
     });
 }
 
@@ -141,9 +194,25 @@ static void handlePermissionsRequest(NSDictionary *req, id rid) {
         NSDictionary *opts = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
         BOOL trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
         respondFields(rid, @{@"accessibility": @(trusted)});
-    } else if ([kind isEqualToString:@"screen_capture"]) {
-        BOOL granted = CGRequestScreenCaptureAccess();
-        respondFields(rid, @{@"screen_capture": @(granted)});
+    } else if ([kind isEqualToString:@"system_audio"] || [kind isEqualToString:@"screen_capture"]) {
+        PlumeTCCPreflightFn preflight = plume_tcc_preflight();
+        PlumeTCCRequestFn request = plume_tcc_request();
+        if (preflight != NULL && request != NULL) {
+            int status = preflight(CFSTR("kTCCServiceAudioCapture"), NULL);
+            if (status == 0) {
+                respondFields(rid, @{@"system_audio": @"authorized"});
+            } else if (status == 1) {
+                respondFields(rid, @{@"system_audio": @"denied"});
+            } else {
+                void (^completion)(BOOL) = ^(BOOL granted) {
+                    respondFields(rid, @{@"system_audio": granted ? @"authorized" : @"denied"});
+                };
+                request(CFSTR("kTCCServiceAudioCapture"), NULL, [completion copy]);
+            }
+        } else {
+            BOOL granted = CGRequestScreenCaptureAccess();
+            respondFields(rid, @{@"system_audio": granted ? @"authorized" : @"denied"});
+        }
     } else {
         respondError(rid, @"bad_request", @"kind inconnu");
     }
@@ -153,9 +222,9 @@ static void handleOpenSettings(NSDictionary *req, id rid) {
     NSString *pane = strArg(req, @"pane");
     NSString *url = nil;
     if ([pane isEqualToString:@"microphone"]) url = @"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
-    else if ([pane isEqualToString:@"screen_capture"]) url = @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+    else if ([pane isEqualToString:@"system_audio"] || [pane isEqualToString:@"screen_capture"]) url = @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
     else if ([pane isEqualToString:@"accessibility"]) url = @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-    else if ([pane isEqualToString:@"notifications"]) url = @"x-apple.systempreferences:com.apple.Notifications-Settings.extension";
+    else if ([pane isEqualToString:@"notifications"]) url = @"x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.plume.app";
     else { respondError(rid, @"bad_request", @"pane inconnu"); return; }
     BOOL opened = [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:url]];
     respondFields(rid, @{@"opened": @(opened)});

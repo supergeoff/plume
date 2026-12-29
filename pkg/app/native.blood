@@ -190,7 +190,7 @@ pub fn native_request_accessibility() needs { Native } {
     Native.request_accessibility()
 }
 
-/// Ouvre les Réglages Système sur `microphone`, `screen_capture`, `accessibility` ou
+/// Ouvre les Réglages Système sur `microphone`, `system_audio`, `accessibility` ou
 /// `notifications`. Un autre nom ne fait rien.
 pub fn native_open_settings(pane: str) needs { Native } {
     if !(std.os.target() is .MacOs) { return }

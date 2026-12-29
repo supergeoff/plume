@@ -27,9 +27,9 @@ Réponse positive : `{"id":12,"ok":true,...}`. Réponse négative : `{"id":12,"o
 | Commande | Paramètres | Réponse |
 | --- | --- | --- |
 | `ping` | | `version`, `macos` |
-| `permissions.status` | | `microphone` (`authorized`, `denied`, `not_determined`, `restricted`), `accessibility`, `screen_capture` |
-| `permissions.request` | `kind`: `microphone`, `accessibility` ou `screen_capture` | état après demande ; pour le micro, la réponse arrive après le choix de l'utilisateur |
-| `open_settings` | `pane`: `microphone`, `screen_capture`, `accessibility`, `notifications` | `opened` |
+| `permissions.status` | | `microphone` (`authorized`, `denied`, `not_determined`, `restricted`), `accessibility`, `system_audio` (`authorized`, `denied`, `not_determined`) |
+| `permissions.request` | `kind`: `microphone`, `accessibility` ou `system_audio` (alias `screen_capture`) | état après demande ; pour le micro et le son du système, la réponse arrive après le choix de l'utilisateur |
+| `open_settings` | `pane`: `microphone`, `system_audio` (alias `screen_capture`), `accessibility`, `notifications` | `opened` |
 | `keychain.set` | `service`, `account`, `secret` | `{}` ; élément générique mis à jour ou ajouté, accessible après le premier déverrouillage |
 | `keychain.get` | `service`, `account` | `value` (chaîne ou `null`) |
 | `keychain.delete` | `service`, `account` | `{}` (idempotent) |
@@ -84,15 +84,14 @@ Le presse-papiers complet est sauvegardé (tous les items et tous les types, don
 | Fonction | Autorisation | Comportement sans autorisation |
 | --- | --- | --- |
 | Micro (`permissions.*`, `record.start`, `detect`) | Microphone | `permissions.request` déclenche la demande ; `record.start` émet `mic_unavailable` et enregistre le son du système seulement |
-| Son du système (`record.start`) | Enregistrement de l'écran et de l'audio système | `record_warning` `system_unavailable`, la piste micro continue |
+| Son du système (`permissions.*`, `record.start`) | Enregistrement de l'audio du système (`kTCCServiceAudioCapture`, section « Enregistrement de l'audio du système uniquement ») | `permissions.request` déclenche la demande ; `record.start` laisse le micro actif et affiche « Le son du système reste muet » |
 | Collage (`paste.text`) et Échap global (`escape.monitor`) | Accessibilité | `paste.text` laisse le texte dans le presse-papiers (`reason: "accessibility"`) ; le moniteur local reste actif, le moniteur global ne reçoit rien et `accessibility` vaut `false` |
-| `permissions.status.screen_capture` | Enregistrement de l'écran | `screen_capture: false` |
 
-`permissions.request` pour le micro attend le choix de l'utilisateur pour la première demande. `record.start` ne déclenche jamais de demande interactive : il vérifie l'état et répond immédiatement.
+Le service `kTCCServiceAudioCapture` n'a pas d'API publique de statut ni de demande : le helper charge dynamiquement le SPI `TCCAccessPreflight` et `TCCAccessRequest` du framework privé `TCC.framework`, comme AudioCap. Si ces symboles manquent, il retombe sur `CGPreflightScreenCaptureAccess` et `CGRequestScreenCaptureAccess`. Une fois refusé, macOS ne redemande jamais : l'application ouvre alors le panneau « Enregistrement de l'écran et de l'audio système » des Réglages Système. `permissions.request` pour le micro et le son du système attend le choix de l'utilisateur pour la première demande. `record.start` ne déclenche jamais de demande interactive : il vérifie l'état et répond immédiatement.
 
 ## Limites connues
 
-- Le son du système repose sur les process taps de Core Audio (macOS 14.2 et plus) et exige l'autorisation « Enregistrement de l'écran et de l'audio système » pour Plume. Sans elle, le tap peut être créé mais rester muet, ou échouer avec `system_unavailable`.
+- Le son du système repose sur les process taps de Core Audio (macOS 14.2 et plus) et exige l'autorisation « Enregistrement de l'audio du système » (`kTCCServiceAudioCapture`) pour Plume, distincte de l'enregistrement de l'écran, que le système affiche sous « Enregistrement de l'écran et de l'audio système » puis « Enregistrement de l'audio du système uniquement ». Sans elle, le tap peut être créé mais rester muet, ou échouer avec `system_unavailable`.
 - Le titre des processus détectés vient de `URLForApplicationWithBundleIdentifier` ; un processus sans application installée garde son identifiant de bundle ou `pid N`.
 - `RegisterEventHotKey` peut accepter un raccourci déjà pris par une autre application selon le système ; l'erreur `hotkey_taken` est rendue quand le système renvoie `eventHotKeyExistsErr`.
 - Un certificat auto-signé n'est toléré que sur la boucle locale ; un certificat invalide sur un autre hôte échoue avec `error: "network"`.
@@ -143,4 +142,4 @@ Le son de 440 Hz à l'amplitude 9000 donne un RMS d'environ 0,14 à 0,19 et un p
 
 Les tests ont été lancés sur macOS 26.7.3 (arm64) avec un serveur HTTP/HTTPS local en Python dans `/tmp` : `ping`, lignes partielles et très longues (texte UTF-8 de 200 000 caractères), `permissions.status`, `clipboard.set_text`/`get_text`, `keychain.set`/`get`/`delete` avec une valeur factice, `http.request` (GET, POST base64, multipart avec fichier de 300 Ko, corps binaire non UTF-8, erreur de connexion, délai dépassé, HTTPS auto-signé sur `localhost`), `audio.inputs`, `import_audio` (WAV et M4A, fichier illisible refusé sans sortie résiduelle), `sound.play`, `prevent_sleep`, `pill.show`/`update`/`hide` (capture d'écran vérifiée), `hotkey.register`/`unregister` avec événements `pressed` et `released`, `escape.monitor` avec événement `escape`, `detect.start`/`stop`, `record.start`/`stop` avec le son du système (ton de 440 Hz retrouvé dans `system.pcm`) et sans autorisation micro (`mic_unavailable`, réponse propre), `record.start` en double et `record.stop` répété. Aucun secret n'est apparu sur stdout ou stderr.
 
-Restent à confirmer par un geste utilisateur dans Plume.app : l'enregistrement micro avec autorisation accordée (le choix du micro par UID et le repli `mic_fallback`), le collage réel Cmd+V dans une application active, et le son du système après avoir accordé l'autorisation « Enregistrement de l'écran et de l'audio système » à Plume.
+Restent à confirmer par un geste utilisateur dans Plume.app : l'enregistrement micro avec autorisation accordée (le choix du micro par UID et le repli `mic_fallback`), le collage réel Cmd+V dans une application active, et le son du système après avoir accordé l'autorisation « Enregistrement de l'audio du système » à Plume.

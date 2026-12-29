@@ -567,18 +567,39 @@ fn toggle_setting(mut s: AppState, key: str) needs { std.sys.Clock, std.sys.Fs, 
     }
 }
 
-fn ask_permission(mut s: AppState, kind: str) needs { Native } {
-    if s.helper == 0u64 {
-        return
+/// Panneau des Réglages Système à ouvrir pour une autorisation donnée.
+pub fn perm_pane_for(kind: str) -> str {
+    if kind == "microphone" { return "microphone" }
+    if kind == "system_audio" { return "system_audio" }
+    if kind == "accessibility" { return "accessibility" }
+    "notifications"
+}
+
+/// Applique les champs d'autorisation présents dans une réponse du helper.
+priv fn apply_perm_response(mut s: AppState, line: str, access_now: bool) {
+    let mic = resp_str(line, "microphone")
+    if !mic.is_empty() {
+        s.perm_mic = mic
     }
+    let system_audio = resp_str(line, "system_audio")
+    if !system_audio.is_empty() {
+        s.perm_system = system_audio
+    }
+    s.perm_access = resp_bool(line, "accessibility") || access_now
+}
+
+fn ask_permission(mut s: AppState, kind: str) needs { Native } {
     if kind == "notifications" {
         native_notifications_request()
+        return
+    }
+    if s.helper == 0u64 {
         return
     }
     if kind == "accessibility" {
         native_request_accessibility()
     }
-    let rid = act_req(mut s, "perm_ask", 0u64, kind.clone())
+    let rid = act_req(mut s, "perm_ask", 0u64, kind)
     let _ = helper_send(s.helper, req_permissions_request(rid, kind))
 }
 
@@ -919,13 +940,15 @@ fn handle_helper_response(mut s: AppState, pending: PendingReq, ok: bool, error:
         }
     } else if kind == "perm_status" || kind == "perm_ask" {
         if ok {
-            let mic = resp_str(line, "microphone")
-            if !mic.is_empty() {
-                s.perm_mic = mic
+            apply_perm_response(mut s, line, native_accessibility_trusted())
+            if kind == "perm_ask" {
+                if resp_str(line, "microphone") == "denied" {
+                    set_status(mut s, "Micro refusé. Ouvre Réglages Système pour l'accorder.", 2u64)
+                }
+                if resp_str(line, "system_audio") == "denied" {
+                    set_status(mut s, "Son du système refusé. Ouvre Réglages Système pour l'accorder.", 2u64)
+                }
             }
-            let screen_ok = resp_bool(line, "screen_capture")
-            s.perm_screen = if screen_ok { "authorized" } else { "not_determined" }
-            s.perm_access = resp_bool(line, "accessibility") || native_accessibility_trusted()
         }
     } else if kind == "key_get" {
         let account = pending.extra.clone()

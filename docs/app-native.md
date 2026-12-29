@@ -66,7 +66,7 @@ protégé par verrou et les mises à jour AppKit repartent sur le fil principal.
 | `launch_at_login_status(void) -> int32_t` | `native_launch_at_login_status() -> i32` | 0 désactivé, 1 activé, 2 à confirmer dans les Réglages, 3 erreur. |
 | `accessibility_trusted(void) -> int32_t` | `native_accessibility_trusted() -> bool` | `AXIsProcessTrusted()`. |
 | `request_accessibility(void)` | `native_request_accessibility()` | `AXIsProcessTrustedWithOptions` avec la demande système. |
-| `open_settings(const char *pane)` | `native_open_settings(pane: str)` | Ouvre `microphone`, `screen_capture`, `accessibility` ou `notifications`. Un autre nom ne fait rien. |
+| `open_settings(const char *pane)` | `native_open_settings(pane: str)` | Ouvre `microphone`, `system_audio` (alias `screen_capture`), `accessibility` ou `notifications` (fiche Plume). Un autre nom ne fait rien. |
 | `activate(void)` | `native_activate()` | Active Plume, démine la fenêtre principale si besoin et la met devant. |
 | `quit(void)` | `native_quit()` | Dépose `dock:quit` pour que Blood quitte proprement (n'appelle pas `terminate:`). |
 | `sync_icon(void)` | `native_sync_icon()` | Recharge l'icône du Dock selon le thème. |

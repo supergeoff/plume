@@ -2,7 +2,7 @@
 
 Plume est construit, signé avec le certificat local `Plume Local Code Signing` et installé dans `/Applications/Plume.app`
 (identifiant `com.plume.app`, `codesign --verify --deep --strict` valide, lancement vérifié le 29 décembre 2026).
-La vérification complète `./scripts/verify.sh` passe : 127 tests Blood, 14 tests du faux serveur, gouttelettes, aucune clé.
+La vérification complète `./scripts/verify.sh` passe : 128 tests Blood, 14 tests du faux serveur, gouttelettes, aucune clé.
 L'historique tient en une branche `palier-1` fusionnée dans `main` : l'application Blood étant un paquet unique
 qui contient les paliers 2 et 3 (dictée et réunions), leur code a été livré et validé ensemble plutôt que découpé en
 branches factices.
@@ -50,6 +50,12 @@ branches factices.
 - `pkg/app/mac/app_native.m` (lié au processus principal) gère Dock, barre des menus, notifications, lancement à
   l'ouverture de session et ouverture des réglages système.
 - Contournements : helper séparé dans `Contents/Helpers/PlumeNative.app` pour les API audio protégées par TCC ;
+  le statut et la demande de l'autorisation « Enregistrement de l'audio du système » passent par le SPI privé
+  `TCCAccessPreflight`/`TCCAccessRequest` de `kTCCServiceAudioCapture` chargé dynamiquement (repli sur
+  `CGPreflightScreenCaptureAccess`/`CGRequestScreenCaptureAccess` si absent), car le tap Core Audio dépend de ce
+  service distinct de l'enregistrement de l'écran ; refusé, le bouton devient « Réglages… » et ouvre le panneau
+  des Réglages Système (idem pour les notifications refusées, dont la fiche Plume est ouverte directement et dont
+  l'état est relu à chaque activation de l'application) ;
   Échap est capté par `v.key(.Escape, ...)` dans l'arbre UI (le moniteur local du helper ne voit pas les événements
   du processus principal), le moniteur global du helper exige l'accessibilité ; le son du système refusé par TCC
   laisse le micro actif et affiche « Le son du système reste muet. L'enregistrement continue avec le micro. ».

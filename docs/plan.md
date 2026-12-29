@@ -27,7 +27,7 @@ Version de Blood épinglée : `0.0.26` (`workspace.blood`). Une branche par pali
 - [x] Application Blood minimale signée : point rouge et menu du Dock (`pkg/app/mac/app_native.m`), icône de barre des menus, lancement à l'ouverture de session (SMAppService ; à confirmer sur l'application installée).
 - [x] Pastille non activante (`NSPanel`) avec niveau micro et durée.
 - [x] Raccourci global avec appui et relâchement (`RegisterEventHotKey`), refus des raccourcis pris (`hotkey_taken`, testé sur le helper).
-- [x] Micro Core Audio (`AVAudioEngine`) ; son du système par processus (`AudioHardwareCreateProcessTap`) : le refus TCC du son du système laisse le micro fonctionner et affiche l'avertissement « Le son du système reste muet » ; capture réelle du son système à confirmer.
+- [x] Micro Core Audio (`AVAudioEngine`) ; son du système par processus (`AudioHardwareCreateProcessTap`) avec statut et demande `kTCCServiceAudioCapture` (« Enregistrement de l'audio du système ») et bouton « Réglages… » après refus : le refus TCC du son du système laisse le micro fonctionner et affiche l'avertissement « Le son du système reste muet » ; capture réelle du son système à confirmer.
 - [x] Détection de l'application qui utilise le micro (processus audio Core Audio, événement `mic_processes`).
 - [x] Notification à boutons (`UNUserNotificationCenter`), autorisation à confirmer par l'utilisateur.
 - [x] Collage (CGEvent) avec restauration du presse-papiers (à confirmer par un geste réel avec accessibilité accordée).

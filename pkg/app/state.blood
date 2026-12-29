@@ -90,7 +90,7 @@ pub struct AppState {
     // Autorisations
     pub perm_mic: str = "not_determined"
     pub perm_access: bool = false
-    pub perm_screen: str = "not_determined"
+    pub perm_system: str = "not_determined"
     pub perm_notif: i32 = 0i32
     pub guide_step: u64 = 0u64
 

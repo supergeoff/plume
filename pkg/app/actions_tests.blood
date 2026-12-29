@@ -418,6 +418,21 @@ test "actions reprise dictee arretee pendant le nettoyage et import interrompu" 
     }
 }
 
+test "actions autorisations audio systeme et panneaux de reglages" {
+    assert perm_pane_for("microphone") == "microphone"
+    assert perm_pane_for("system_audio") == "system_audio"
+    assert perm_pane_for("accessibility") == "accessibility"
+    assert perm_pane_for("notifications") == "notifications"
+    let s = AppState {}
+    assert s.perm_system == "not_determined"
+    apply_perm_response(mut s, "{\"microphone\":\"authorized\",\"accessibility\":true}", true)
+    assert s.perm_mic == "authorized" && s.perm_system == "not_determined" && s.perm_access
+    apply_perm_response(mut s, "{\"system_audio\":\"denied\"}", false)
+    assert s.perm_mic == "authorized" && s.perm_system == "denied" && !s.perm_access
+    apply_perm_response(mut s, "{\"system_audio\":\"authorized\"}", false)
+    assert s.perm_system == "authorized"
+}
+
 test "actions detail garde le titre en cours de saisie" {
     provide { std.sys.Host } {
         let td = std.test.TempDir.with_prefix("plume-title")?
