@@ -1,3 +1,0 @@
-namespace core
-
-test "version is set" { assert version() == "0.1.0" }

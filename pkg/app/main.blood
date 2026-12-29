@@ -1,5 +1,4 @@
 namespace app
 
 pub fn main() {
-    let _ = core.version()
 }
