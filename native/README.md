@@ -1,0 +1,146 @@
+# Helper natif de Plume (`plume-native`)
+
+Programme Objective-C (ARC) séparé, lancé par l'application Blood `Plume.app`. Il ne contient aucune règle métier : il expose les accès système de macOS (permissions, trousseau, HTTP, audio, raccourcis, collage, pastille, import) et répond à des lignes JSON sur son entrée standard. Il écrit ses réponses et ses événements sur sa sortie standard, une ligne JSON par message. Il n'écrit rien sur stderr et ne journalise jamais de secret, d'en-tête HTTP, de corps de requête ni de texte transcrit.
+
+## Compilation
+
+```sh
+./scripts/build-native.sh
+```
+
+Le script compile `native/plume-native.m` avec `clang -fobjc-arc` et produit `build/plume-native` (cible minimale macOS 15), lié à Foundation, AppKit, AVFoundation, CoreAudio, CoreMedia, AudioToolbox, Security, UserNotifications, CoreGraphics, Carbon, IOKit et QuartzCore.
+
+L'application installe le binaire dans `/Applications/Plume.app/Contents/MacOS/plume-native`, à côté de l'exécutable principal, pour que les autorisations TCC (micro, son du système, accessibilité, notifications) portent l'identité de Plume.
+
+## Protocole
+
+Requête (une ligne) :
+
+```json
+{"id": 12, "cmd": "ping"}
+```
+
+Réponse positive : `{"id":12,"ok":true,...}`. Réponse négative : `{"id":12,"ok":false,"error":"code","message":"..."}`. Événement asynchrone, sans `id` : `{"event":"nom",...}`. Les `id` sont rendus tels quels et les réponses peuvent arriver dans un autre ordre que les requêtes. Les lignes partielles, très longues (corps base64, multipart) et l'UTF-8 sont pris en charge : la lecture accumule les octets jusqu'au `\n`. Les commandes UI (AppKit, Carbon, presse-papiers) s'exécutent sur le thread principal, les traitements bloquants (Keychain, HTTP, import, Core Audio) sur des files de fond, sans bloquer la lecture de stdin. Quand stdin se ferme, le helper quitte.
+
+## Commandes
+
+| Commande | Paramètres | Réponse |
+| --- | --- | --- |
+| `ping` | | `version`, `macos` |
+| `permissions.status` | | `microphone` (`authorized`, `denied`, `not_determined`, `restricted`), `accessibility`, `screen_capture` |
+| `permissions.request` | `kind`: `microphone`, `accessibility` ou `screen_capture` | état après demande ; pour le micro, la réponse arrive après le choix de l'utilisateur |
+| `open_settings` | `pane`: `microphone`, `screen_capture`, `accessibility`, `notifications` | `opened` |
+| `keychain.set` | `service`, `account`, `secret` | `{}` ; élément générique mis à jour ou ajouté, accessible après le premier déverrouillage |
+| `keychain.get` | `service`, `account` | `value` (chaîne ou `null`) |
+| `keychain.delete` | `service`, `account` | `{}` (idempotent) |
+| `http.request` | `method`, `url`, `headers`, `body_base64` ou `multipart`, `timeout_s` | `status`, `headers`, `body` ; `body_base64` en plus si le corps n'est pas de l'UTF-8 valide |
+| `audio.inputs` | | `devices`: `[{uid, name, is_default}]` (périphériques ayant une entrée) |
+| `record.start` | `session_dir`, `mic_enabled`, `system_enabled`, `mic_uid` | `{}` ; crée `mic.pcm` et `system.pcm` (PCM s16le mono 16 kHz), puis démarre les pistes |
+| `record.stop` | | `elapsed_ms`, `mic_bytes`, `system_bytes` ; idempotent |
+| `detect.start` / `detect.stop` | | `{}` ; sonde les processus qui utilisent l'entrée audio toutes les 500 ms |
+| `hotkey.register` | `slot`: `dictation` ou `meeting`, `key_code`, `modifiers` (masques Carbon : control 4096, option 2048, command 256, shift 512) | `{}` ou erreur `hotkey_taken` |
+| `hotkey.unregister` | `slot` | `{}` |
+| `escape.monitor` | `enabled` | `enabled`, `accessibility`, `global` |
+| `paste.text` | `text` | `pasted`, `restored`, éventuellement `reason: "accessibility"` |
+| `clipboard.set_text` | `text` | `change_count` |
+| `clipboard.get_text` | | `text` |
+| `pill.show` | | `{}` |
+| `pill.update` | `level` (0..1), `duration_ms`, `text` | `{}` |
+| `pill.hide` | | `{}` |
+| `prevent_sleep` | `enabled` | `enabled` |
+| `import_audio` | `src_path`, `dst_pcm_path` | `duration_ms`, `bytes`, ou erreur `unsupported_media` sans toucher l'original |
+| `sound.play` | `kind`: `start` ou `stop` | `played` |
+
+### `http.request`
+
+Session `NSURLSession` éphémère (pas de cache, pas de cookies, pas de stockage). Les en-têtes fournis sont posés tels quels, dont `Authorization`. Un corps `multipart` (`boundary` et `parts` avec `{name, value}` ou `{name, filename, path, content_type}`) est assemblé dans un fichier temporaire de `NSTemporaryDirectory()` puis envoyé par `uploadTaskWithRequest:fromFile:`, sans charger le fichier joint en RAM ; le fichier temporaire est supprimé ensuite. Il n'est jamais écrit dans le dossier d'export. Une erreur réseau donne `error: "network"` avec un message générique qui ne contient ni en-tête ni corps. Un certificat auto-signé n'est accepté que pour un hôte de boucle locale (`localhost`, `127.0.0.1`, `127.*`, `::1`) ; sinon la validation système normale s'applique. Le corps est rendu en UTF-8 s'il est valide, sinon en base64 dans `body` et `body_base64`.
+
+### Enregistrement (`record.start` / `record.stop`)
+
+- Micro : `AVAudioEngine` sur l'entrée, choix du périphérique par UID via `kAudioOutputUnitProperty_CurrentDevice`, tap sur le bus 0 et conversion `AVAudioConverter` vers 16 kHz mono Int16. Si le micro choisi est absent ou débranché, le micro système prend le relais et l'événement `record_warning` de type `mic_fallback` est émis. Si l'autorisation micro n'est pas accordée, `record_warning` de type `mic_unavailable` est émis et la piste micro reste vide. Un changement de configuration de l'`AVAudioEngine` reconstruit le micro sans arrêter la session.
+- Son du système : `AudioHardwareCreateProcessTap` avec un `CATapDescription` stéréo global (privé, non muet), agrégat privé et IOProc. Si le tap ou l'agrégat échoue, `record_warning` de type `system_unavailable` est émis et l'enregistrement continue avec le micro. Un changement de périphérique de sortie par défaut détruit puis reconstruit le tap et l'agrégat sans fermer les fichiers.
+- Les octets PCM sont accumulés par les callbacks audio puis écrits sur disque toutes les 100 ms environ, avec `fsync` toutes les 500 ms. Chaque tick émet `record_levels {elapsed_ms, mic_level, system_level}` (niveaux RMS 0..1). `record.stop` vide les tampons, fait `fsync` et ferme les fichiers ; rappelé sans session active, il rend les dernières valeurs.
+
+### Collage (`paste.text`)
+
+Le presse-papiers complet est sauvegardé (tous les items et tous les types, données binaires comprises), le texte est écrit, puis `changeCount` est relevé. Sans autorisation Accessibilité, le texte reste dans le presse-papiers et la réponse est `{pasted:false, restored:false, reason:"accessibility"}`. Sinon le helper envoie Cmd+V par `CGEvent` vers l'application active, attend 250 ms, puis restaure l'ancien presse-papiers seulement si `changeCount` n'a pas changé depuis l'écriture du texte.
+
+### Pastille (`pill.*`)
+
+`NSPanel` non activant, sans cadre, au niveau `NSStatusWindowLevel`, visible sur tous les espaces et en plein écran, `ignoresMouseEvents`, qui ne devient jamais key ni main (`canBecomeKeyWindow` et `canBecomeMainWindow` rendent `NO`). Elle est placée en bas au centre de l'écran principal, à 80 pt du bas : fond sombre arrondi (22 pt), cinq barres de niveau, durée `MM:SS` et texte d'état facultatif. Elle n'active jamais Plume.
+
+## Événements
+
+| Événement | Champs | Quand |
+| --- | --- | --- |
+| `record_levels` | `elapsed_ms`, `mic_level`, `system_level` | toutes les ~100 ms pendant un enregistrement |
+| `record_warning` | `kind` (`mic_fallback`, `mic_unavailable`, `system_unavailable`), `message` | micro choisi indisponible, micro refusé, ou son du système indisponible |
+| `mic_processes` | `apps`: `[{bundle_id, name, pid}]` | au démarrage de `detect.start` puis à chaque changement (processus autres que le helper utilisant l'entrée audio) |
+| `hotkey` | `slot`, `phase` (`pressed` ou `released`) | appui ou relâchement du raccourci enregistré |
+| `escape` | | Échap pressé pendant que `escape.monitor` est actif (moniteurs local et global) |
+
+## Autorisations TCC
+
+| Fonction | Autorisation | Comportement sans autorisation |
+| --- | --- | --- |
+| Micro (`permissions.*`, `record.start`, `detect`) | Microphone | `permissions.request` déclenche la demande ; `record.start` émet `mic_unavailable` et enregistre le son du système seulement |
+| Son du système (`record.start`) | Enregistrement de l'écran et de l'audio système | `record_warning` `system_unavailable`, la piste micro continue |
+| Collage (`paste.text`) et Échap global (`escape.monitor`) | Accessibilité | `paste.text` laisse le texte dans le presse-papiers (`reason: "accessibility"`) ; le moniteur local reste actif, le moniteur global ne reçoit rien et `accessibility` vaut `false` |
+| `permissions.status.screen_capture` | Enregistrement de l'écran | `screen_capture: false` |
+
+`permissions.request` pour le micro attend le choix de l'utilisateur pour la première demande. `record.start` ne déclenche jamais de demande interactive : il vérifie l'état et répond immédiatement.
+
+## Limites connues
+
+- Le son du système repose sur les process taps de Core Audio (macOS 14.2 et plus) et exige l'autorisation « Enregistrement de l'écran et de l'audio système » pour Plume. Sans elle, le tap peut être créé mais rester muet, ou échouer avec `system_unavailable`.
+- Le titre des processus détectés vient de `URLForApplicationWithBundleIdentifier` ; un processus sans application installée garde son identifiant de bundle ou `pid N`.
+- `RegisterEventHotKey` peut accepter un raccourci déjà pris par une autre application selon le système ; l'erreur `hotkey_taken` est rendue quand le système renvoie `eventHotKeyExistsErr`.
+- Un certificat auto-signé n'est toléré que sur la boucle locale ; un certificat invalide sur un autre hôte échoue avec `error: "network"`.
+
+## Tester le son du système avec un son connu
+
+1. Générer un son de 440 Hz et le jouer avec `afplay` pendant un enregistrement piloté par un petit script Python :
+
+```sh
+python3 - <<'EOF'
+import subprocess, json, time, wave, struct, math, os
+with wave.open('/tmp/plume-ton.wav', 'wb') as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(44100)
+    w.writeframes(b''.join(struct.pack('<h', int(9000 * math.sin(2 * math.pi * 440 * i / 44100))) for i in range(88200)))
+os.makedirs('/tmp/plume-session', exist_ok=True)
+p = subprocess.Popen(['./build/plume-native'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def call(obj):
+    p.stdin.write(json.dumps(obj) + '\n'); p.stdin.flush()
+    while True:
+        r = json.loads(p.stdout.readline())
+        if r.get('id') == obj['id']:
+            print(r); return r
+call({'id': 1, 'cmd': 'record.start', 'session_dir': '/tmp/plume-session', 'mic_enabled': False, 'system_enabled': True})
+time.sleep(0.4)
+af = subprocess.Popen(['afplay', '/tmp/plume-ton.wav'])
+time.sleep(2.3); af.wait()
+call({'id': 2, 'cmd': 'record.stop'})
+p.stdin.close(); p.wait()
+EOF
+```
+
+2. Relire `system.pcm` (PCM s16le mono 16 kHz, 32000 octets par seconde) et vérifier le niveau :
+
+```sh
+python3 - <<'EOF'
+import struct, math
+data = open('/tmp/plume-session/system.pcm', 'rb').read()
+n = len(data) // 2
+s = struct.unpack('<%dh' % n, data[:n * 2])
+rms = math.sqrt(sum((v / 32768.0) ** 2 for v in s) / max(1, n))
+print('durée ms', len(data) / 32, 'rms', round(rms, 4), 'pic', max(abs(v) for v in s))
+EOF
+```
+
+Le son de 440 Hz à l'amplitude 9000 donne un RMS d'environ 0,14 à 0,19 et un pic proche de 9000. Les événements `record_levels` montrent aussi `system_level` non nul pendant la lecture. Pour vérifier le changement de périphérique, brancher ou retirer un casque pendant l'enregistrement : les fichiers restent ouverts et le tap est reconstruit.
+
+## Tests manuels effectués
+
+Les tests ont été lancés sur macOS 26.7.3 (arm64) avec un serveur HTTP/HTTPS local en Python dans `/tmp` : `ping`, lignes partielles et très longues (texte UTF-8 de 200 000 caractères), `permissions.status`, `clipboard.set_text`/`get_text`, `keychain.set`/`get`/`delete` avec une valeur factice, `http.request` (GET, POST base64, multipart avec fichier de 300 Ko, corps binaire non UTF-8, erreur de connexion, délai dépassé, HTTPS auto-signé sur `localhost`), `audio.inputs`, `import_audio` (WAV et M4A, fichier illisible refusé sans sortie résiduelle), `sound.play`, `prevent_sleep`, `pill.show`/`update`/`hide` (capture d'écran vérifiée), `hotkey.register`/`unregister` avec événements `pressed` et `released`, `escape.monitor` avec événement `escape`, `detect.start`/`stop`, `record.start`/`stop` avec le son du système (ton de 440 Hz retrouvé dans `system.pcm`) et sans autorisation micro (`mic_unavailable`, réponse propre), `record.start` en double et `record.stop` répété. Aucun secret n'est apparu sur stdout ou stderr.
+
+Restent à confirmer par un geste utilisateur dans Plume.app : l'enregistrement micro avec autorisation accordée (le choix du micro par UID et le repli `mic_fallback`), le collage réel Cmd+V dans une application active, et le son du système après avoir accordé l'autorisation « Enregistrement de l'écran et de l'audio système » à Plume.

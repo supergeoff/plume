@@ -1,0 +1,216 @@
+namespace core
+
+@derive(std.Eq, std.Show)
+pub struct AudioError { pub message: str }
+
+fn sample_i16(pcm: [u8], index: u64) -> i64 {
+    std.bytes.load_i16_le(pcm, index * 2u64).to_i64()
+}
+
+pub fn rms_level(pcm16_le: [u8]) -> f32 {
+    let count = pcm16_le.len() / 2u64
+    if count == 0u64 {
+        return 0.0f32
+    }
+    let sum = 0.0f64
+    for i in 0..count {
+        let s = sample_i16(pcm16_le, i).to_f64()
+        sum += s * s
+    }
+    (std.f64.sqrt(sum / count.to_f64()) / 32768.0).to_f32()
+}
+
+pub fn peak_level(pcm16_le: [u8]) -> f32 {
+    let count = pcm16_le.len() / 2u64
+    if count == 0u64 {
+        return 0.0f32
+    }
+    let peak = 0i64
+    for i in 0..count {
+        let s = sample_i16(pcm16_le, i)
+        let a = if s < 0i64 { -s } else { s }
+        if a > peak {
+            peak = a
+        }
+    }
+    (peak.to_f64() / 32768.0).to_f32()
+}
+
+pub fn mix_16k_mono(mic: [u8], system: [u8]) -> Vec<u8> {
+    let mic_n = mic.len() / 2u64
+    let sys_n = system.len() / 2u64
+    let count = std.num.max(mic_n, sys_n)
+    let out = Vec.with_capacity_u8(count * 2u64)
+    for i in 0..count {
+        let a = if i < mic_n { sample_i16(mic, i) } else { 0i64 }
+        let b = if i < sys_n { sample_i16(system, i) } else { 0i64 }
+        let v = a + b
+        if v > 32767i64 {
+            v = 32767i64
+        }
+        if v < -32768i64 {
+            v = -32768i64
+        }
+        let u = if v < 0i64 { (v + 65536i64).to_u64() } else { v.to_u64() }
+        out.push((u & 255u64).to_u8())
+        out.push(((u >> 8u64) & 255u64).to_u8())
+    }
+    out
+}
+
+pub fn pcm_duration_ms(pcm_len: u64, sample_rate: u64) -> u64 {
+    if sample_rate == 0u64 {
+        return 0u64
+    }
+    let samples = pcm_len / 2u64
+    samples * 1000u64 / sample_rate
+}
+
+fn rms_range(pcm: [u8], start: u64, end: u64) -> f32 {
+    if end <= start {
+        return 0.0f32
+    }
+    let sum = 0.0f64
+    for i in start..end {
+        let s = sample_i16(pcm, i).to_f64()
+        sum += s * s
+    }
+    (std.f64.sqrt(sum / (end - start).to_f64()) / 32768.0).to_f32()
+}
+
+pub fn rms_windows(pcm16_le: [u8], window_ms: u64, sample_rate: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if window_ms == 0u64 || sample_rate == 0u64 {
+        return out
+    }
+    let total = pcm16_le.len() / 2u64
+    if total == 0u64 {
+        return out
+    }
+    let window_samples = std.num.max(window_ms * sample_rate / 1000u64, 1u64)
+    let start = 0u64
+    while start < total {
+        let end = std.num.min(start + window_samples, total)
+        out.push(rms_range(pcm16_le, start, end))
+        start = end
+    }
+    out
+}
+
+pub fn find_split_sample(pcm16_le: [u8], max_samples: u64, search_samples: u64, sample_rate: u64) -> u64 {
+    let total = pcm16_le.len() / 2u64
+    if total <= max_samples {
+        return total
+    }
+    let window = std.num.max(200u64 * sample_rate / 1000u64, 1u64)
+    let len = std.num.min(window, total)
+    let lo = if search_samples >= max_samples { 0u64 } else { max_samples - search_samples }
+    let hi = std.num.min(max_samples, total)
+
+    if len > 0u64 && total >= len && lo <= total - len {
+        let scan_end = std.num.min(hi, total - len)
+        let sum = 0.0f64
+        for i in lo..(lo + len) {
+            let s = sample_i16(pcm16_le, i).to_f64()
+            sum += s * s
+        }
+        let best_idx = lo
+        let best = sum
+        let start = lo + 1u64
+        while start <= scan_end {
+            let leaving = sample_i16(pcm16_le, start - 1u64).to_f64()
+            let entering = sample_i16(pcm16_le, start + len - 1u64).to_f64()
+            sum = sum - leaving * leaving + entering * entering
+            if sum < best {
+                best = sum
+                best_idx = start
+            }
+            start += 1u64
+        }
+        return std.num.min(best_idx, total)
+    }
+
+    let best_idx = std.num.min(lo, total)
+    let best = -1.0f64
+    let start = std.num.min(lo, total)
+    let scan_end = hi
+    while start <= scan_end && start <= total {
+        let end = std.num.min(start + window, total)
+        let energy = if end > start {
+            let acc = 0.0f64
+            for i in start..end {
+                let s = sample_i16(pcm16_le, i).to_f64()
+                acc += s * s
+            }
+            acc / (end - start).to_f64()
+        } else {
+            0.0f64
+        }
+        if best < 0.0f64 || energy < best {
+            best = energy
+            best_idx = start
+        }
+        start += 1u64
+    }
+    std.num.min(best_idx, total)
+}
+
+pub fn chunk_plan(total_samples: u64, max_seconds: u64, sample_rate: u64, pcm16_le: [u8], search_seconds: u64) -> Vec<(u64, u64)> {
+    let plan: Vec<(u64, u64)> = []
+    if total_samples == 0u64 {
+        return plan
+    }
+    if max_seconds == 0u64 || sample_rate == 0u64 {
+        plan.push((0u64, total_samples))
+        return plan
+    }
+    let max_samples = max_seconds * sample_rate
+    if max_samples == 0u64 || total_samples <= max_samples {
+        plan.push((0u64, total_samples))
+        return plan
+    }
+    let search_samples = search_seconds * sample_rate
+    let available = pcm16_le.len() / 2u64
+    let pos = 0u64
+    loop {
+        let remaining = total_samples - pos
+        if remaining <= max_samples {
+            plan.push((pos, total_samples))
+            break
+        }
+        let byte_from = std.num.min(pos * 2u64, pcm16_le.len())
+        let sub = pcm16_le[byte_from..]
+        let avail_remaining = if pos >= available { 0u64 } else { available - pos }
+        let sub_total = std.num.min(avail_remaining, sub.len() / 2u64)
+        let rel = find_split_sample(sub, max_samples, search_samples, sample_rate)
+        let cut_rel = rel
+        if cut_rel == 0u64 {
+            cut_rel = max_samples
+        }
+        if cut_rel > max_samples {
+            cut_rel = max_samples
+        }
+        if sub_total == 0u64 {
+            cut_rel = max_samples
+        }
+        let cut = std.num.min(pos + cut_rel, total_samples)
+        if cut <= pos {
+            plan.push((pos, total_samples))
+            break
+        }
+        plan.push((pos, cut))
+        pos = cut
+    }
+    plan
+}
+
+pub fn encode_flac_16k(pcm16_le: [u8]) -> Vec<u8> fails { AudioError } {
+    if pcm16_le.len() == 0u64 {
+        fail AudioError { message: "PCM vide : impossible d'encoder un fichier FLAC" }
+    }
+    if pcm16_le.len() % 2u64 != 0u64 {
+        fail AudioError { message: "PCM invalide : taille impaire pour du s16le mono" }
+    }
+    let format = flac.Format { sample_rate: 16000u32, channels: 1u8, bits_per_sample: 16u8 }
+    flac.encode(format, pcm16_le) catch { _ => fail AudioError { message: "Échec de l'encodage FLAC" } }
+}

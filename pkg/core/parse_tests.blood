@@ -1,0 +1,101 @@
+namespace core
+
+test "parse diarized_json avec locuteurs et texte" {
+    let body = "{\"text\":\"Bonjour.\",\"segments\":[{\"start\":0.0,\"end\":1.25,\"speaker\":\"A\",\"text\":\"Bonjour.\"},{\"start\":1.5,\"end\":3.0,\"speaker\":\"B\",\"text\":\"Salut.\"}]}"
+    let segs = parse_diarized(body)?
+    assert segs.len() == 2u64
+    assert segs[0].start_ms == 0u64
+    assert segs[0].end_ms == 1250u64
+    assert segs[0].speaker == "A"
+    assert segs[0].text == "Bonjour."
+    assert segs[1].start_ms == 1500u64
+    assert segs[1].end_ms == 3000u64
+    assert segs[1].speaker == "B"
+    assert has_speakers(segs.view_of())
+}
+
+test "parse diarized_json deballe output et accepte le tableau racine" {
+    let wrapped = "{\"id\":\"trn_1\",\"status\":\"completed\",\"output\":{\"text\":\"x\",\"segments\":[{\"start\":1,\"end\":2,\"speaker\":\"A\",\"text\":\"Un\"}]}}"
+    let segs = parse_diarized(wrapped)?
+    assert segs.len() == 1u64 && segs[0].start_ms == 1000u64 && segs[0].speaker == "A"
+    let root_array = "[{\"start\":0.5,\"end\":0.9,\"speaker\":\"C\",\"text\":\"Trois\"}]"
+    let arr = parse_diarized(root_array)?
+    assert arr.len() == 1u64 && arr[0].speaker == "C" && arr[0].start_ms == 500u64
+}
+
+test "parse diarized_json sans locuteurs signale et conserve vide" {
+    let body = "{\"segments\":[{\"start\":0.0,\"end\":1.0,\"text\":\"Sans nom\"}]}"
+    let segs = parse_diarized(body)?
+    assert segs.len() == 1u64
+    assert segs[0].speaker == ""
+    assert !has_speakers(segs.view_of())
+    let empty_speaker = "{\"segments\":[{\"start\":0,\"end\":1,\"speaker\":\"\",\"text\":\"Vide\"}]}"
+    let segs2 = parse_diarized(empty_speaker)?
+    assert segs2[0].speaker == "" && !has_speakers(segs2.view_of())
+}
+
+test "parse diarized_json segments absents mais text present" {
+    let segs = parse_diarized("{\"text\":\"Texte seul\"}")?
+    assert segs.len() == 1u64
+    assert segs[0].start_ms == 0u64 && segs[0].end_ms == 0u64
+    assert segs[0].speaker == "" && segs[0].text == "Texte seul"
+    let err: Option<ParseError> = try { let _x = parse_diarized("{\"foo\":1}")?; .None } catch { e => .Some(e) }
+    assert err == .Some(ParseError.MissingSegments)
+    let bad: Option<ParseError> = try { let _x = parse_diarized("pas du json")?; .None } catch { e => .Some(e) }
+    assert bad == .Some(ParseError.NotJson)
+}
+
+test "parse dictation texte json et brut" {
+    let from_json = parse_dictation_text("{\"text\":\"Bonjour à tous.\"}")?
+    assert from_json == "Bonjour à tous."
+    let raw = parse_dictation_text("  Bonjour, texte brut.  ")?
+    assert raw == "Bonjour, texte brut."
+    let missing: Option<ParseError> = try { let _x = parse_dictation_text("{\"foo\":\"bar\"}")?; .None } catch { e => .Some(e) }
+    assert missing == .Some(ParseError.MissingText)
+}
+
+test "parse task complete en cours echouee annulee avec dates" {
+    let complete = "{\"id\":\"trn_9\",\"status\":\"completed\",\"progress\":1.0,\"output\":{\"text\":\"ok\",\"segments\":[]},\"created_at\":100,\"completed_at\":160,\"expires_at\":86500,\"duration\":12.5}"
+    let t = parse_task(complete)?
+    assert t.id == "trn_9"
+    assert t.status == core.TaskStatus.Completed
+    assert t.progress_pct == 100u64
+    assert t.has_output && std.text.contains(t.output, "\"text\":\"ok\"")
+    assert t.created_at_s == 100u64 && t.completed_at_s == 160u64 && t.expires_at_s == 86500u64
+    assert t.duration_ms == 12500u64
+    assert !is_task_expired(t, 86499u64)
+    assert is_task_expired(t, 86500u64)
+
+    let running = "{\"id\":\"trn_10\",\"status\":\"in_progress\",\"progress\":0.6}"
+    let r = parse_task(running)?
+    assert r.status == core.TaskStatus.InProgress
+    assert r.progress_pct == 60u64
+    assert !r.has_output && r.output == ""
+    assert r.expires_at_s == 0u64
+    assert !is_task_expired(r, 999999u64)
+
+    let queued = parse_task("{\"id\":\"trn_11\",\"status\":\"queued\",\"progress\":0}")?
+    assert queued.status == core.TaskStatus.Queued && queued.progress_pct == 0u64
+
+    let failed = parse_task("{\"id\":\"trn_12\",\"status\":\"failed\",\"error\":{\"code\":\"bad_audio\",\"message\":\"Audio illisible\"}}")?
+    assert failed.status == core.TaskStatus.Failed
+    assert failed.error_code == "bad_audio" && failed.error_message == "Audio illisible"
+
+    let cancelled = parse_task("{\"id\":\"trn_13\",\"status\":\"cancelled\"}")?
+    assert cancelled.status == core.TaskStatus.Cancelled
+
+    let text_output = parse_task("{\"id\":\"trn_14\",\"status\":\"completed\",\"output\":\"texte direct\"}")?
+    assert text_output.has_output && text_output.output == "texte direct"
+}
+
+test "parse chat content choices" {
+    let body = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Résumé \\\"clair\\\".\"}}]}"
+    let text = parse_chat_content(body)?
+    assert text == "Résumé \"clair\"."
+    let empty = parse_chat_content("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"\"}}]}")?
+    assert empty == ""
+    let missing: Option<ParseError> = try { let _x = parse_chat_content("{\"choices\":[]}")?; .None } catch { e => .Some(e) }
+    assert missing == .Some(ParseError.MissingText)
+    let bad: Option<ParseError> = try { let _x = parse_chat_content("xx")?; .None } catch { e => .Some(e) }
+    assert bad == .Some(ParseError.NotJson)
+}

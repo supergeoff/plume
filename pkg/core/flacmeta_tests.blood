@@ -1,0 +1,65 @@
+namespace core
+
+priv fn ft_pcm() -> Vec<u8> {
+    let out = Vec.with_capacity_u8(600u64)
+    for i in 0..300u64 {
+        let v = ((i * 53u64) % 2000u64).to_i64() - 1000i64
+        let u = if v < 0i64 { (v + 65536i64).to_u64() } else { v.to_u64() }
+        out.push((u & 255u64).to_u8())
+        out.push(((u >> 8u64) & 255u64).to_u8())
+    }
+    out
+}
+
+test "flacmeta insere et relit le nonce sans changer le son" {
+    let pcm = ft_pcm()
+    let flac_bytes = encode_flac_16k(pcm.view_of())?
+    let tagged = insert_nonce(flac_bytes.view_of(), "m1-a1-100")?
+    assert read_nonce(tagged.view_of()) == .Some("m1-a1-100")
+    assert !std.bytes.eq(flac_bytes.view_of(), tagged.view_of())
+    let before = flac.decode(flac_bytes.view_of(), pcm.len())?
+    let after = flac.decode(tagged.view_of(), pcm.len())?
+    assert std.bytes.eq(before.pcm_le.view_of(), after.pcm_le.view_of())
+    assert std.bytes.eq(after.pcm_le.view_of(), pcm.view_of())
+    let info_before = flac.probe(flac_bytes.view_of())?
+    let info_after = flac.probe(tagged.view_of())?
+    assert info_before.format == info_after.format
+    assert info_before.samples_per_channel == info_after.samples_per_channel
+    assert read_nonce(flac_bytes.view_of()) == .None
+}
+
+test "flacmeta deux nonces donnent deux fichiers differents" {
+    let pcm = ft_pcm()
+    let base = encode_flac_16k(pcm.view_of())?
+    let a = insert_nonce(base.view_of(), "m1-a1-100")?
+    let b = insert_nonce(base.view_of(), "m1-a2-100")?
+    assert !std.bytes.eq(a.view_of(), b.view_of())
+    assert read_nonce(a.view_of()) == .Some("m1-a1-100")
+    assert read_nonce(b.view_of()) == .Some("m1-a2-100")
+    let again = insert_nonce(a.view_of(), "m1-a3-200")?
+    assert read_nonce(again.view_of()) == .Some("m1-a3-200")
+    let decoded = flac.decode(again.view_of(), pcm.len())?
+    assert std.bytes.eq(decoded.pcm_le.view_of(), pcm.view_of())
+}
+
+test "flacmeta refuse un fichier non flac" {
+    let bad: Vec<u8> = b"not a flac file"
+    let refused = try {
+        let _x = insert_nonce(bad.view_of(), "abc")?
+        false
+    } catch {
+        FlacMetaError { .. } => true,
+    }
+    assert refused
+    assert read_nonce(bad.view_of()) == .None
+}
+
+test "flacmeta nonce_for_attempt est unique et deterministe" {
+    let a = nonce_for_attempt(12u64, 1u64, 1000u64)
+    let b = nonce_for_attempt(12u64, 2u64, 1000u64)
+    let c = nonce_for_attempt(12u64, 1u64, 1001u64)
+    let a2 = nonce_for_attempt(12u64, 1u64, 1000u64)
+    assert a == a2
+    assert a != b && a != c && b != c
+    assert a == "m12-a1-1000"
+}

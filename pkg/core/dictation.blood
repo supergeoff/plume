@@ -1,0 +1,117 @@
+namespace core
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ShortcutAction {
+    Start,
+    Stop,
+    Cancel,
+    Ignore,
+}
+
+pub fn shortcut_action(mode: core.ShortcutMode, recording: bool, pending: bool, pressed: bool) -> ShortcutAction {
+    match mode {
+        .Toggle => {
+            if !pressed {
+                .Ignore
+            } else if recording {
+                .Stop
+            } else if pending {
+                .Ignore
+            } else {
+                .Start
+            }
+        },
+        .PushToTalk => {
+            if pressed {
+                if recording || pending {
+                    .Ignore
+                } else {
+                    .Start
+                }
+            } else if recording {
+                .Stop
+            } else {
+                .Ignore
+            }
+        },
+    }
+}
+
+pub fn escape_stops(recording: bool) -> bool {
+    recording
+}
+
+@derive(std.Eq, std.Show)
+pub enum DictationOutcome {
+    PasteRaw { text: str },
+    PasteClean { text: str },
+    CopyRaw { text: str },
+    CopyClean { text: str },
+    HistoryOnly,
+    NotifyPending { raw_text: str },
+    PasteImpossible { text: str },
+}
+
+pub fn output_decision(immediate: bool, mode: core.OutputMode, cleanup_enabled: bool, cleanup_ok: bool, raw: str, clean: str) -> DictationOutcome {
+    if !immediate {
+        return .NotifyPending { raw_text: raw.clone() }
+    }
+    let use_clean = cleanup_enabled && cleanup_ok && std.text.trim(clean).len() > 0u64
+    let text = if use_clean { clean.clone() } else { raw.clone() }
+    match mode {
+        .Paste => {
+            if use_clean {
+                .PasteClean { text }
+            } else {
+                .PasteRaw { text }
+            }
+        },
+        .CopyOnly => {
+            if use_clean {
+                .CopyClean { text }
+            } else {
+                .CopyRaw { text }
+            }
+        },
+        .HistoryOnly => .HistoryOnly,
+    }
+}
+
+pub fn clipboard_restore_decision(change_count_after_set: i64, change_count_now: i64) -> bool {
+    change_count_after_set == change_count_now
+}
+
+pub fn cleanup_used_raw(cleanup_enabled: bool, cleanup_ok: bool, clean: str) -> bool {
+    !(cleanup_enabled && cleanup_ok && std.text.trim(clean).len() > 0u64)
+}
+
+pub const KEY_SPACE: u32 = 49u32
+pub const KEY_R: u32 = 15u32
+pub const MOD_CONTROL: u32 = 4096u32
+pub const MOD_OPTION: u32 = 2048u32
+pub const MOD_COMMAND: u32 = 256u32
+pub const MOD_SHIFT: u32 = 512u32
+
+pub fn shortcut_label(key_code: u32, modifiers: u32) -> str {
+    let parts: Vec<str> = []
+    if (modifiers & MOD_CONTROL) != 0u32 {
+        parts.push("Ctrl")
+    }
+    if (modifiers & MOD_OPTION) != 0u32 {
+        parts.push("Option")
+    }
+    if (modifiers & MOD_COMMAND) != 0u32 {
+        parts.push("Command")
+    }
+    if (modifiers & MOD_SHIFT) != 0u32 {
+        parts.push("Shift")
+    }
+    if key_code == KEY_SPACE {
+        parts.push("Espace")
+    } else if key_code == KEY_R {
+        parts.push("R")
+    } else {
+        parts.push("Touche ${key_code}")
+    }
+    std.text.join(parts, " + ")
+}

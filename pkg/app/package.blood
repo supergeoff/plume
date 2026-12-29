@@ -9,4 +9,12 @@ Package {
         Dep { name: "ui.app", source: .Blood, caps: [], allow_ffi: true }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
     ]
+    ffi: .Some { value: Ffi {
+        symbols: ["plume_app_*"]
+        macos: Link {
+            c_sources: ["mac/app_native.m"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["AppKit", "Foundation", "UserNotifications", "ServiceManagement"]
+        }
+    } }
 }

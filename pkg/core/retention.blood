@@ -1,0 +1,58 @@
+namespace core
+
+// Règles pures de conservation de l'audio.
+
+@derive(Copy, std.Eq, std.Show)
+pub struct AudioRecord {
+    pub id: u64
+    pub created_at_s: u64
+    pub transcribed: bool
+    pub kind: u64
+}
+
+pub fn should_delete_audio(record: AudioRecord, now_s: u64, retention: core.Retention) -> bool {
+    if !record.transcribed {
+        return false
+    }
+    let days: u64 = match retention {
+        .Forever => return false,
+        .Days7 => 7,
+        .Days30 => 30,
+        .Days90 => 90,
+    }
+    if now_s < record.created_at_s {
+        return false
+    }
+    now_s - record.created_at_s >= days * 86400
+}
+
+pub fn purge_plan(records: [AudioRecord], now_s: u64, retention: core.Retention) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for rec in records {
+        if should_delete_audio(rec, now_s, retention) {
+            out.push(rec.id)
+        }
+    }
+    out
+}
+
+pub fn retention_from_days(days: u64) -> core.Retention {
+    if days == 7 {
+        .Days7
+    } else if days == 30 {
+        .Days30
+    } else if days == 90 {
+        .Days90
+    } else {
+        .Forever
+    }
+}
+
+pub fn retention_days(r: core.Retention) -> u64 {
+    match r {
+        .Days7 => 7,
+        .Days30 => 30,
+        .Days90 => 90,
+        .Forever => 0,
+    }
+}

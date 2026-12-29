@@ -1,0 +1,213 @@
+namespace core
+
+// Règles pures des locuteurs : extraction, renommage et détection de « Moi ».
+
+pub fn extract_speakers(segments: [core.Segment]) -> Vec<core.Speaker> {
+    let out = Vec.new<core.Speaker>()
+    let labels = Vec.new<str>()
+    for seg in segments {
+        if !seg.speaker.is_empty() {
+            if !labels.contains(seg.speaker) {
+                labels.push(seg.speaker.clone())
+                out.push(core.Speaker { label: seg.speaker.clone(), name: seg.speaker.clone() })
+            }
+        }
+    }
+    out
+}
+
+pub fn rename_speaker(speakers: [core.Speaker], label: str, new_name: str) -> Vec<core.Speaker> {
+    let out = Vec.new<core.Speaker>()
+    let trimmed = new_name.trim()
+    for sp in speakers {
+        if sp.label == label {
+            if trimmed.is_empty() {
+                out.push(core.Speaker { label: sp.label.clone(), name: sp.label.clone() })
+            } else {
+                out.push(core.Speaker { label: sp.label.clone(), name: trimmed.clone() })
+            }
+        } else {
+            out.push(core.Speaker { label: sp.label.clone(), name: sp.name.clone() })
+        }
+    }
+    out
+}
+
+pub fn display_name(speakers: [core.Speaker], label: str) -> str {
+    for sp in speakers {
+        if sp.label == label && !sp.name.is_empty() {
+            return sp.name.clone()
+        }
+    }
+    label.clone()
+}
+
+priv struct MeStats {
+    label: str
+    total_ms: f64
+    mic_sum: f64
+    sys_sum: f64
+    dom_ms: f64
+}
+
+priv fn me_segment_average(rms: [f32], first: u64, last: u64) -> f64 {
+    let total: f64 = 0.0
+    for i in first..last {
+        total += rms[i].to_f64()
+    }
+    total / (last - first).to_f64()
+}
+
+priv fn me_micro_dominates(mic: f64, sys: f64) -> bool {
+    mic >= 0.02 && sys <= 0.01 && mic >= sys * 4.0
+}
+
+pub fn detect_me_label(
+    speakers: [core.Speaker],
+    segments: [core.Segment],
+    mic_rms: [f32],
+    sys_rms: [f32],
+    window_ms: u64,
+    has_system_track: bool,
+) -> Option<str> {
+    if !has_system_track || window_ms == 0 {
+        return .None
+    }
+    let count = if mic_rms.len() < sys_rms.len() { mic_rms.len() } else { sys_rms.len() }
+    if count == 0 {
+        return .None
+    }
+
+    let stats = Vec.new<MeStats>()
+    for sp in speakers {
+        if sp.label.is_empty() {
+            continue
+        }
+        let known = false
+        for i in 0..stats.len() {
+            if stats[i].label == sp.label {
+                known = true
+            }
+        }
+        if !known {
+            stats.push(MeStats {
+                label: sp.label.clone(),
+                total_ms: 0.0,
+                mic_sum: 0.0,
+                sys_sum: 0.0,
+                dom_ms: 0.0,
+            })
+        }
+    }
+    for seg in segments {
+        if seg.speaker.is_empty() || seg.end_ms <= seg.start_ms {
+            continue
+        }
+        let listed = false
+        for i in 0..stats.len() {
+            if stats[i].label == seg.speaker {
+                listed = true
+            }
+        }
+        if !listed {
+            continue
+        }
+        let first = seg.start_ms / window_ms
+        let last = seg.end_ms / window_ms
+        if seg.end_ms % window_ms != 0 {
+            last += 1
+        }
+        if first >= count {
+            continue
+        }
+        if last > count {
+            last = count
+        }
+        if last <= first {
+            continue
+        }
+        let mic_avg = me_segment_average(mic_rms, first, last)
+        let sys_avg = me_segment_average(sys_rms, first, last)
+        let dur = (seg.end_ms - seg.start_ms).to_f64()
+        let idx_opt: Option<u64> = .None
+        for i in 0..stats.len() {
+            if stats[i].label == seg.speaker {
+                idx_opt = .Some(i)
+            }
+        }
+        let idx = match idx_opt {
+            .Some(i) => i,
+            .None => {
+                stats.push(MeStats {
+                    label: seg.speaker.clone(),
+                    total_ms: 0.0,
+                    mic_sum: 0.0,
+                    sys_sum: 0.0,
+                    dom_ms: 0.0,
+                })
+                stats.len() - 1
+            },
+        }
+        stats[idx].total_ms += dur
+        stats[idx].mic_sum += mic_avg * dur
+        stats[idx].sys_sum += sys_avg * dur
+        if me_micro_dominates(mic_avg, sys_avg) {
+            stats[idx].dom_ms += dur
+        }
+    }
+
+    if stats.len() == 0 {
+        return .None
+    }
+
+    // Meilleur candidat propre et meilleur score parmi les autres.
+    let best_idx: i64 = -1
+    let best_score: f64 = -1.0
+    for i in 0..stats.len() {
+        let total = stats[i].total_ms
+        if total <= 0.0 {
+            continue
+        }
+        let mic_avg = stats[i].mic_sum / total
+        let sys_avg = stats[i].sys_sum / total
+        let dom = stats[i].dom_ms / total
+        let score = mic_avg - sys_avg
+        let clean = mic_avg >= 0.02 && sys_avg <= 0.01 && dom >= 0.6 && score >= 0.02
+        if clean && score > best_score {
+            best_score = score
+            best_idx = i.to_i64()
+        }
+    }
+    if best_idx < 0 {
+        return .None
+    }
+    let bi = best_idx.to_u64()
+    let second_score: f64 = -1000.0
+    let second_clean = false
+    for i in 0..stats.len() {
+        if i == bi || stats[i].total_ms <= 0.0 {
+            continue
+        }
+        let total = stats[i].total_ms
+        let mic_avg = stats[i].mic_sum / total
+        let sys_avg = stats[i].sys_sum / total
+        let dom = stats[i].dom_ms / total
+        let score = mic_avg - sys_avg
+        if score > second_score {
+            second_score = score
+            let clean = mic_avg >= 0.02 && sys_avg <= 0.01 && dom >= 0.6 && score >= 0.02
+            second_clean = clean
+        }
+    }
+    // Marge nette : le candidat dépasse le second d'au moins 0.05 et, si le second
+    // est lui aussi propre, par un facteur 2 au moins. Sans autre locuteur, pas de doute.
+    if stats.len() > 1 {
+        if best_score - second_score < 0.05 {
+            return .None
+        }
+        if second_clean && best_score < second_score * 2.0 {
+            return .None
+        }
+    }
+    .Some(stats[bi].label.clone())
+}

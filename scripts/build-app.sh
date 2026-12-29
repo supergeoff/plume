@@ -1,0 +1,114 @@
+#!/bin/sh
+# Construit, signe avec le certificat local stable et installe /Applications/Plume.app.
+# Variables facultatives :
+#   PLUME_APP_VERSION=0.1.0        version affichée
+#   PLUME_SIGN_IDENTITY="..."      identité de signature (défaut : Plume Local Code Signing)
+#   PLUME_NO_INSTALL=1             ne pas copier dans /Applications (laisse dist/Plume.app)
+#   PLUME_APP_DEST=/chemin         autre destination que /Applications/Plume.app
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+
+export PATH="$HOME/.blood/toolchains/v0.0.26:$PATH"
+export BLOOD_TOOLCHAIN_AUTO=1
+
+VERSION=${PLUME_APP_VERSION:-0.1.0}
+IDENTITY=${PLUME_SIGN_IDENTITY:-"Plume Local Code Signing"}
+DEST=${PLUME_APP_DEST:-/Applications/Plume.app}
+
+if ! security find-identity -v -p codesigning | grep -qF "$IDENTITY"; then
+    echo "ECHEC : identité de signature introuvable : $IDENTITY" >&2
+    echo "Créer et importer le certificat local (toujours le même) avant de construire." >&2
+    exit 1
+fi
+
+echo "== compilation Blood (release) =="
+blood build app.main --release -o build/plume
+
+echo "== helper natif =="
+./scripts/build-native.sh
+
+echo "== bundle =="
+APP="$ROOT/dist/Plume.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp build/plume "$APP/Contents/MacOS/Plume"
+cp build/plume-native "$APP/Contents/MacOS/plume-native"
+chmod 755 "$APP/Contents/MacOS/Plume" "$APP/Contents/MacOS/plume-native"
+
+cp icones/plume-clair.icns "$APP/Contents/Resources/plume-clair.icns"
+cp icones/plume-sombre.icns "$APP/Contents/Resources/plume-sombre.icns"
+cp icones/plume-barre-des-menus.svg "$APP/Contents/Resources/plume-barre-des-menus.svg"
+cp assets/essai-deux-voix.flac "$APP/Contents/Resources/essai-deux-voix.flac"
+mkdir -p "$APP/Contents/Resources/stack-ui/fonts"
+cp design/stack-ui/fonts/Figtree-Variable.ttf "$APP/Contents/Resources/stack-ui/fonts/Figtree-Variable.ttf"
+cp design/stack-ui/fonts/OFL.txt "$APP/Contents/Resources/stack-ui/fonts/OFL.txt"
+cp design/stack-ui/tokens.json "$APP/Contents/Resources/stack-ui/tokens.json"
+cp VERSION "$APP/Contents/Resources/stack-ui/VERSION"
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>fr</string>
+    <key>CFBundleDisplayName</key>
+    <string>Plume</string>
+    <key>CFBundleExecutable</key>
+    <string>Plume</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.plume.app</string>
+    <key>CFBundleIconFile</key>
+    <string>plume-clair</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>fr</string>
+    </array>
+    <key>CFBundleName</key>
+    <string>Plume</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$VERSION</string>
+    <key>CFBundleVersion</key>
+    <string>$VERSION</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>15.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Plume utilise le micro pour enregistrer vos dictées et vos réunions.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Plume enregistre le son de la réunion (participants distants) avec le micro.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Plume ouvre le dossier d'export et les réglages système demandés.</string>
+</dict>
+</plist>
+EOF
+
+echo "== signature ($IDENTITY) =="
+codesign --force --sign "$IDENTITY" --identifier com.plume.app.native \
+    "$APP/Contents/MacOS/plume-native"
+codesign --force --sign "$IDENTITY" --identifier com.plume.app \
+    "$APP/Contents/MacOS/Plume"
+codesign --force --sign "$IDENTITY" --identifier com.plume.app "$APP"
+codesign --verify --deep --strict "$APP"
+
+echo "== installation =="
+if [ "${PLUME_NO_INSTALL:-0}" = "1" ]; then
+    echo "bundle prêt : $APP"
+else
+    rm -rf "$DEST"
+    mkdir -p "$(dirname "$DEST")"
+    ditto "$APP" "$DEST"
+    codesign --verify --deep --strict "$DEST"
+    echo "installé : $DEST"
+fi
