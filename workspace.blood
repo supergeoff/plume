@@ -1,0 +1,4 @@
+Workspace {
+    members: ["pkg/core", "pkg/app"]
+    toolchain: "0.0.26"
+}

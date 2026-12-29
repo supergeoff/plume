@@ -1,0 +1,8 @@
+Package {
+    name: "core"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "flac", source: .Blood, caps: [] }
+    ]
+}

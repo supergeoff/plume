@@ -1,0 +1,306 @@
+// Généré par tools/gen_tokens.py depuis design/stack-ui/tokens.json.
+// Ne pas modifier à la main.
+namespace tokens
+
+pub struct Palette {
+    pub background: ui.Color
+    pub foreground: ui.Color
+    pub card: ui.Color
+    pub card_foreground: ui.Color
+    pub muted: ui.Color
+    pub muted_foreground: ui.Color
+    pub border: ui.Color
+    pub input: ui.Color
+    pub primary: ui.Color
+    pub primary_foreground: ui.Color
+    pub accent: ui.Color
+    pub accent_foreground: ui.Color
+    pub success: ui.Color
+    pub success_surface: ui.Color
+    pub warning: ui.Color
+    pub warning_surface: ui.Color
+    pub destructive: ui.Color
+    pub destructive_surface: ui.Color
+    pub info: ui.Color
+    pub info_surface: ui.Color
+    pub focus: ui.Color
+    pub overlay: ui.Color
+    pub button_primary_bg: ui.Color
+    pub button_primary_bg_hover: ui.Color
+    pub button_primary_text: ui.Color
+    pub button_secondary_bg: ui.Color
+    pub button_secondary_bg_hover: ui.Color
+    pub button_danger_bg: ui.Color
+    pub button_danger_bg_hover: ui.Color
+    pub button_danger_text: ui.Color
+    pub switch_bg_off: ui.Color
+    pub field_bg: ui.Color
+    pub field_bg_hover: ui.Color
+    pub field_bg_focus: ui.Color
+}
+
+pub fn light_background() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+pub fn light_foreground() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
+pub fn light_card() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+pub fn light_card_foreground() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
+pub fn light_muted() -> ui.Color { ui.Color.from_rgb(0xf3f3f3u32, 1.000000) }
+pub fn light_muted_foreground() -> ui.Color { ui.Color.from_rgb(0x5c5c5cu32, 1.000000) }
+pub fn light_border() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
+pub fn light_input() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
+pub fn light_primary() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
+pub fn light_primary_foreground() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+pub fn light_accent() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn light_accent_foreground() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
+pub fn light_success() -> ui.Color { ui.Color.from_rgb(0x05713au32, 1.000000) }
+pub fn light_success_surface() -> ui.Color { ui.Color.from_rgb(0xdcf3e5u32, 1.000000) }
+pub fn light_warning() -> ui.Color { ui.Color.from_rgb(0x7c4a00u32, 1.000000) }
+pub fn light_warning_surface() -> ui.Color { ui.Color.from_rgb(0xfff1ccu32, 1.000000) }
+pub fn light_destructive() -> ui.Color { ui.Color.from_rgb(0xb3130bu32, 1.000000) }
+pub fn light_destructive_surface() -> ui.Color { ui.Color.from_rgb(0xfde4e1u32, 1.000000) }
+pub fn light_info() -> ui.Color { ui.Color.from_rgb(0x1a4fc0u32, 1.000000) }
+pub fn light_info_surface() -> ui.Color { ui.Color.from_rgb(0xe4edfeu32, 1.000000) }
+pub fn light_focus() -> ui.Color { ui.Color.from_rgb(0x1f5fe0u32, 1.000000) }
+pub fn light_overlay() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 0.500000) }
+pub fn light_button_primary_bg() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
+pub fn light_button_primary_bg_hover() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
+pub fn light_button_primary_text() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+pub fn light_button_secondary_bg() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn light_button_secondary_bg_hover() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
+pub fn light_button_danger_bg() -> ui.Color { ui.Color.from_rgb(0xfde4e1u32, 1.000000) }
+pub fn light_button_danger_bg_hover() -> ui.Color { ui.Color.from_rgb(0xfbd2cdu32, 1.000000) }
+pub fn light_button_danger_text() -> ui.Color { ui.Color.from_rgb(0xb3130bu32, 1.000000) }
+pub fn light_switch_bg_off() -> ui.Color { ui.Color.from_rgb(0x8a8a8au32, 1.000000) }
+pub fn light_field_bg() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn light_field_bg_hover() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
+pub fn light_field_bg_focus() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+
+pub fn dark_background() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
+pub fn dark_foreground() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn dark_card() -> ui.Color { ui.Color.from_rgb(0x151515u32, 1.000000) }
+pub fn dark_card_foreground() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn dark_muted() -> ui.Color { ui.Color.from_rgb(0x1c1c1cu32, 1.000000) }
+pub fn dark_muted_foreground() -> ui.Color { ui.Color.from_rgb(0xa3a3a3u32, 1.000000) }
+pub fn dark_border() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 0.121569) }
+pub fn dark_input() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 0.149020) }
+pub fn dark_primary() -> ui.Color { ui.Color.from_rgb(0xf3f3f3u32, 1.000000) }
+pub fn dark_primary_foreground() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
+pub fn dark_accent() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
+pub fn dark_accent_foreground() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn dark_success() -> ui.Color { ui.Color.from_rgb(0x4cc38au32, 1.000000) }
+pub fn dark_success_surface() -> ui.Color { ui.Color.from_rgb(0x4cc38au32, 0.160784) }
+pub fn dark_warning() -> ui.Color { ui.Color.from_rgb(0xf5b83du32, 1.000000) }
+pub fn dark_warning_surface() -> ui.Color { ui.Color.from_rgb(0xf5b83du32, 0.160784) }
+pub fn dark_destructive() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 1.000000) }
+pub fn dark_destructive_surface() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 0.160784) }
+pub fn dark_info() -> ui.Color { ui.Color.from_rgb(0x6c9bffu32, 1.000000) }
+pub fn dark_info_surface() -> ui.Color { ui.Color.from_rgb(0x6c9bffu32, 0.160784) }
+pub fn dark_focus() -> ui.Color { ui.Color.from_rgb(0x6c9bffu32, 1.000000) }
+pub fn dark_overlay() -> ui.Color { ui.Color.from_rgb(0x000000u32, 0.720000) }
+pub fn dark_button_primary_bg() -> ui.Color { ui.Color.from_rgb(0xf3f3f3u32, 1.000000) }
+pub fn dark_button_primary_bg_hover() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+pub fn dark_button_primary_text() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
+pub fn dark_button_secondary_bg() -> ui.Color { ui.Color.from_rgb(0x242424u32, 1.000000) }
+pub fn dark_button_secondary_bg_hover() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
+pub fn dark_button_danger_bg() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 0.160784) }
+pub fn dark_button_danger_bg_hover() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 0.250980) }
+pub fn dark_button_danger_text() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 1.000000) }
+pub fn dark_switch_bg_off() -> ui.Color { ui.Color.from_rgb(0x8a8a8au32, 1.000000) }
+pub fn dark_field_bg() -> ui.Color { ui.Color.from_rgb(0x242424u32, 1.000000) }
+pub fn dark_field_bg_hover() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
+pub fn dark_field_bg_focus() -> ui.Color { ui.Color.from_rgb(0x151515u32, 1.000000) }
+
+pub fn palette_light() -> Palette {
+    Palette {
+        background: light_background(),
+        foreground: light_foreground(),
+        card: light_card(),
+        card_foreground: light_card_foreground(),
+        muted: light_muted(),
+        muted_foreground: light_muted_foreground(),
+        border: light_border(),
+        input: light_input(),
+        primary: light_primary(),
+        primary_foreground: light_primary_foreground(),
+        accent: light_accent(),
+        accent_foreground: light_accent_foreground(),
+        success: light_success(),
+        success_surface: light_success_surface(),
+        warning: light_warning(),
+        warning_surface: light_warning_surface(),
+        destructive: light_destructive(),
+        destructive_surface: light_destructive_surface(),
+        info: light_info(),
+        info_surface: light_info_surface(),
+        focus: light_focus(),
+        overlay: light_overlay(),
+        button_primary_bg: light_button_primary_bg(),
+        button_primary_bg_hover: light_button_primary_bg_hover(),
+        button_primary_text: light_button_primary_text(),
+        button_secondary_bg: light_button_secondary_bg(),
+        button_secondary_bg_hover: light_button_secondary_bg_hover(),
+        button_danger_bg: light_button_danger_bg(),
+        button_danger_bg_hover: light_button_danger_bg_hover(),
+        button_danger_text: light_button_danger_text(),
+        switch_bg_off: light_switch_bg_off(),
+        field_bg: light_field_bg(),
+        field_bg_hover: light_field_bg_hover(),
+        field_bg_focus: light_field_bg_focus(),
+    }
+}
+
+pub fn palette_dark() -> Palette {
+    Palette {
+        background: dark_background(),
+        foreground: dark_foreground(),
+        card: dark_card(),
+        card_foreground: dark_card_foreground(),
+        muted: dark_muted(),
+        muted_foreground: dark_muted_foreground(),
+        border: dark_border(),
+        input: dark_input(),
+        primary: dark_primary(),
+        primary_foreground: dark_primary_foreground(),
+        accent: dark_accent(),
+        accent_foreground: dark_accent_foreground(),
+        success: dark_success(),
+        success_surface: dark_success_surface(),
+        warning: dark_warning(),
+        warning_surface: dark_warning_surface(),
+        destructive: dark_destructive(),
+        destructive_surface: dark_destructive_surface(),
+        info: dark_info(),
+        info_surface: dark_info_surface(),
+        focus: dark_focus(),
+        overlay: dark_overlay(),
+        button_primary_bg: dark_button_primary_bg(),
+        button_primary_bg_hover: dark_button_primary_bg_hover(),
+        button_primary_text: dark_button_primary_text(),
+        button_secondary_bg: dark_button_secondary_bg(),
+        button_secondary_bg_hover: dark_button_secondary_bg_hover(),
+        button_danger_bg: dark_button_danger_bg(),
+        button_danger_bg_hover: dark_button_danger_bg_hover(),
+        button_danger_text: dark_button_danger_text(),
+        switch_bg_off: dark_switch_bg_off(),
+        field_bg: dark_field_bg(),
+        field_bg_hover: dark_field_bg_hover(),
+        field_bg_focus: dark_field_bg_focus(),
+    }
+}
+
+pub const RAW_GRAY_0: u64 = 0xffffffffu64
+pub const RAW_GRAY_50: u64 = 0xf8f8f8ffu64
+pub const RAW_GRAY_100: u64 = 0xf3f3f3ffu64
+pub const RAW_GRAY_150: u64 = 0xecececffu64
+pub const RAW_GRAY_200: u64 = 0xe2e2e2ffu64
+pub const RAW_GRAY_300: u64 = 0xcfcfcfffu64
+pub const RAW_GRAY_400: u64 = 0xa3a3a3ffu64
+pub const RAW_GRAY_500: u64 = 0x8a8a8affu64
+pub const RAW_GRAY_600: u64 = 0x5c5c5cffu64
+pub const RAW_GRAY_700: u64 = 0x2f2f2fffu64
+pub const RAW_GRAY_800: u64 = 0x242424ffu64
+pub const RAW_GRAY_850: u64 = 0x1c1c1cffu64
+pub const RAW_GRAY_900: u64 = 0x151515ffu64
+pub const RAW_GRAY_950: u64 = 0x0b0b0bffu64
+pub const RAW_BLUE_100: u64 = 0xe4edfeffu64
+pub const RAW_BLUE_300: u64 = 0x6c9bffffu64
+pub const RAW_BLUE_500: u64 = 0x1f5fe0ffu64
+pub const RAW_BLUE_700: u64 = 0x1a4fc0ffu64
+pub const RAW_GREEN_100: u64 = 0xdcf3e5ffu64
+pub const RAW_GREEN_300: u64 = 0x4cc38affu64
+pub const RAW_GREEN_700: u64 = 0x05713affu64
+pub const RAW_AMBER_100: u64 = 0xfff1ccffu64
+pub const RAW_AMBER_300: u64 = 0xf5b83dffu64
+pub const RAW_AMBER_700: u64 = 0x7c4a00ffu64
+pub const RAW_RED_100: u64 = 0xfde4e1ffu64
+pub const RAW_RED_300: u64 = 0xff7b72ffu64
+pub const RAW_RED_700: u64 = 0xb3130bffu64
+
+pub const SPACE_4: f32 = 4.0
+pub const SPACE_6: f32 = 6.0
+pub const SPACE_8: f32 = 8.0
+pub const SPACE_10: f32 = 10.0
+pub const SPACE_12: f32 = 12.0
+pub const SPACE_14: f32 = 14.0
+pub const SPACE_16: f32 = 16.0
+pub const SPACE_20: f32 = 20.0
+pub const SPACE_24: f32 = 24.0
+pub const SPACE_32: f32 = 32.0
+pub const SPACE_40: f32 = 40.0
+pub const SPACE_48: f32 = 48.0
+pub const RADIUS_RADIUS_SM: f32 = 6.0
+pub const RADIUS_RADIUS_INNER: f32 = 8.0
+pub const RADIUS_RADIUS_MD: f32 = 10.0
+pub const RADIUS_RADIUS_LG: f32 = 12.0
+pub const RADIUS_RADIUS_XL: f32 = 16.0
+pub const RADIUS_RADIUS_PILL: f32 = 999.0
+pub const LAYOUT_SIDEBAR_WIDTH: f32 = 280.0
+pub const LAYOUT_CONTENT_MAX: f32 = 1120.0
+pub const LAYOUT_MODAL_WIDTH: f32 = 880.0
+pub const LAYOUT_MODAL_NARROW: f32 = 680.0
+pub const LAYOUT_CONTROL_HEIGHT: f32 = 44.0
+pub const LAYOUT_CONTROL_HEIGHT_SM: f32 = 36.0
+pub const LAYOUT_BADGE_HEIGHT: f32 = 26.0
+pub const LAYOUT_TOUCH_TARGET: f32 = 48.0
+pub const LAYOUT_ICON_TILE_SIZE: f32 = 36.0
+pub const LAYOUT_PROGRESS_HEIGHT: f32 = 2.0
+pub const LAYOUT_SWITCH_WIDTH: f32 = 44.0
+pub const LAYOUT_SWITCH_HEIGHT: f32 = 24.0
+pub const OPACITY_OPACITY_DISABLED: f32 = 0.400
+pub const OPACITY_OPACITY_INACTIVE: f32 = 0.550
+pub const OPACITY_OPACITY_RETIRED: f32 = 0.780
+pub const TYPE_TITLE_PAGE_SIZE: f32 = 32.0
+pub const TYPE_TITLE_PAGE_LINE: f32 = 1.10
+pub const TYPE_TITLE_PAGE_WEIGHT: u64 = 700u64
+pub const TYPE_TITLE_MODAL_SIZE: f32 = 22.0
+pub const TYPE_TITLE_MODAL_LINE: f32 = 1.25
+pub const TYPE_TITLE_MODAL_WEIGHT: u64 = 700u64
+pub const TYPE_TITLE_SECTION_SIZE: f32 = 18.0
+pub const TYPE_TITLE_SECTION_LINE: f32 = 1.30
+pub const TYPE_TITLE_SECTION_WEIGHT: u64 = 700u64
+pub const TYPE_TITLE_ITEM_SIZE: f32 = 16.0
+pub const TYPE_TITLE_ITEM_LINE: f32 = 1.30
+pub const TYPE_TITLE_ITEM_WEIGHT: u64 = 700u64
+pub const TYPE_TITLE_GROUP_SIZE: f32 = 15.0
+pub const TYPE_TITLE_GROUP_LINE: f32 = 1.30
+pub const TYPE_TITLE_GROUP_WEIGHT: u64 = 700u64
+pub const TYPE_BODY_SIZE: f32 = 15.0
+pub const TYPE_BODY_LINE: f32 = 1.50
+pub const TYPE_BODY_WEIGHT: u64 = 400u64
+pub const TYPE_CONTROL_SIZE: f32 = 15.0
+pub const TYPE_CONTROL_LINE: f32 = 1.10
+pub const TYPE_CONTROL_WEIGHT: u64 = 600u64
+pub const TYPE_LABEL_SIZE: f32 = 14.0
+pub const TYPE_LABEL_LINE: f32 = 1.40
+pub const TYPE_LABEL_WEIGHT: u64 = 600u64
+pub const TYPE_CAPTION_SIZE: f32 = 13.0
+pub const TYPE_CAPTION_LINE: f32 = 1.45
+pub const TYPE_CAPTION_WEIGHT: u64 = 500u64
+pub const TYPE_CAPTION_STRONG_SIZE: f32 = 12.0
+pub const TYPE_CAPTION_STRONG_LINE: f32 = 1.20
+pub const TYPE_CAPTION_STRONG_WEIGHT: u64 = 600u64
+pub const TYPE_BODY_SM_SIZE: f32 = 14.0
+pub const TYPE_BODY_SM_LINE: f32 = 1.45
+pub const TYPE_BODY_SM_WEIGHT: u64 = 400u64
+pub const TYPE_CONTROL_SM_SIZE: f32 = 13.0
+pub const TYPE_CONTROL_SM_LINE: f32 = 1.10
+pub const TYPE_CONTROL_SM_WEIGHT: u64 = 600u64
+pub const TYPE_ROW_TITLE_SIZE: f32 = 15.0
+pub const TYPE_ROW_TITLE_LINE: f32 = 1.30
+pub const TYPE_ROW_TITLE_WEIGHT: u64 = 500u64
+pub const TYPE_MICRO_SIZE: f32 = 11.0
+pub const TYPE_MICRO_LINE: f32 = 1.20
+pub const TYPE_MICRO_WEIGHT: u64 = 700u64
+pub const TYPE_OVERLINE_SIZE: f32 = 12.0
+pub const TYPE_OVERLINE_LINE: f32 = 1.20
+pub const TYPE_OVERLINE_WEIGHT: u64 = 700u64
+pub const TYPE_WORDMARK_SIZE: f32 = 16.0
+pub const TYPE_WORDMARK_LINE: f32 = 1.25
+pub const TYPE_WORDMARK_WEIGHT: u64 = 700u64
+pub const TYPE_MONO_SIZE: f32 = 13.0
+pub const TYPE_MONO_LINE: f32 = 1.55
+pub const TYPE_MONO_WEIGHT: u64 = 400u64
+
+pub fn weight_face(weight: u64) -> u8 {
+    if weight >= 700u64 { ui.FACE_BOLD } else if weight >= 600u64 { ui.FACE_SEMIBOLD } else if weight >= 500u64 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+}
+
