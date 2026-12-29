@@ -2,7 +2,7 @@
 # Construit, signe avec le certificat local stable et installe /Applications/Plume.app.
 # Variables facultatives :
 #   PLUME_APP_VERSION=0.1.0        version affichée
-#   PLUME_SIGN_IDENTITY="..."      identité de signature (défaut : Plume Local Code Signing)
+#   PLUME_SIGN_IDENTITY="..."      identité de signature (défaut : Plume Local Code Signing ; "-" = ad hoc pour la CI)
 #   PLUME_NO_INSTALL=1             ne pas copier dans /Applications (laisse dist/Plume.app)
 #   PLUME_APP_DEST=/chemin         autre destination que /Applications/Plume.app
 set -eu
@@ -13,13 +13,16 @@ export PATH="$HOME/.blood/toolchains/v0.0.26:$PATH"
 export BLOOD_TOOLCHAIN_AUTO=1
 
 VERSION=${PLUME_APP_VERSION:-0.1.0}
+VERSION=${VERSION#v}
 IDENTITY=${PLUME_SIGN_IDENTITY:-"Plume Local Code Signing"}
 DEST=${PLUME_APP_DEST:-/Applications/Plume.app}
 
-if ! security find-identity -v -p codesigning | grep -qF "$IDENTITY"; then
-    echo "ECHEC : identité de signature introuvable : $IDENTITY" >&2
-    echo "Créer et importer le certificat local (toujours le même) avant de construire." >&2
-    exit 1
+if [ "$IDENTITY" != "-" ]; then
+    if ! security find-identity -v -p codesigning | grep -qF "$IDENTITY"; then
+        echo "ECHEC : identité de signature introuvable : $IDENTITY" >&2
+        echo "Créer et importer le certificat local (toujours le même) avant de construire." >&2
+        exit 1
+    fi
 fi
 
 echo "== compilation Blood (release) =="
