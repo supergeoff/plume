@@ -424,7 +424,7 @@ fn draw_meeting_detail(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) ne
         v.scroll("speakers-scroll", ui.Box { w: .Fill, h: .Fill, gap: tokens.SPACE_16 }, |mut v| {
             v.col("sp", ui.Box { w: .Fill, gap: tokens.SPACE_8 }, |mut v| {
                 text_line(mut v, "h", "Locuteurs", item_font(), p.foreground)
-                text_line(mut v, "d", "Un nom s'applique à toute la réunion et aux fichiers exportés.", caption_font(), p.muted_foreground)
+                text_line(mut v, "d", "Un nom s'applique à toute la partie de la réunion et aux fichiers exportés.", caption_font(), p.muted_foreground)
             })
             if s.detail_speakers.len() == 0u64 {
                 text_line(mut v, "none", "Aucun locuteur pour le moment.", small_font(), p.muted_foreground)
@@ -531,7 +531,8 @@ fn draw_dictations(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs 
                             }
                         })
                         v.row("acts", ui.Box { gap: tokens.SPACE_4, align: .Center }, |mut v| {
-                            if d.status == "cancelled" || d.is_cancelled || (d.raw_text.is_empty() && d.audio_dir.len() > 0u64) {
+                            let in_flight = d.status == "pending" || d.status == "transcribing" || d.status == "recording"
+                            if d.status == "cancelled" || d.is_cancelled || (!in_flight && d.raw_text.is_empty() && d.audio_dir.len() > 0u64) {
                                 button(mut v, "tr", "Transcrire", ButtonKind.Secondary, th, action_msg("dictation:transcribe:${d.id}"))
                             } else {
                                 icon_button(mut v, "copy", "doc.on.doc", "Copier", th, action_msg("dictation:copy:${d.id}"))

@@ -383,3 +383,61 @@ test "actions renvoi d'une partie ne touche pas les autres" {
         assert s.retries[0].attempt == 2u64
     }
 }
+
+test "actions reprise dictee arretee pendant le nettoyage et import interrompu" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-clean-resume")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation {
+            created_at: 1000u64
+            status: "transcribing"
+            raw_text: "Bonjour."
+            clean_ok: false
+        })
+        let done = insert_dictation(s.db, Dictation {
+            created_at: 1000u64
+            status: "done"
+            raw_text: "Fini."
+            clean_ok: true
+        })
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Import interrompu"
+            created_at: 1000u64
+            status: "importing"
+        })
+        reload_dictations(mut s)
+        reload_meetings(mut s)
+        s.retries.clear()
+        act_schedule_resume(mut s)
+        assert has_retry(s, "dict_clean_resume", did, 0u64)
+        assert !has_retry(s, "dict_clean_resume", done, 0u64)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.halted.len() > 0u64
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+    }
+}
+
+test "actions detail garde le titre en cours de saisie" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-title")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Atelier"
+            created_at: 1798551000u64
+            status: "done"
+        })
+        s.detail_id = mid
+        s.settings.retention_days = 30u64
+        reload_detail(mut s)
+        assert s.edit_title == "Atelier"
+        s.edit_title = "Atelier bis"
+        s.title_dirty_ms = 123u64
+        reload_detail(mut s)
+        assert s.edit_title == "Atelier bis"
+        s.title_dirty_ms = 0u64
+        reload_detail(mut s)
+        assert s.edit_title == "Atelier"
+    }
+}

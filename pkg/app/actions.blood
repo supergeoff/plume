@@ -613,7 +613,7 @@ fn confirm_delete(mut s: AppState) needs { std.sys.Fs } {
 }
 
 fn is_dict_retry_kind(kind: str) -> bool {
-    kind == "dict_send" || kind == "dict_retranscribe"
+    kind == "dict_send" || kind == "dict_retranscribe" || kind == "dict_clean_resume"
 }
 
 fn remove_meeting_retries(mut s: AppState, id: u64) {
@@ -841,7 +841,6 @@ fn on_test_audio(mut s: AppState, line: str) needs { std.sys.Clock, std.sys.Fs }
             s.audio_test_msg = "Réponse illisible du serveur audio"
             s.audio_test_tone = 0u64
             s.audio_connected = false
-            s.audio_test_tone = 0u64
         }
     }
 }
@@ -1284,7 +1283,9 @@ fn act_schedule_resume(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
                 add_retry(mut s, "dict_send", d.id, 0u64, nowm, 0u64)
             }
         } else if d.status == "pending" || d.status == "transcribing" {
-            if d.raw_text.trim().is_empty() && d.has_audio && !d.audio_dir.is_empty() {
+            if !d.raw_text.trim().is_empty() && !d.clean_ok && d.error.is_empty() {
+                add_retry(mut s, "dict_clean_resume", d.id, 0u64, nowm, 0u64)
+            } else if d.raw_text.trim().is_empty() && d.has_audio && !d.audio_dir.is_empty() {
                 add_retry(mut s, "dict_send", d.id, 0u64, nowm, 0u64)
             }
         }
@@ -1294,7 +1295,9 @@ fn act_schedule_resume(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     for i in 0..s.meetings.len() {
         let m = s.meetings[i].clone()
         if m.halted.is_empty() {
-            if m.status == "recording" {
+            if m.status == "importing" {
+                halt_meeting(mut s, m.id, "Import interrompu. Relance l'import du fichier.")
+            } else if m.status == "recording" {
                 finalize_interrupted_meeting(mut s, m.id, nowm)
             } else if m.summary_pending {
                 let upd = Meeting { summary_pending: false, ..m }
@@ -1421,6 +1424,15 @@ fn run_retry(mut s: AppState, item: RetryItem, now: u64) needs { std.sys.Clock, 
         send_dictation_audio(mut s, item.id, item.attempt, now, false, false)
     } else if kind == "dict_retranscribe" {
         send_dictation_audio(mut s, item.id, item.attempt, now, true, false)
+    } else if kind == "dict_clean_resume" {
+        match get_dictation(s.db, item.id) {
+            .Some(d) => {
+                if !d.raw_text.trim().is_empty() && !d.clean_ok {
+                    start_dictation_cleanup(mut s, item.id, d.raw_text.clone(), 0u64, false)
+                }
+            }
+            .None => {}
+        }
     } else if kind == "meeting_send" {
         send_meeting_part(mut s, item.id, item.part, item.attempt, now)
     } else if kind == "meeting_poll" {
@@ -1715,8 +1727,14 @@ fn dict_fail(mut s: AppState, id: u64, message: str) needs { Native, std.sys.Clo
 
 fn dict_halt(mut s: AppState, id: u64, label: str, attempt: u64, immediate: bool) needs { Native, std.sys.Clock, std.sys.Fs } {
     let _ = attempt
-    let _ = immediate
+    let notice = if label.is_empty() { "La dictée n'a pas pu être transcrite." } else { label.clone() }
     dict_fail(mut s, id, label)
+    if immediate {
+        native_notify("dict-${id}-err", "Dictée non transcrite", notice)
+        s.dict_phase = 3u64
+        pill_show(mut s, notice, s.dict_elapsed_ms)
+        s.dict_pill_until_ms = now_ms() + 2600u64
+    }
 }
 
 fn on_dict_stop_cancel(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { Native, std.sys.Clock, std.sys.Fs } {
@@ -2082,7 +2100,7 @@ fn transcribe_saved_dictation(mut s: AppState, id: u64) needs { Native, std.sys.
                 ..d
             })
             reload_dictations(mut s)
-            send_dictation_audio(mut s, id, 0u64, now_ms(), false, false)
+            send_dictation_audio(mut s, id, now_ms(), now_ms(), false, false)
         }
         .None => {}
     }
@@ -2105,7 +2123,7 @@ fn retranscribe_dictation(mut s: AppState, id: u64) needs { Native, std.sys.Cloc
                 ..d
             })
             reload_dictations(mut s)
-            send_dictation_audio(mut s, id, 0u64, now_ms(), true, false)
+            send_dictation_audio(mut s, id, now_ms(), now_ms(), true, false)
         }
         .None => {}
     }
@@ -3280,7 +3298,9 @@ pub fn reload_detail(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     s.detail_segment_parts = parts_of_seg
     s.detail_speakers = spks
     s.detail_parts = parts
-    s.edit_title = m.title.clone()
+    if s.title_dirty_ms == 0u64 {
+        s.edit_title = m.title.clone()
+    }
     s.edit_place = "title"
     let off = offset_minutes()
     if s.settings.retention_days == 0u64 {
