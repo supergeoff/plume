@@ -1277,130 +1277,474 @@ static void handleDetectStop(id rid) {
     respondFields(rid, @{});
 }
 
-#pragma mark - Raccourcis clavier globaux
+#pragma mark - Raccourcis clavier globaux et Échap
 
-static EventHandlerRef gHotKeyHandler;
-static NSMutableDictionary<NSNumber *, NSString *> *gHotKeySlots;
-static NSMutableDictionary<NSString *, NSValue *> *gHotKeyRefs;
-static UInt32 gNextHotKeyID = 1;
+static const int64_t PLUME_EVENT_MAGIC = 0x504C4D45;
 
-static OSStatus hotKeyEventHandler(EventHandlerCallRef nextHandler, EventRef event, void *userData) {
-    (void)nextHandler;
-    (void)userData;
-    EventHotKeyID hk;
-    hk.signature = 0;
-    hk.id = 0;
-    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(hk), NULL, &hk) != noErr) return noErr;
-    NSString *slot = gHotKeySlots[@(hk.id)];
-    if (!slot) return noErr;
-    UInt32 kind = GetEventKind(event);
-    if (kind == kEventHotKeyPressed) {
-        emitEvent(@"hotkey", @{@"slot": slot, @"phase": @"pressed"});
-    } else if (kind == kEventHotKeyReleased) {
-        emitEvent(@"hotkey", @{@"slot": slot, @"phase": @"released"});
-    }
-    return noErr;
+// Le tap clavier unique vit sur son propre fil et protège cet état par gTapLock.
+typedef struct {
+    bool used;
+    UInt32 keyCode;
+    CGKeyCode macKey;
+    UInt32 carbonMods;
+    CGEventFlags cgMods;
+    bool pressed;
+    CGKeyCode pressedKey;
+} PlumeTapBinding;
+
+static NSLock *gTapLock;
+static CFMachPortRef gTap;
+static CFRunLoopSourceRef gTapSource;
+static CFRunLoopRef gTapRunLoop;
+static dispatch_semaphore_t gTapReady;
+static dispatch_semaphore_t gTapStopped;
+static NSThread *gTapThread;
+static PlumeTapBinding gBindings[2];
+static bool gEscapeMonitor;
+static bool gEscapePressed;
+
+static const CGEventFlags kPlumeTapModMask =
+    kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand | kCGEventFlagMaskShift;
+
+static int plumeSlotIndex(NSString *slot) {
+    if ([slot isEqualToString:@"dictation"]) return 0;
+    if ([slot isEqualToString:@"meeting"]) return 1;
+    return -1;
 }
 
-static void ensureHotKeyHandler(void) {
-    if (gHotKeyHandler) return;
-    gHotKeySlots = [NSMutableDictionary dictionary];
-    gHotKeyRefs = [NSMutableDictionary dictionary];
-    EventTypeSpec types[2] = {
-        { kEventClassKeyboard, kEventHotKeyPressed },
-        { kEventClassKeyboard, kEventHotKeyReleased },
-    };
-    InstallEventHandler(GetApplicationEventTarget(), hotKeyEventHandler, 2, types, NULL, &gHotKeyHandler);
+// Codes virtuels Carbon courants ; sous macOS, le code clavier CGEvent partage les mêmes
+// codes physiques ANSI que Carbon pour les touches constantes (49 Espace, 15 R, etc.).
+static BOOL plumeCarbonKeySupported(UInt32 kc) {
+    if (kc <= 50) return YES;
+    switch (kc) {
+        case 51: case 53:
+        case 64: case 65: case 67: case 69: case 71: case 72: case 73: case 74:
+        case 75: case 76: case 78: case 79: case 80: case 81: case 82: case 83:
+        case 84: case 85: case 86: case 87: case 88: case 89: case 90: case 91:
+        case 92: case 93: case 94: case 95: case 96: case 97: case 98: case 99:
+        case 100: case 101: case 102: case 103: case 104: case 105: case 106: case 107:
+        case 109: case 111: case 113: case 114: case 115: case 116: case 117: case 118:
+        case 119: case 120: case 121: case 122: case 123: case 124: case 125: case 126:
+            return YES;
+        default:
+            return NO;
+    }
 }
 
-static void unregisterHotKeyForSlot(NSString *slot) {
-    NSValue *v = gHotKeyRefs[slot];
-    if (v) {
-        EventHotKeyRef ref = (EventHotKeyRef)v.pointerValue;
-        if (ref) UnregisterEventHotKey(ref);
-        [gHotKeyRefs removeObjectForKey:slot];
-        NSArray *keys = [gHotKeySlots allKeysForObject:slot];
-        [gHotKeySlots removeObjectsForKeys:keys];
+static CGKeyCode plumePhysicalKeyForCarbon(UInt32 kc) {
+    return plumeCarbonKeySupported(kc) ? (CGKeyCode)kc : (CGKeyCode)0xFFFF;
+}
+
+static CGEventFlags plumeCGFlagsFromCarbon(UInt32 carbon) {
+    CGEventFlags flags = 0;
+    if (carbon & 4096u) flags |= kCGEventFlagMaskControl;
+    if (carbon & 2048u) flags |= kCGEventFlagMaskAlternate;
+    if (carbon & 256u) flags |= kCGEventFlagMaskCommand;
+    if (carbon & 512u) flags |= kCGEventFlagMaskShift;
+    return flags;
+}
+
+static UInt32 plumeCarbonModsFromSystem(UInt32 raw) {
+    UInt32 carbon = 0;
+    if (raw & (1u << 20)) carbon |= 256u;  // NSEvent Command
+    if (raw & (1u << 17)) carbon |= 512u;  // NSEvent Shift
+    if (raw & (1u << 19)) carbon |= 2048u; // NSEvent Option
+    if (raw & (1u << 18)) carbon |= 4096u; // NSEvent Control
+    if (carbon == 0) {
+        if (raw & 256u) carbon |= 256u;
+        if (raw & 512u) carbon |= 512u;
+        if (raw & 2048u) carbon |= 2048u;
+        if (raw & 4096u) carbon |= 4096u;
     }
+    return carbon;
+}
+
+static BOOL plumeSystemHotkeyConflict(UInt32 keyCode, UInt32 carbonMods) {
+    CFPropertyListRef pref = CFPreferencesCopyAppValue(CFSTR("AppleSymbolicHotKeys"), CFSTR("com.apple.symbolichotkeys"));
+    if (pref) {
+        if (CFGetTypeID(pref) == CFDictionaryGetTypeID()) {
+            NSDictionary *hotkeys = (__bridge_transfer NSDictionary *)pref;
+            for (id entryKey in hotkeys) {
+                id entry = hotkeys[entryKey];
+                if (![entry isKindOfClass:[NSDictionary class]]) continue;
+                id enabled = entry[@"enabled"];
+                if (![enabled isKindOfClass:[NSNumber class]] || ![(NSNumber *)enabled boolValue]) continue;
+                id value = entry[@"value"];
+                if (![value isKindOfClass:[NSDictionary class]]) continue;
+                id parameters = value[@"parameters"];
+                if (![parameters isKindOfClass:[NSArray class]] || [(NSArray *)parameters count] < 3) continue;
+                NSArray *params = (NSArray *)parameters;
+                if (![params[1] isKindOfClass:[NSNumber class]] || ![params[2] isKindOfClass:[NSNumber class]]) continue;
+                UInt32 sysKey = [(NSNumber *)params[1] unsignedIntValue];
+                UInt32 sysMods = plumeCarbonModsFromSystem([(NSNumber *)params[2] unsignedIntValue]);
+                if (sysKey == keyCode && sysMods == carbonMods) return YES;
+            }
+        } else {
+            CFRelease(pref);
+        }
+    }
+    static UInt32 tempCounter = 1;
+    EventHotKeyID hkid;
+    hkid.signature = 'PLUM';
+    hkid.id = 0x7F000000u | (tempCounter++ & 0xFFFFu);
+    EventHotKeyRef ref = NULL;
+    OSStatus st = RegisterEventHotKey(keyCode, carbonMods, hkid, GetApplicationEventTarget(), 0, &ref);
+    if (st != noErr || !ref) return YES;
+    UnregisterEventHotKey(ref);
+    return NO;
+}
+
+static void plumeTapThreadMain(void);
+
+static BOOL startPlumeTap(void) {
+    [gTapLock lock];
+    if (gTap != NULL) {
+        [gTapLock unlock];
+        return YES;
+    }
+    if (!AXIsProcessTrusted()) {
+        [gTapLock unlock];
+        return NO;
+    }
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
+    gTapReady = ready;
+    gTapStopped = stopped;
+    gBindings[0].pressed = false;
+    gBindings[1].pressed = false;
+    gEscapePressed = false;
+    NSThread *thread = [[NSThread alloc] initWithBlock:^{
+        plumeTapThreadMain();
+    }];
+    thread.name = @"plume-tap";
+    gTapThread = thread;
+    [gTapLock unlock];
+
+    [thread start];
+    dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    [gTapLock lock];
+    BOOL ok = (gTap != NULL);
+    [gTapLock unlock];
+    return ok;
+}
+
+static void stopPlumeTapNow(void) {
+    dispatch_semaphore_t stopped = nil;
+    [gTapLock lock];
+    if (gTapRunLoop != NULL) {
+        CFRunLoopStop(gTapRunLoop);
+        stopped = gTapStopped;
+    }
+    [gTapLock unlock];
+    if (stopped) {
+        dispatch_semaphore_wait(stopped, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+    }
+}
+
+static void stopPlumeTapIfIdle(void) {
+    [gTapLock lock];
+    bool needed = gBindings[0].used || gBindings[1].used || gEscapeMonitor;
+    [gTapLock unlock];
+    if (!needed) stopPlumeTapNow();
+}
+
+static CGEventRef plumeTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef ev, void *refcon) {
+    (void)proxy;
+    (void)refcon;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        [gTapLock lock];
+        CFMachPortRef tap = gTap;
+        gBindings[0].pressed = false;
+        gBindings[1].pressed = false;
+        gEscapePressed = false;
+        [gTapLock unlock];
+        if (tap) CGEventTapEnable(tap, true);
+        return ev;
+    }
+    if (type != kCGEventKeyDown && type != kCGEventKeyUp) return ev;
+    if (ev == NULL) return ev;
+    if (CGEventGetIntegerValueField(ev, kCGEventSourceUserData) == PLUME_EVENT_MAGIC) return ev;
+    pid_t sourcePid = (pid_t)CGEventGetIntegerValueField(ev, kCGEventSourceUnixProcessID);
+    if (sourcePid == getpid()) return ev;
+
+    CGKeyCode keycode = (CGKeyCode)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
+    CGEventFlags physical = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kPlumeTapModMask;
+    CGEventFlags eventMods = CGEventGetFlags(ev) & kPlumeTapModMask;
+    CGEventFlags mods = physical | eventMods;
+    BOOL nakedEscape = (mods & kPlumeTapModMask) == 0;
+    BOOL repeat = CGEventGetIntegerValueField(ev, kCGKeyboardEventAutorepeat) != 0;
+
+    BOOL consume = NO;
+    BOOL emitEscapeDown = NO;
+    BOOL emitEscapeUp = NO;
+    int hotkeyIndex = -1;
+    BOOL hotkeyPressed = NO;
+
+    [gTapLock lock];
+    if (type == kCGEventKeyDown) {
+        if (keycode == 53 && nakedEscape) {
+            if (gEscapeMonitor) {
+                if (!gEscapePressed && !repeat) {
+                    gEscapePressed = true;
+                    emitEscapeDown = YES;
+                    consume = YES;
+                } else if (gEscapePressed || repeat) {
+                    consume = YES;
+                }
+            }
+        }
+        if (!consume) {
+            for (int i = 0; i < 2; i++) {
+                PlumeTapBinding *b = &gBindings[i];
+                if (!b->used || keycode != b->macKey) continue;
+                if (b->pressed) {
+                    consume = YES;
+                    break;
+                }
+                if (repeat) continue;
+                if (mods == b->cgMods) {
+                    b->pressed = true;
+                    b->pressedKey = keycode;
+                    hotkeyIndex = i;
+                    hotkeyPressed = YES;
+                    consume = YES;
+                    break;
+                }
+            }
+        }
+    } else {
+        if (keycode == 53 && gEscapePressed) {
+            gEscapePressed = false;
+            emitEscapeUp = YES;
+            consume = YES;
+        } else {
+            for (int i = 0; i < 2; i++) {
+                PlumeTapBinding *b = &gBindings[i];
+                if (b->used && b->pressed && b->pressedKey == keycode) {
+                    b->pressed = false;
+                    hotkeyIndex = i;
+                    hotkeyPressed = NO;
+                    consume = YES;
+                    break;
+                }
+            }
+        }
+    }
+    [gTapLock unlock];
+
+    if (emitEscapeDown) emitEvent(@"escape", @{@"pressed": @YES, @"repeat": @NO});
+    else if (emitEscapeUp) emitEvent(@"escape", @{@"pressed": @NO, @"repeat": @NO});
+    if (hotkeyIndex >= 0) {
+        NSString *slot = hotkeyIndex == 0 ? @"dictation" : @"meeting";
+        emitEvent(@"hotkey", @{@"slot": slot, @"phase": hotkeyPressed ? @"pressed" : @"released", @"repeat": @NO});
+    }
+    return consume ? NULL : ev;
+}
+
+static void plumeTapThreadMain(void) {
+    @autoreleasepool {
+        CFRunLoopRef rl = CFRunLoopGetCurrent();
+        // kCGEventTapDisabledByTimeout et kCGEventTapDisabledByUserInput ne sont pas des bits de
+        // masque (valeurs sentinelles) : le tap les reçoit toujours dans le callback.
+        CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
+                           CGEventMaskBit(kCGEventFlagsChanged);
+        CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
+                                             kCGEventTapOptionDefault, mask,
+                                             plumeTapCallback, NULL);
+        CFRunLoopSourceRef source = tap ? CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) : NULL;
+        if (!tap || !source) {
+            if (source) CFRelease(source);
+            if (tap) CFRelease(tap);
+            dispatch_semaphore_t ready = nil;
+            [gTapLock lock];
+            gTapThread = nil;
+            ready = gTapReady;
+            [gTapLock unlock];
+            if (ready) dispatch_semaphore_signal(ready);
+            return;
+        }
+        dispatch_semaphore_t ready = nil;
+        [gTapLock lock];
+        gTap = tap;
+        gTapSource = source;
+        gTapRunLoop = (CFRunLoopRef)CFRetain(rl);
+        ready = gTapReady;
+        [gTapLock unlock];
+
+        CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
+        CGEventTapEnable(tap, true);
+        if (ready) dispatch_semaphore_signal(ready);
+        CFRunLoopRun();
+
+        [gTapLock lock];
+        CFMachPortRef tapOut = gTap;
+        CFRunLoopSourceRef sourceOut = gTapSource;
+        CFRunLoopRef runLoopOut = gTapRunLoop;
+        dispatch_semaphore_t stopped = gTapStopped;
+        gTap = NULL;
+        gTapSource = NULL;
+        gTapRunLoop = NULL;
+        gTapThread = nil;
+        gBindings[0].pressed = false;
+        gBindings[1].pressed = false;
+        gEscapePressed = false;
+        [gTapLock unlock];
+
+        if (sourceOut) CFRunLoopRemoveSource(rl, sourceOut, kCFRunLoopCommonModes);
+        if (tapOut) {
+            CGEventTapEnable(tapOut, false);
+            CFMachPortInvalidate(tapOut);
+            CFRelease(tapOut);
+        }
+        if (sourceOut) CFRelease(sourceOut);
+        if (runLoopOut) CFRelease(runLoopOut);
+        if (stopped) dispatch_semaphore_signal(stopped);
+    }
+}
+
+static void respondAccessibilityError(id rid, BOOL escapeFields, BOOL accessibility) {
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"id"] = rid ?: [NSNull null];
+    d[@"ok"] = @NO;
+    d[@"error"] = @"accessibility";
+    d[@"message"] = @"Autorise l'accessibilité pour utiliser le raccourci global.";
+    if (escapeFields) {
+        d[@"enabled"] = @NO;
+        d[@"accessibility"] = @(accessibility);
+        d[@"global"] = @NO;
+    }
+    sendJSONObject(d);
 }
 
 static void handleHotKeyRegister(NSDictionary *req, id rid) {
     NSString *slot = strArg(req, @"slot");
-    if (![slot isEqualToString:@"dictation"] && ![slot isEqualToString:@"meeting"]) {
+    int idx = plumeSlotIndex(slot);
+    if (idx < 0) {
         respondError(rid, @"bad_request", @"slot invalide");
         return;
     }
-    UInt32 keyCode = (UInt32)numArg(req, @"key_code", 0);
-    UInt32 modifiers = (UInt32)numArg(req, @"modifiers", 0);
-    ensureHotKeyHandler();
-    unregisterHotKeyForSlot(slot);
-    UInt32 hkID = gNextHotKeyID++;
-    EventHotKeyID hkid;
-    hkid.signature = 'PLUM';
-    hkid.id = hkID;
-    EventHotKeyRef ref = NULL;
-    OSStatus st = RegisterEventHotKey(keyCode, modifiers, hkid, GetApplicationEventTarget(), 0, &ref);
-    if (st != noErr || !ref) {
-        if (st == eventHotKeyExistsErr) {
-            respondError(rid, @"hotkey_taken", @"Ce raccourci est déjà utilisé par le système");
-        } else {
-            respondError(rid, @"hotkey_failed", [NSString stringWithFormat:@"Enregistrement du raccourci impossible (OSStatus %d)", (int)st]);
-        }
+    id keyObj = req[@"key_code"];
+    id modObj = req[@"modifiers"];
+    if (![keyObj isKindOfClass:[NSNumber class]] || ![modObj isKindOfClass:[NSNumber class]]) {
+        respondError(rid, @"hotkey_failed", @"Touche non prise en charge");
         return;
     }
-    gHotKeySlots[@(hkID)] = slot;
-    gHotKeyRefs[slot] = [NSValue valueWithPointer:ref];
-    respondFields(rid, @{});
+    double keyValue = [(NSNumber *)keyObj doubleValue];
+    double modValue = [(NSNumber *)modObj doubleValue];
+    if (keyValue < 0 || keyValue > 4294967295.0 || keyValue != floor(keyValue)) {
+        respondError(rid, @"hotkey_failed", @"Touche non prise en charge");
+        return;
+    }
+    UInt32 keyCode = (UInt32)keyValue;
+    CGKeyCode macKey = plumePhysicalKeyForCarbon(keyCode);
+    if (macKey == 0xFFFF) {
+        respondError(rid, @"hotkey_failed", @"Touche non prise en charge");
+        return;
+    }
+    if (modValue < 0 || modValue > 4294967295.0 || modValue != floor(modValue)) {
+        respondError(rid, @"hotkey_failed", @"Un modificateur est requis");
+        return;
+    }
+    UInt32 carbonMods = (UInt32)modValue & (256u | 512u | 2048u | 4096u);
+    if (carbonMods == 0) {
+        respondError(rid, @"hotkey_failed", @"Un modificateur est requis");
+        return;
+    }
+    if (!AXIsProcessTrusted()) {
+        respondAccessibilityError(rid, NO, NO);
+        return;
+    }
+
+    int other = idx == 0 ? 1 : 0;
+    BOOL conflict = NO;
+    [gTapLock lock];
+    if (gBindings[other].used && gBindings[other].keyCode == keyCode && gBindings[other].carbonMods == carbonMods) {
+        conflict = YES;
+    }
+    [gTapLock unlock];
+    if (conflict) {
+        NSString *otherName = other == 0 ? @"la dictée" : @"les réunions";
+        respondError(rid, @"hotkey_conflict", [NSString stringWithFormat:@"Ce raccourci est déjà utilisé pour %@.", otherName]);
+        return;
+    }
+    if (plumeSystemHotkeyConflict(keyCode, carbonMods)) {
+        respondError(rid, @"hotkey_taken", @"Ce raccourci est déjà utilisé par le système.");
+        return;
+    }
+    if (!startPlumeTap()) {
+        if (!AXIsProcessTrusted()) respondAccessibilityError(rid, NO, NO);
+        else respondError(rid, @"hotkey_failed", @"Service des raccourcis indisponible");
+        return;
+    }
+
+    CGEventFlags cgMods = plumeCGFlagsFromCarbon(carbonMods);
+    [gTapLock lock];
+    PlumeTapBinding *b = &gBindings[idx];
+    b->used = true;
+    b->keyCode = keyCode;
+    b->macKey = macKey;
+    b->carbonMods = carbonMods;
+    b->cgMods = cgMods;
+    b->pressed = false;
+    b->pressedKey = 0;
+    [gTapLock unlock];
+    respondFields(rid, @{@"slot": slot, @"key_code": @(keyCode), @"modifiers": @(carbonMods)});
 }
 
 static void handleHotKeyUnregister(NSDictionary *req, id rid) {
     NSString *slot = strArg(req, @"slot");
     if (!slot.length) { respondError(rid, @"bad_request", @"slot requis"); return; }
-    unregisterHotKeyForSlot(slot);
+    int idx = plumeSlotIndex(slot);
+    if (idx >= 0) {
+        [gTapLock lock];
+        memset(&gBindings[idx], 0, sizeof(gBindings[idx]));
+        [gTapLock unlock];
+    }
+    stopPlumeTapIfIdle();
     respondFields(rid, @{});
 }
-
-#pragma mark - Surveillance d'Échap
-
-static id gLocalEscMonitor;
-static id gGlobalEscMonitor;
 
 static void handleEscapeMonitor(NSDictionary *req, id rid) {
     BOOL enabled = boolArg(req, @"enabled", NO);
     if (enabled) {
-        if (!gLocalEscMonitor) {
-            gLocalEscMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
-                if (event.keyCode == 53) {
-                    emitEvent(@"escape", @{});
-                    return nil;
-                }
-                return event;
-            }];
+        if (!AXIsProcessTrusted()) {
+            [gTapLock lock];
+            gEscapeMonitor = false;
+            [gTapLock unlock];
+            stopPlumeTapIfIdle();
+            respondAccessibilityError(rid, YES, NO);
+            return;
         }
-        if (!gGlobalEscMonitor) {
-            gGlobalEscMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^(NSEvent *event) {
-                if (event.keyCode == 53) {
-                    emitEvent(@"escape", @{});
-                }
-            }];
+        [gTapLock lock];
+        gEscapeMonitor = true;
+        [gTapLock unlock];
+        if (!startPlumeTap()) {
+            [gTapLock lock];
+            gEscapeMonitor = false;
+            [gTapLock unlock];
+            stopPlumeTapIfIdle();
+            respondAccessibilityError(rid, YES, AXIsProcessTrusted());
+            return;
         }
     } else {
-        if (gLocalEscMonitor) {
-            [NSEvent removeMonitor:gLocalEscMonitor];
-            gLocalEscMonitor = nil;
-        }
-        if (gGlobalEscMonitor) {
-            [NSEvent removeMonitor:gGlobalEscMonitor];
-            gGlobalEscMonitor = nil;
-        }
+        [gTapLock lock];
+        gEscapeMonitor = false;
+        [gTapLock unlock];
+        stopPlumeTapIfIdle();
     }
     BOOL ax = AXIsProcessTrusted();
-    respondFields(rid, @{@"enabled": @(enabled), @"accessibility": @(ax), @"global": @(gGlobalEscMonitor != nil)});
+    bool active = false;
+    bool tapRunning = false;
+    [gTapLock lock];
+    active = gEscapeMonitor;
+    tapRunning = (gTap != NULL);
+    [gTapLock unlock];
+    BOOL global = active && tapRunning;
+    respondFields(rid, @{@"enabled": @(active), @"accessibility": @(ax), @"global": @(global)});
 }
 
 #pragma mark - Presse-papiers et collage
 
-static const int64_t PLUME_EVENT_MAGIC = 0x504C4D45;
 static const NSUInteger kPlumeMaxPasteBytes = 16u * 1024u * 1024u;
 static dispatch_queue_t gPasteQueue;
 
@@ -2085,11 +2429,11 @@ static void startStdinReader(void) {
                     }
                 }
             } else if (n == 0) {
-                dispatch_async(dispatch_get_main_queue(), ^{ exit(0); });
+                dispatch_async(dispatch_get_main_queue(), ^{ stopPlumeTapNow(); exit(0); });
                 break;
             } else {
                 if (errno == EINTR) continue;
-                dispatch_async(dispatch_get_main_queue(), ^{ exit(0); });
+                dispatch_async(dispatch_get_main_queue(), ^{ stopPlumeTapNow(); exit(0); });
                 break;
             }
         }
@@ -2104,6 +2448,7 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
         gOutLock = [[NSLock alloc] init];
+        gTapLock = [[NSLock alloc] init];
         gRecorder = [[PlumeRecorder alloc] init];
         gPasteQueue = dispatch_queue_create("plume.paste", DISPATCH_QUEUE_SERIAL);
 
