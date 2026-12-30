@@ -176,7 +176,6 @@ typedef struct ClipFormats {
 
 static ClipFormats g_clip_formats;
 static bool g_clip_formats_ready = false;
-static SRWLOCK g_paste_lock = SRWLOCK_INIT;
 
 static void ensure_clip_formats(void) {
     if (g_clip_formats_ready) {
@@ -512,7 +511,7 @@ static bool inject_ctrl_v(void) {
     return sent == (UINT)(sizeof(in) / sizeof(in[0]));
 }
 
-static void paste_text_locked(const JVal *req) {
+static void paste_text(const JVal *req) {
     const char *text = json_obj_str(req, "text");
     if (text == NULL) {
         respond_error(req, "bad_request", "text requis");
@@ -612,7 +611,5 @@ static void paste_text_locked(const JVal *req) {
 }
 
 void ui_paste_text_handle(const JVal *req) {
-    AcquireSRWLockExclusive(&g_paste_lock);
-    paste_text_locked(req);
-    ReleaseSRWLockExclusive(&g_paste_lock);
+    paste_text(req);
 }

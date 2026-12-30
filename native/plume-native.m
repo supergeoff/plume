@@ -3002,7 +3002,9 @@ static void respondPasteResult(id rid, BOOL pasted, NSString *reason, BOOL resto
 static void handleTargetCapture(id rid) {
     NSRunningApplication *front = [NSWorkspace sharedWorkspace].frontmostApplication;
     pid_t myPid = [[NSRunningApplication currentApplication] processIdentifier];
-    if (!front || front.processIdentifier == myPid) {
+    pid_t parentPid = getppid();
+    if (!front || front.processIdentifier == myPid ||
+        (parentPid > 0 && front.processIdentifier == parentPid)) {
         respondError(rid, @"no_target", @"Aucune application active.");
         return;
     }

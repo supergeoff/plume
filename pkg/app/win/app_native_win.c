@@ -44,6 +44,8 @@
 #define WM_PLUME_CAPTURE (WM_APP + 4)
 #define WM_PLUME_TOAST (WM_APP + 5)
 #define WM_PLUME_TOAST_CLOSE (WM_APP + 6)
+#define WM_PLUME_STATUS (WM_APP + 7)
+#define WM_PLUME_BALLOON (WM_APP + 8)
 
 #define TRAY_ICON_ID 1u
 #define TIMER_TRAY_TEMP 1u
@@ -157,19 +159,35 @@ static char *plume_wide_to_utf8(const wchar_t *w) {
     return out;
 }
 
+static char *plume_dup_str(const char *s) {
+    if (s == NULL) {
+        s = "";
+    }
+    size_t len = strlen(s);
+    char *out = (char *)malloc(len + 1u);
+    if (out != NULL) {
+        memcpy(out, s, len + 1u);
+    }
+    return out;
+}
+
 // --- État du module ---
 
+static INIT_ONCE g_tray_once = INIT_ONCE_STATIC_INIT;
+
+// État partagé entre les fils Blood et le fil tray : protégé par g_lock.
 static HWND g_tray_hwnd = NULL;
 static HANDLE g_tray_ready = NULL;
-static BOOL g_tray_started = FALSE;
-static BOOL g_tray_added = FALSE;
-static BOOL g_tray_wanted = FALSE;
-static HICON g_tray_icon = NULL;
-static HICON g_overlay_icon = NULL;
 static BOOL g_recording = FALSE;
 static char g_duration[64] = "";
 static int g_status_state = 0;
 static int32_t g_notif_status = 2;
+
+// État possédé par le fil tray, jamais touché directement par les autres fils.
+static BOOL g_tray_added = FALSE;
+static BOOL g_tray_wanted = FALSE;
+static HICON g_tray_icon = NULL;
+static HICON g_overlay_icon = NULL;
 static char g_balloon_ident[256] = "";
 
 static BOOL g_capture = FALSE;
@@ -180,6 +198,15 @@ static int g_pin_width = 0;
 static int g_pin_height = 0;
 
 static ITaskbarList3 *g_taskbar = NULL;
+
+static BOOL plume_post_to_tray(UINT msg, WPARAM wparam, LPARAM lparam) {
+    plume_locks();
+    EnterCriticalSection(&g_lock);
+    HWND hwnd = g_tray_hwnd;
+    BOOL ok = hwnd != NULL ? PostMessageW(hwnd, msg, wparam, lparam) : FALSE;
+    LeaveCriticalSection(&g_lock);
+    return ok;
+}
 
 // --- Fenêtre principale de Blood ---
 
@@ -299,10 +326,26 @@ static HICON plume_make_red_dot_icon(void) {
 
 // --- Zone de notification ---
 
-static void plume_tray_fill(NOTIFYICONDATAW *nid) {
+typedef struct BalloonMsg {
+    char *ident;
+    char *title;
+    char *body;
+} BalloonMsg;
+
+static void plume_balloon_msg_free(BalloonMsg *m) {
+    if (m == NULL) {
+        return;
+    }
+    free(m->ident);
+    free(m->title);
+    free(m->body);
+    free(m);
+}
+
+static void plume_tray_fill(NOTIFYICONDATAW *nid, HWND hwnd) {
     memset(nid, 0, sizeof(*nid));
     nid->cbSize = sizeof(*nid);
-    nid->hWnd = g_tray_hwnd;
+    nid->hWnd = hwnd;
     nid->uID = TRAY_ICON_ID;
     nid->uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid->uCallbackMessage = WM_PLUME_TRAY;
@@ -310,8 +353,8 @@ static void plume_tray_fill(NOTIFYICONDATAW *nid) {
     wcscpy_s(nid->szTip, sizeof(nid->szTip) / sizeof(nid->szTip[0]), L"Plume");
 }
 
-static void plume_tray_add_if_needed(void) {
-    if (g_tray_hwnd == NULL || g_tray_added) {
+static void plume_tray_add_if_needed(HWND hwnd) {
+    if (hwnd == NULL || g_tray_added) {
         return;
     }
     if (g_tray_icon == NULL) {
@@ -322,42 +365,39 @@ static void plume_tray_add_if_needed(void) {
         }
     }
     NOTIFYICONDATAW nid;
-    plume_tray_fill(&nid);
+    plume_tray_fill(&nid, hwnd);
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
         g_tray_added = TRUE;
     }
 }
 
-static void plume_tray_remove(void) {
-    if (g_tray_hwnd == NULL || !g_tray_added) {
+static void plume_tray_remove(HWND hwnd) {
+    if (hwnd == NULL || !g_tray_added) {
         return;
     }
     NOTIFYICONDATAW nid;
     memset(&nid, 0, sizeof(nid));
     nid.cbSize = sizeof(nid);
-    nid.hWnd = g_tray_hwnd;
+    nid.hWnd = hwnd;
     nid.uID = TRAY_ICON_ID;
     Shell_NotifyIconW(NIM_DELETE, &nid);
     g_tray_added = FALSE;
 }
 
-static void plume_show_balloon(const char *ident, const char *title, const char *body) {
-    plume_locks();
-    EnterCriticalSection(&g_lock);
+static void plume_show_balloon_on_tray(HWND hwnd, const char *ident, const char *title, const char *body) {
+    if (hwnd == NULL) {
+        return;
+    }
     if (ident != NULL) {
         snprintf(g_balloon_ident, sizeof(g_balloon_ident), "%s", ident);
     } else {
         g_balloon_ident[0] = '\0';
     }
-    LeaveCriticalSection(&g_lock);
-    if (g_tray_hwnd == NULL) {
-        return;
-    }
     wchar_t *wt = plume_utf8_to_wide(title != NULL ? title : "Plume");
     wchar_t *wb = plume_utf8_to_wide(body != NULL ? body : "");
-    plume_tray_add_if_needed();
+    plume_tray_add_if_needed(hwnd);
     NOTIFYICONDATAW nid;
-    plume_tray_fill(&nid);
+    plume_tray_fill(&nid, hwnd);
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = NIIF_INFO;
     if (wt != NULL) {
@@ -370,7 +410,24 @@ static void plume_show_balloon(const char *ident, const char *title, const char 
     free(wt);
     free(wb);
     if (!g_tray_wanted) {
-        SetTimer(g_tray_hwnd, TIMER_TRAY_TEMP, 8000, NULL);
+        SetTimer(hwnd, TIMER_TRAY_TEMP, 8000, NULL);
+    }
+}
+
+static void plume_show_balloon(const char *ident, const char *title, const char *body) {
+    BalloonMsg *m = (BalloonMsg *)calloc(1u, sizeof(BalloonMsg));
+    if (m == NULL) {
+        return;
+    }
+    m->ident = plume_dup_str(ident != NULL ? ident : "");
+    m->title = plume_dup_str(title != NULL ? title : "Plume");
+    m->body = plume_dup_str(body != NULL ? body : "");
+    if (m->ident == NULL || m->title == NULL || m->body == NULL) {
+        plume_balloon_msg_free(m);
+        return;
+    }
+    if (!plume_post_to_tray(WM_PLUME_BALLOON, 0, (LPARAM)m)) {
+        plume_balloon_msg_free(m);
     }
 }
 
@@ -401,18 +458,6 @@ typedef struct ToastMsg {
 static Toast *g_toasts = NULL;
 static HBRUSH g_toast_brush = NULL;
 static BOOL g_toast_class_registered = FALSE;
-
-static char *plume_dup_str(const char *s) {
-    if (s == NULL) {
-        s = "";
-    }
-    size_t len = strlen(s);
-    char *out = (char *)malloc(len + 1u);
-    if (out != NULL) {
-        memcpy(out, s, len + 1u);
-    }
-    return out;
-}
 
 static void plume_toast_msg_free(ToastMsg *m) {
     if (m == NULL) {
@@ -760,7 +805,7 @@ static void plume_toast_destroy_ident(const char *ident) {
     }
 }
 
-static void plume_toast_handle_message(ToastMsg *m) {
+static void plume_toast_handle_message(HWND hwnd, ToastMsg *m) {
     if (m == NULL) {
         return;
     }
@@ -769,7 +814,7 @@ static void plume_toast_handle_message(ToastMsg *m) {
         plume_toast_destroy_ident(ident);
         Toast *t = plume_toast_create(ident, m->title, m->body);
         if (t == NULL) {
-            plume_show_balloon(ident, m->title, m->body);
+            plume_show_balloon_on_tray(hwnd, ident, m->title, m->body);
         }
     } else if (m->kind == 1) {
         plume_toast_destroy_ident(ident);
@@ -784,9 +829,6 @@ static void plume_toast_destroy_all(void) {
 }
 
 static BOOL plume_toast_post(int kind, const char *ident, const char *title, const char *body) {
-    if (g_tray_hwnd == NULL) {
-        return FALSE;
-    }
     ToastMsg *m = (ToastMsg *)calloc(1u, sizeof(ToastMsg));
     if (m == NULL) {
         return FALSE;
@@ -799,14 +841,14 @@ static BOOL plume_toast_post(int kind, const char *ident, const char *title, con
         plume_toast_msg_free(m);
         return FALSE;
     }
-    if (!PostMessageW(g_tray_hwnd, WM_PLUME_TOAST, 0, (LPARAM)m)) {
+    if (!plume_post_to_tray(WM_PLUME_TOAST, 0, (LPARAM)m)) {
         plume_toast_msg_free(m);
         return FALSE;
     }
     return TRUE;
 }
 
-static void plume_show_menu(void) {
+static void plume_show_menu(HWND hwnd) {
     BOOL recording = FALSE;
     char duration[64] = "";
     plume_locks();
@@ -839,8 +881,8 @@ static void plume_show_menu(void) {
 
     POINT pt;
     GetCursorPos(&pt);
-    SetForegroundWindow(g_tray_hwnd);
-    int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, g_tray_hwnd, NULL);
+    SetForegroundWindow(hwnd);
+    int cmd = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, NULL);
     if (cmd == CMD_DICTATE) {
         plume_push_action("dock:dictate");
     } else if (cmd == CMD_TOGGLE_MEETING) {
@@ -1044,6 +1086,15 @@ static BOOL plume_apply_pin(void) {
 
 // --- Fenêtre cachée et boucle de messages ---
 
+static void plume_clear_tray_hwnd(HWND hwnd) {
+    plume_locks();
+    EnterCriticalSection(&g_lock);
+    if (g_tray_hwnd == hwnd) {
+        g_tray_hwnd = NULL;
+    }
+    LeaveCriticalSection(&g_lock);
+}
+
 static LRESULT CALLBACK plume_tray_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
         case WM_PLUME_TRAY: {
@@ -1058,19 +1109,35 @@ static LRESULT CALLBACK plume_tray_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                     SetForegroundWindow(main);
                 }
             } else if (event == WM_RBUTTONUP || event == WM_CONTEXTMENU) {
-                plume_show_menu();
+                plume_show_menu(hwnd);
             } else if (event == NIN_BALLOONUSERCLICK) {
                 char ident[256];
-                plume_locks();
-                EnterCriticalSection(&g_lock);
                 snprintf(ident, sizeof(ident), "%s", g_balloon_ident);
                 g_balloon_ident[0] = '\0';
-                LeaveCriticalSection(&g_lock);
                 if (ident[0] != '\0') {
                     char action[300];
                     snprintf(action, sizeof(action), "notif:%s:click", ident);
                     plume_push_action(action);
                 }
+            }
+            return 0;
+        }
+        case WM_PLUME_STATUS: {
+            BOOL want = wparam != 0;
+            g_tray_wanted = want;
+            if (want) {
+                plume_tray_add_if_needed(hwnd);
+                KillTimer(hwnd, TIMER_TRAY_TEMP);
+            } else {
+                plume_tray_remove(hwnd);
+            }
+            return 0;
+        }
+        case WM_PLUME_BALLOON: {
+            BalloonMsg *m = (BalloonMsg *)lparam;
+            if (m != NULL) {
+                plume_show_balloon_on_tray(hwnd, m->ident, m->title, m->body);
+                plume_balloon_msg_free(m);
             }
             return 0;
         }
@@ -1091,12 +1158,17 @@ static LRESULT CALLBACK plume_tray_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             plume_update_taskbar_overlay();
             return 0;
         case WM_PLUME_PIN:
+            if (wparam > 0 && lparam > 0) {
+                g_pin_width = (int)wparam;
+                g_pin_height = (int)lparam;
+                g_pin_pending = TRUE;
+            }
             if (!plume_apply_pin()) {
                 SetTimer(hwnd, TIMER_PIN, 60, NULL);
             }
             return 0;
         case WM_PLUME_TOAST:
-            plume_toast_handle_message((ToastMsg *)lparam);
+            plume_toast_handle_message(hwnd, (ToastMsg *)lparam);
             return 0;
         case WM_PLUME_CAPTURE: {
             if (wparam != 0) {
@@ -1123,13 +1195,8 @@ static LRESULT CALLBACK plume_tray_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             UINT id = (UINT)wparam;
             if (id == TIMER_TRAY_TEMP) {
                 KillTimer(hwnd, TIMER_TRAY_TEMP);
-                BOOL wanted = FALSE;
-                plume_locks();
-                EnterCriticalSection(&g_lock);
-                wanted = g_tray_wanted;
-                LeaveCriticalSection(&g_lock);
-                if (!wanted) {
-                    plume_tray_remove();
+                if (!g_tray_wanted) {
+                    plume_tray_remove(hwnd);
                 }
             } else if (id == TIMER_PIN) {
                 if (plume_apply_pin() || !g_pin_pending) {
@@ -1139,7 +1206,8 @@ static LRESULT CALLBACK plume_tray_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             return 0;
         }
         case WM_DESTROY:
-            plume_tray_remove();
+            plume_tray_remove(hwnd);
+            plume_clear_tray_hwnd(hwnd);
             PostQuitMessage(0);
             return 0;
         default:
@@ -1158,8 +1226,15 @@ static DWORD WINAPI plume_tray_thread(LPVOID param) {
     wc.hInstance = inst;
     wc.lpszClassName = kTrayClass;
     RegisterClassExW(&wc);
-    g_tray_hwnd = CreateWindowExW(0, kTrayClass, L"Plume", WS_OVERLAPPED, 0, 0, 0, 0,
-                                  NULL, NULL, inst, NULL);
+    HWND hwnd = CreateWindowExW(0, kTrayClass, L"Plume", WS_OVERLAPPED, 0, 0, 0, 0,
+                                NULL, NULL, inst, NULL);
+    plume_locks();
+    EnterCriticalSection(&g_lock);
+    g_tray_hwnd = hwnd;
+    if (g_tray_ready != NULL) {
+        SetEvent(g_tray_ready);
+    }
+    LeaveCriticalSection(&g_lock);
     if (CoCreateInstance(&CLSID_TaskbarList, NULL, CLSCTX_INPROC_SERVER, &IID_ITaskbarList3,
                          (void **)&g_taskbar) == S_OK) {
         if (FAILED(g_taskbar->lpVtbl->HrInit(g_taskbar))) {
@@ -1167,15 +1242,13 @@ static DWORD WINAPI plume_tray_thread(LPVOID param) {
             g_taskbar = NULL;
         }
     }
-    if (g_tray_ready != NULL) {
-        SetEvent(g_tray_ready);
-    }
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
     plume_toast_destroy_all();
+    plume_clear_tray_hwnd(hwnd);
     if (g_taskbar != NULL) {
         g_taskbar->lpVtbl->Release(g_taskbar);
         g_taskbar = NULL;
@@ -1184,26 +1257,41 @@ static DWORD WINAPI plume_tray_thread(LPVOID param) {
         UnhookWindowsHookEx(g_keyboard_hook);
         g_keyboard_hook = NULL;
     }
+    g_capture = FALSE;
     CoUninitialize();
     return 0;
 }
 
-static void plume_ensure_tray(void) {
+static BOOL CALLBACK plume_start_tray_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
     plume_locks();
-    if (g_tray_started) {
-        return;
-    }
-    g_tray_started = TRUE;
+    HANDLE ready = NULL;
+    EnterCriticalSection(&g_lock);
     g_tray_ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ready = g_tray_ready;
+    LeaveCriticalSection(&g_lock);
     HANDLE thread = CreateThread(NULL, 0, plume_tray_thread, NULL, 0, NULL);
     if (thread != NULL) {
         CloseHandle(thread);
+        if (ready != NULL) {
+            WaitForSingleObject(ready, 3000);
+        }
     }
-    if (g_tray_ready != NULL) {
-        WaitForSingleObject(g_tray_ready, 3000);
-        CloseHandle(g_tray_ready);
-        g_tray_ready = NULL;
+    EnterCriticalSection(&g_lock);
+    HANDLE to_close = g_tray_ready;
+    g_tray_ready = NULL;
+    LeaveCriticalSection(&g_lock);
+    if (to_close != NULL) {
+        CloseHandle(to_close);
     }
+    return TRUE;
+}
+
+static void plume_ensure_tray(void) {
+    plume_locks();
+    InitOnceExecuteOnce(&g_tray_once, plume_start_tray_once, NULL, NULL);
 }
 
 // --- Sélecteur de fichier ou de dossier ---
@@ -1296,26 +1384,13 @@ void plume_app_dock_set_state(int recording, const char *duration_utf8) {
     g_recording = recording != 0;
     snprintf(g_duration, sizeof(g_duration), "%s", duration_utf8 != NULL ? duration_utf8 : "");
     LeaveCriticalSection(&g_lock);
-    if (g_tray_hwnd != NULL) {
-        PostMessageW(g_tray_hwnd, WM_PLUME_TASKBAR, 0, 0);
-    }
+    (void)plume_post_to_tray(WM_PLUME_TASKBAR, 0, 0);
 }
 
 void plume_app_status_set_enabled(int enabled) {
     plume_locks();
     plume_ensure_tray();
-    BOOL want = enabled != 0;
-    EnterCriticalSection(&g_lock);
-    g_tray_wanted = want;
-    LeaveCriticalSection(&g_lock);
-    if (want) {
-        plume_tray_add_if_needed();
-        if (g_tray_hwnd != NULL) {
-            KillTimer(g_tray_hwnd, TIMER_TRAY_TEMP);
-        }
-    } else {
-        plume_tray_remove();
-    }
+    (void)plume_post_to_tray(WM_PLUME_STATUS, enabled != 0 ? (WPARAM)1 : (WPARAM)0, 0);
 }
 
 void plume_app_status_set_state(int state) {
@@ -1331,15 +1406,25 @@ void plume_app_status_set_state(int state) {
 }
 
 int32_t plume_app_notifications_status(void) {
-    return g_notif_status;
+    plume_locks();
+    EnterCriticalSection(&g_lock);
+    int32_t status = g_notif_status;
+    LeaveCriticalSection(&g_lock);
+    return status;
 }
 
 void plume_app_notifications_refresh(void) {
+    plume_locks();
+    EnterCriticalSection(&g_lock);
     g_notif_status = 2;
+    LeaveCriticalSection(&g_lock);
 }
 
 void plume_app_notifications_request(void) {
+    plume_locks();
+    EnterCriticalSection(&g_lock);
     g_notif_status = 2;
+    LeaveCriticalSection(&g_lock);
     plume_push_action("notif_auth:2");
 }
 
@@ -1360,9 +1445,6 @@ void plume_app_notify(const char *ident, const char *title, const char *body) {
 
 void plume_app_notifications_clear(const char *ident) {
     if (ident == NULL || ident[0] == '\0') {
-        return;
-    }
-    if (g_tray_hwnd == NULL) {
         return;
     }
     (void)plume_toast_post(1, ident, NULL, NULL);
@@ -1485,15 +1567,13 @@ void plume_app_set_dock_visible(int visible) {
 void plume_app_capture_hotkey(int enabled) {
     plume_locks();
     plume_ensure_tray();
-    if (g_tray_hwnd == NULL) {
+    // Le hook clavier bas niveau doit vivre sur le thread qui pompe les messages
+    // (le thread tray), sinon Windows ne délivre jamais les événements clavier.
+    if (!plume_post_to_tray(WM_PLUME_CAPTURE, enabled != 0 ? (WPARAM)1 : (WPARAM)0, 0)) {
         if (enabled != 0) {
             plume_push_action("keycap_unavailable");
         }
-        return;
     }
-    // Le hook clavier bas niveau doit vivre sur le thread qui pompe les messages
-    // (le thread tray), sinon Windows ne délivre jamais les événements clavier.
-    PostMessageW(g_tray_hwnd, WM_PLUME_CAPTURE, enabled != 0 ? 1u : 0u, 0);
 }
 
 void plume_app_quit(void) {
@@ -1501,9 +1581,7 @@ void plume_app_quit(void) {
 }
 
 void plume_app_sync_icon(void) {
-    if (g_tray_hwnd != NULL) {
-        PostMessageW(g_tray_hwnd, WM_PLUME_TASKBAR, 0, 0);
-    }
+    (void)plume_post_to_tray(WM_PLUME_TASKBAR, 0, 0);
 }
 
 const char *plume_app_version(void) {
@@ -1590,12 +1668,7 @@ void plume_app_pin_main_window(int width, int height) {
     }
     plume_locks();
     plume_ensure_tray();
-    g_pin_width = width;
-    g_pin_height = height;
-    g_pin_pending = TRUE;
-    if (g_tray_hwnd != NULL) {
-        PostMessageW(g_tray_hwnd, WM_PLUME_PIN, 0, 0);
-    }
+    (void)plume_post_to_tray(WM_PLUME_PIN, (WPARAM)width, (LPARAM)height);
 }
 
 void plume_app_open_path(const char *path_utf8) {

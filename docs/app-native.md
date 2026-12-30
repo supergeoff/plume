@@ -151,6 +151,16 @@ fonctions. `native_notifications_status()` ne rend que l'état mémorisé ; `nat
 
 ### Notifications Windows
 
+Sous Windows, l'état de la barre des tâches et des notifications (fenêtre cachée, icône,
+présence, info-bulle, toasts, épinglage) appartient au fil tray qui pompe les messages : les
+autres fonctions `plume_app_*` ne le modifient jamais directement et déposent un message
+`WM_PLUME_*` avec une copie libérée par le fil tray. `g_tray_hwnd` est écrit sous `g_lock` après
+la création de la fenêtre et remis à `NULL` sous le même verrou à sa destruction ; les autres
+états partagés (`g_recording`, `g_duration`, `g_status_state`, `g_notif_status`) restent protégés
+par `g_lock` et la file d'actions par `g_queue_lock`. `plume_ensure_tray` passe par
+`InitOnceExecuteOnce` pour ne démarrer qu'un seul fil tray et faire attendre les appelants
+jusqu'à ce que la fenêtre soit prête.
+
 Sous Windows, `plume_app_notify_meeting` crée une fenêtre popup native sans activation dans le
 processus principal (`pkg/app/win/app_native_win.c`), sur le fil de la barre des tâches qui pompe
 les messages. La classe `PlumeToastWnd` est enregistrée une seule fois ; la fenêtre utilise
@@ -169,7 +179,9 @@ puis détruisent la fenêtre. Une minuterie de 10 secondes (`WM_TIMER`) la ferme
 table associe chaque identifiant à sa fenêtre : un nouvel appel avec le même identifiant détruit
 l'ancienne fenêtre avant d'en créer une, et `plume_app_notifications_clear(ident)` détruit la
 fenêtre correspondante. Si la création du toast échoue (toute erreur de `plume_toast_post` ou `plume_toast_create` : tray absent, mémoire, `RegisterClassW`, `CreateWindowExW`, polices ou contrôles), l'appel retombe sur l'info-bulle
-`plume_show_balloon(ident, title, body)` ; `plume_app_notify` garde l'info-bulle actuelle.
+`plume_show_balloon(ident, title, body)` ; `plume_app_notify` garde l'info-bulle actuelle. Depuis
+les fils Blood, `plume_show_balloon` dépose un message `WM_PLUME_BALLOON` copié vers le fil tray ;
+le repli interne depuis un toast s'affiche directement sur ce fil.
 
 Tests manuels Windows à faire sur une machine Windows (non exécutés sur macOS) : déclencher une
 détection de réunion et vérifier la popup en bas à droite sans vol de focus, avec le titre, le
