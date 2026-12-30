@@ -137,6 +137,29 @@ priv fn app_test_pcm_halves(half: u64, first_value: i32, second_value: i32) -> V
     out
 }
 
+
+/// PCM pseudo-aléatoire déterministe, avec une plage de silence bornée en échantillons.
+priv fn app_test_noise_pcm(samples: u64, silent_from: u64, silent_to: u64) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(samples * 2u64)
+    let state = 0x9E3779B9u64
+    let i = 0u64
+    while i < samples {
+        if i >= silent_from && i < silent_to {
+            out.push(0u8)
+            out.push(0u8)
+        } else {
+            state = state ^ ((state << 13u64) & 0xFFFFFFFFu64)
+            state = state ^ (state >> 17u64)
+            state = state ^ ((state << 5u64) & 0xFFFFFFFFu64)
+            let sample = (state >> 8u64) & 65535u64
+            out.push((sample & 255u64).to_u8())
+            out.push(((sample >> 8u64) & 255u64).to_u8())
+        }
+        i += 1u64
+    }
+    out
+}
+
 test "actions chemins et nombres" {
     assert act_base_name("/a/b/c.txt") == "c.txt"
     assert act_base_name("C:\\dossiers\\reunion.flac") == "reunion.flac"
@@ -2684,3 +2707,137 @@ test "store suppression reunion purge les plages" {
         assert list_meetings(path).len() == 0u64
     }
 }
+
+test "actions parties recoupees sous la limite avec pcm non compressible" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-parts-recut")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion bruitée"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let total_samples = 60u64 * 16000u64
+        let pcm = app_test_noise_pcm(total_samples, 478400u64, 481600u64)
+        let whole = core.encode_flac_16k(pcm.view_of())?
+        assert whole.len() > 1048576u64
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), pcm.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let _ = update_meeting(s.db, placed)
+        assert prepare_meeting_parts(mut s, placed, 1000u64)
+        let mp = get_meeting(s.db, mid) ?? Meeting {}
+        assert mp.parts_count == 2u64
+        let parts = list_parts(s.db, mid)
+        assert parts.len() == 2u64
+        let r1 = get_part_range(s.db, mid, 1u64) ?? (0u64, 0u64)
+        let r2 = get_part_range(s.db, mid, 2u64) ?? (0u64, 0u64)
+        assert r1.0 == 0u64
+        assert r1.1 > r1.0
+        assert r2.0 == r1.1
+        assert r2.1 == total_samples
+        assert r1.1 - r1.0 < total_samples
+        assert r2.1 - r2.0 < total_samples
+        let f1 = act_read_bytes(session_file(mdir, "part-1.flac"))
+        let f2 = act_read_bytes(session_file(mdir, "part-2.flac"))
+        assert f1.len() > 0u64 && f1.len() <= 1048576u64
+        assert f2.len() > 0u64 && f2.len() <= 1048576u64
+    }
+}
+
+test "actions partie trop volumineuse apres recoupe arrete la reunion" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-parts-overflow")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion hors limite"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let total_samples = 60u64 * 16000u64
+        let pcm = app_test_noise_pcm(total_samples, 400000u64, 403200u64)
+        let whole = core.encode_flac_16k(pcm.view_of())?
+        assert whole.len() > 1048576u64
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), pcm.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let _ = update_meeting(s.db, placed)
+        reload_meetings(mut s)
+        add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
+        assert !prepare_meeting_parts(mut s, placed, 1000u64)
+        let mp = get_meeting(s.db, mid) ?? Meeting {}
+        assert mp.parts_count == 0u64
+        assert mp.halted == "Partie audio trop volumineuse pour la limite de 1 Mo."
+        assert mp.status == "recorded"
+        assert list_parts(s.db, mid).len() == 0u64
+        assert get_part_range(s.db, mid, 1u64) is .None
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions import echec hors racine audio conserve le dossier" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-hors-racine")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Import hors racine"
+            kind: "import"
+            created_at: 1000u64
+            status: "importing"
+            has_system: true
+        })
+        let outside = std.path.join(td.path(), "ailleurs")
+        assert act_ensure_dir(outside)
+        let marker = app_test_bytes(64u64)
+        assert act_write_bytes(session_file(outside, "mic.pcm"), marker.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: outside.clone(), ..m0 })
+        reload_meetings(mut s)
+        on_import(mut s, PendingReq { id: 1u64, kind: "import", ref_id: mid, extra: "" }, false, "unsupported_media", "")
+        assert act_exists(outside)
+        assert act_exists(session_file(outside, "mic.pcm"))
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.audio_dir.is_empty()
+        assert !m.has_system
+        assert m.status == "recorded"
+        assert m.halted.contains("Format non reconnu")
+    }
+}
+
+test "actions parties echouent si la base refuse les parties" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-parts-db-echec")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Base indisponible"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let pcm = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), pcm.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let bad_db = std.path.join(td.path(), "base-dossier")
+        assert act_ensure_dir(bad_db)
+        s.db = bad_db
+        assert !prepare_meeting_parts(mut s, placed, 1000u64)
+    }
+}
+

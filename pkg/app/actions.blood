@@ -2933,6 +2933,18 @@ fn split_range_point(view: [u8], start: u64, end: u64) -> u64 {
     }
 }
 
+fn halt_meeting_no_parts(mut s: AppState, id: u64, label: str) needs { std.sys.Clock, std.sys.Fs } {
+    match get_meeting(s.db, id) {
+        .Some(cur) => {
+            if cur.parts_count != 0u64 {
+                let _ = update_meeting(s.db, Meeting { parts_count: 0u64, ..cur })
+            }
+        }
+        .None => {}
+    }
+    halt_meeting(mut s, id, label)
+}
+
 fn prepare_meeting_parts(mut s: AppState, m: Meeting, now: u64) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
     let mic = act_read_bytes(session_file(m.audio_dir, "mic.pcm"))
     let sys = act_read_bytes(session_file(m.audio_dir, "system.pcm"))
@@ -2942,7 +2954,7 @@ fn prepare_meeting_parts(mut s: AppState, m: Meeting, now: u64) -> bool needs { 
         mic.clone()
     }
     if mixed.len() < 64u64 {
-        halt_meeting(mut s, m.id, "Aucun audio enregistré.")
+        halt_meeting_no_parts(mut s, m.id, "Aucun audio enregistré.")
         return false
     }
     let (limit_s, max_b) = core.effective_chunk_limits(server_kind(s.settings), s.settings.max_seconds, s.settings.max_mb)
@@ -3000,38 +3012,46 @@ fn prepare_meeting_parts(mut s: AppState, m: Meeting, now: u64) -> bool needs { 
         }
     }
     if overflow {
-        halt_meeting(mut s, m.id, "Partie audio trop volumineuse pour la limite de ${max_b} Mo.")
+        halt_meeting_no_parts(mut s, m.id, "Partie audio trop volumineuse pour la limite de ${max_b} Mo.")
         return false
     }
     if failed || final_ranges.len() == 0u64 {
-        halt_meeting(mut s, m.id, "Encodage audio impossible.")
+        halt_meeting_no_parts(mut s, m.id, "Encodage audio impossible.")
         return false
     }
-    let _ = clear_part_ranges(s.db, m.id)
     let count = 0u64
-    let write_failed = false
+    let write_failed = !clear_part_ranges(s.db, m.id)
     for i in 0..final_ranges.len() {
         if write_failed {
             continue
         }
         let start = final_ranges[i].0
         let end = final_ranges[i].1
-        count += 1u64
-        let path = session_file(m.audio_dir, "part-${count}.flac")
+        let part_no = count + 1u64
+        let path = session_file(m.audio_dir, "part-${part_no}.flac")
         if !act_write_bytes(path, final_encoded[i].view_of()) {
             write_failed = true
-        } else {
-            let _ = upsert_part(s.db, PartRow {
-                meeting_id: m.id
-                part: count
-                status: "pending"
-                started_at: now / 1000u64
-            })
-            let _ = set_part_range(s.db, m.id, count, start, end)
+            continue
         }
+        let part_ok = upsert_part(s.db, PartRow {
+            meeting_id: m.id
+            part: part_no
+            status: "pending"
+            started_at: now / 1000u64
+        })
+        if !part_ok {
+            write_failed = true
+            continue
+        }
+        let range_ok = set_part_range(s.db, m.id, part_no, start, end)
+        if !range_ok {
+            write_failed = true
+            continue
+        }
+        count += 1u64
     }
     if write_failed || count == 0u64 {
-        halt_meeting(mut s, m.id, "Encodage audio impossible.")
+        halt_meeting_no_parts(mut s, m.id, "Encodage audio impossible.")
         return false
     }
     let dur_ms = core.pcm_duration_ms(mixed.len(), 16000u64)
