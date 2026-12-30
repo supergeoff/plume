@@ -1,4 +1,4 @@
-# Barre de titre Windows : brief pour le dev
+# Barre de titre Windows et icônes des boutons : brief pour le dev
 
 Maquette : `docs/maquettes/17-fenetre-windows.html` (ajouter `#clair` ou `#sombre` à l'adresse), avec les
 captures `17-fenetre-windows.png` et `17-fenetre-windows-sombre.png`. L'écran Réunions sert d'exemple, et
@@ -25,7 +25,7 @@ La capture de l'utilisateur, prise à 150 %, montre aussi une bande grise `#2020
 Dans Blood 0.0.28, `ui.app.WindowSpec` ne propose rien pour l'icône, la couleur de la barre ou une zone de
 déplacement. L'option `toolbar: .Unified` existe, mais la documentation ne décrit pas son effet sous
 Windows. La correction se fait donc dans `pkg/app/win/app_native_win.c`, où `plume_app_set_chrome` colore
-déjà la barre. Aucun fichier `.blood` ne change.
+déjà la barre. Seule la correction 3, sur les icônes, touche du code Blood.
 
 ## Les changements
 
@@ -60,6 +60,24 @@ un cadre fixe opaque au lieu de ses bords invisibles.
 - Sur `WM_SYSCOMMAND`, ignorer `SC_SIZE` pour bloquer aussi le redimensionnement au clavier.
 - Garder le calcul de taille actuel : la zone de contenu reste à 1040 × 660 points.
 
+### 3. Rendre visible l'icône des boutons, sur Mac et Windows
+
+Le micro du bouton « Enregistrer » est invisible en sombre sur les deux systèmes : il est presque blanc sur
+un bouton presque blanc. Dans `pkg/app/kit.blood`, `button_icon` dessine l'icône avec
+`ui.IconTint.StyleInk` sans lui donner de style. Cause probable : l'icône prend la couleur de texte par
+défaut du thème, et non celle du bouton. L'icône « Dictées » de la barre latérale, plus claire que son
+libellé, va dans le même sens.
+
+Dans `button_icon`, donner à l'icône le style déjà utilisé par le libellé :
+
+```blood
+v.icon_styled("ico", symbol, ui.Size.new(14.0, 14.0), ui.IconSpec { pt_size: 14.0, tint: ui.IconTint.StyleInk }, text_st)
+```
+
+La correction vaut pour tous les boutons à icône : « Enregistrer », « Dicter », « Arrêter », « Supprimer ».
+Appliquer le même principe à `nav_item` et à `icon_button`, avec un style qui reprend la couleur normale et
+la couleur de survol du composant.
+
 ## Approche écartée
 
 Dessiner toute la barre dans Blood ferait remonter le contenu jusqu'en haut. Il faudrait alors refaire le
@@ -75,5 +93,10 @@ déplacement de la fenêtre et les boutons, sans aide de Blood, pour un résulta
 3. Aucune bande grise n'est visible et aucun bord ne permet de redimensionner la fenêtre.
 4. Déplacer, réduire et fermer fonctionnent. Un double-clic dans le coin gauche vide ne ferme pas la
    fenêtre. S'il la ferme, renvoyer `HTCAPTION` à la place de `HTSYSMENU` dans `WM_NCHITTEST`.
+
+Sur Mac et sur Windows, en clair et en sombre :
+
+5. Le micro de « Enregistrer » et de « Dicter » a la même couleur que le libellé, au repos et au survol.
+6. L'icône d'une entrée inactive de la barre latérale a la même couleur que son libellé.
 
 Windows 10 ignore la couleur de barre demandée : la barre y garde la couleur du système, sans icône ni texte.
