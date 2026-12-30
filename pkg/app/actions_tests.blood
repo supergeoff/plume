@@ -1014,3 +1014,87 @@ test "actions hotkey_init echec nomme le creneau" {
         assert s.status_line.is_empty()
     }
 }
+
+priv fn store_test_seed_old_schema(path: str) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE meetings (id INTEGER PRIMARY KEY, title TEXT NOT NULL);")?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
+    true
+}
+
+test "store retries aller-retour remplacement suppression" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-retries")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        assert save_retry(path, RetryItem { kind: "meeting_send", id: 9u64, part: 2u64, at_ms: 1000u64, attempt: 1u64 })
+        let rows = load_retries(path)
+        assert rows.len() == 1u64
+        assert rows[0].kind == "meeting_send"
+        assert rows[0].id == 9u64 && rows[0].part == 2u64
+        assert rows[0].at_ms == 1000u64 && rows[0].attempt == 1u64
+
+        assert save_retry(path, RetryItem { kind: "meeting_send", id: 9u64, part: 2u64, at_ms: 2000u64, attempt: 2u64 })
+        let replaced = load_retries(path)
+        assert replaced.len() == 1u64
+        assert replaced[0].at_ms == 2000u64 && replaced[0].attempt == 2u64
+
+        assert save_retry(path, RetryItem { kind: "summary", id: 7u64, part: 0u64, at_ms: 2000u64, attempt: 1u64 })
+        assert save_retry(path, RetryItem { kind: "meeting_send", id: 9u64, part: 1u64, at_ms: 1000u64, attempt: 1u64 })
+        let ordered = load_retries(path)
+        assert ordered.len() == 3u64
+        assert ordered[0].part == 1u64 && ordered[1].part == 2u64 && ordered[2].kind == "summary"
+
+        assert delete_retry_row(path, "meeting_send", 9u64, 2u64)
+        assert load_retries(path).len() == 2u64
+        assert clear_retries(path)
+        assert load_retries(path).len() == 0u64
+    }
+}
+
+test "store plages de parties aller-retour" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-part-ranges")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        assert set_part_range(path, 5u64, 1u64, 0u64, 16000u64)
+        match get_part_range(path, 5u64, 1u64) {
+            .Some(v) => assert v.0 == 0u64 && v.1 == 16000u64
+            .None => assert false
+        }
+        assert get_part_range(path, 5u64, 2u64) is .None
+        assert set_part_range(path, 5u64, 1u64, 16000u64, 32000u64)
+        match get_part_range(path, 5u64, 1u64) {
+            .Some(v) => assert v.0 == 16000u64 && v.1 == 32000u64
+            .None => assert false
+        }
+        assert set_part_range(path, 6u64, 1u64, 0u64, 8000u64)
+        assert clear_part_ranges(path, 5u64)
+        assert get_part_range(path, 5u64, 1u64) is .None
+        match get_part_range(path, 6u64, 1u64) {
+            .Some(v) => assert v.0 == 0u64 && v.1 == 8000u64
+            .None => assert false
+        }
+    }
+}
+
+test "store init migre une base existante" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-store-migrate")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_test_seed_old_schema(path)
+        assert store_init(path)
+        assert save_retry(path, RetryItem { kind: "dict_send", id: 3u64, part: 0u64, at_ms: 500u64, attempt: 1u64 })
+        assert load_retries(path).len() == 1u64
+        assert set_part_range(path, 1u64, 1u64, 0u64, 16000u64)
+        match get_part_range(path, 1u64, 1u64) {
+            .Some(v) => assert v.0 == 0u64 && v.1 == 16000u64
+            .None => assert false
+        }
+    }
+}
