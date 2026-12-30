@@ -23,6 +23,7 @@ fn style_font_full(size: f32, weight: u64, line: f32, tabular: bool) -> ui.Font 
         size_pt: size
         explicit_face: true
         line_height: line
+        trim_line_height: false
         tabular_digits: tabular
     }
 }
@@ -245,9 +246,10 @@ pub fn link_button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, th
         focus_for: id
     })
     let line_st = v.style(ui.Style { bg: .Some(p.muted_foreground), hover_bg: .Some(p.foreground) })
+    let lw = v.measure_text(label, label_font())
     v.col(key, ui.Box { w: .Hug, h: .Hug, gap: 1.0, align: .Start }, |mut v| {
         v.button_box("link", label, .Hug, .Hug, st, msg.clone())
-        v.row("underline", ui.Box { style: line_st, w: .Fill, h: .Fixed { pt: 1.0 } }, |mut v| {
+        v.row("underline", ui.Box { style: line_st, w: .Fixed { pt: lw }, h: .Fixed { pt: 1.0 } }, |mut v| {
             v.decorative()
         })
     })
@@ -375,35 +377,37 @@ pub fn text_area<Msg: std.Clone>(
             let label_st = st_text(mut v, control_font(), p.foreground)
             v.text("label", label, label_st)
         }
-        v.stack("box", ui.Box { w: .Fill, h: .Fixed { pt: 96.0 } }, |mut v| {
-            let id = v.scope_id().child("input")
-            let st = v.style(ui.Style {
-                font: field_area_font()
-                radius: 8.0
-                focus_for: id
-                bg: .Some(if active { p.pane } else { p.control })
-                hover_bg: .Some(if active { p.pane } else { p.control_hover })
-                pressed_bg: .Some(p.pane)
-                border_w: 1.5
-                border: .Some(if active { p.primary } else { ui.Color.clear() })
-                hover_border: .Some(if active { p.primary } else { ui.Color.clear() })
-                pressed_border: .Some(p.primary)
-                color: .Some(p.foreground)
+        let self_id = v.scope_id().child("box")
+        let outer_st = v.style(ui.Style {
+            radius: 8.0
+            focus_for: self_id
+            clip_children: true
+            bg: .Some(if active { p.pane } else { p.control })
+            hover_bg: .Some(if active { p.pane } else { p.control_hover })
+            pressed_bg: .Some(p.pane)
+            border_w: 1.5
+            border: .Some(if active { p.primary } else { ui.Color.clear() })
+            hover_border: .Some(if active { p.primary } else { ui.Color.clear() })
+            pressed_border: .Some(p.primary)
+        })
+        let scroll_st = v.style(ui.Style { clip_children: true })
+        v.stack("box", ui.Box { style: outer_st, w: .Fill, h: .Fixed { pt: 96.0 } }, |mut v| {
+            v.scroll("scroll", ui.Box { style: scroll_st, w: .Fill, h: .Fill, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 8.0 } }, |mut v| {
+                let text = if value.len() > 0u64 { value } else { placeholder }
+                let color = if value.len() > 0u64 { p.foreground } else { p.muted_foreground }
+                let text_st = st_text(mut v, field_area_font(), color)
+                v.col("content", ui.Box { w: .Fill, h: .Hug, min_h: 80.0, gap: 0.0 }, |mut v| {
+                    v.text_box("text", text, .Fill, .Hug, text_st)
+                })
             })
-            v.button_box("input", "", .Fill, .Fill, st, on_focus.clone())
-            v.on_input(|move ev| match ev.kind {
-                .Focus => ui.Reply.Send(on_focus.clone())
-                .Blur => ui.Reply.Send(on_blur.clone())
-                _ => send(move ev)
-            })
-            let text = if value.len() > 0u64 { value } else { placeholder }
-            let color = if value.len() > 0u64 { p.foreground } else { p.muted_foreground }
-            let text_st = st_text(mut v, field_area_font(), color)
-            let layer_st = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 8.0 }, clip_children: true })
-            v.col("layer", ui.Box { style: layer_st, w: .Fill, h: .Fill }, |mut v| {
-                v.decorative()
-                v.text_box("text", text, .Fill, .Hug, text_st)
-            })
+        })
+        v.on_input(|move ev| match ev.kind {
+            .Down { .. } => ui.Reply.Send(on_focus.clone())
+            .Focus => ui.Reply.Send(on_focus.clone())
+            .Blur => ui.Reply.Send(on_blur.clone())
+            .Text { .. } => send(move ev)
+            .Key { .. } => send(move ev)
+            _ => ui.Reply.Pass
         })
     })
 }
@@ -565,6 +569,10 @@ pub fn select<Msg: std.Clone>(
     highlighted: u64,
     theme: ui.tokens.Theme,
     on_toggle: Msg,
+    on_down: Msg,
+    on_up: Msg,
+    on_submit: Msg,
+    on_escape: Msg,
     pick: |u64| -> Msg,
 ) {
     let p = pal(theme)
@@ -587,6 +595,10 @@ pub fn select<Msg: std.Clone>(
             pressed_border: .Some(p.primary)
         })
         v.button_box("trigger", label, .Fill, .Fill, st, on_toggle.clone())
+        v.on_key(.Down, ui.Mods {}, on_down.clone())
+        v.on_key(.Up, ui.Mods {}, on_up.clone())
+        v.on_key(.Enter, ui.Mods {}, on_submit.clone())
+        v.on_key(.Escape, ui.Mods {}, on_escape.clone())
         v.row("chev", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: FIELD_PAD_X, bottom: 0.0 } }, |mut v| {
             v.decorative()
             icon_line(mut v, "ico", if open { "chevron.up" } else { "chevron.down" }, 14.0, p.muted_foreground)
@@ -613,6 +625,9 @@ pub fn combo_field<Msg: std.Clone>(
     theme: ui.tokens.Theme,
     send: |move str| -> Msg,
     on_toggle: Msg,
+    on_down: Msg,
+    on_up: Msg,
+    on_escape: Msg,
     pick: |u64| -> Msg,
 ) {
     let p = pal(theme)
@@ -639,6 +654,9 @@ pub fn combo_field<Msg: std.Clone>(
                 pressed_border: .Some(p.primary)
             })
             v.field("input", placeholder, value, ui.FieldSpec { style: st, w: .Fill, h: .Fill }, |move s| send(move s))
+            v.on_key(.Down, ui.Mods {}, on_down.clone())
+            v.on_key(.Up, ui.Mods {}, on_up.clone())
+            v.on_key(.Escape, ui.Mods {}, on_escape.clone())
             v.row("chev-layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 2.0, bottom: 0.0 } }, |mut v| {
                 icon_button(mut v, "chev", if open { "chevron.up" } else { "chevron.down" }, "Modèles", theme, on_toggle.clone())
             })
@@ -807,7 +825,7 @@ pub fn status<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, tone: T
                 v.decorative()
             })
         }
-        text_line(mut v, "label", label, label_font(), text_color)
+        text_line(mut v, "label", label, label_tab_font(), text_color)
     })
 }
 
@@ -887,7 +905,7 @@ pub fn list_row_top<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, theme: ui.tok
         hover_bg: .Some(p.row_hover)
         pressed_bg: .Some(p.row_hover)
         radius: 8.0
-        pad: ui.Insets.xy(12.0, 9.0)
+        pad: ui.Insets.xy(12.0, 11.0)
     })
     v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, min_h: 56.0, align: .Start, gap: 14.0 }, |mut v| {
         body(mut v)
@@ -895,8 +913,12 @@ pub fn list_row_top<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, theme: ui.tok
 }
 
 pub fn group_title<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, title: str, theme: ui.tokens.Theme) {
+    group_title_at(mut v, key, title, 20.0, theme)
+}
+
+pub fn group_title_at<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, title: str, top: f32, theme: ui.tokens.Theme) {
     let p = pal(theme)
-    let st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 20.0, right: 12.0, bottom: 4.0 } })
+    let st = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: top, right: 12.0, bottom: 4.0 } })
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug }, |mut v| {
         text_line(mut v, "text", title, label_font(), p.muted_foreground)
     })

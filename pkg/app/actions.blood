@@ -335,6 +335,7 @@ pub fn handle_msg(mut s: AppState, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { 
         }
         .Action { name } => { handle_action(mut s, name, mut cmds) }
         .Field { field, value } => { handle_field(mut s, field, value) }
+        .Area { field, op, text } => { handle_area(mut s, field, op, text) }
         .Helper { line } => { process_helper_line(mut s, line) }
     }
 }
@@ -413,7 +414,140 @@ fn on_tick(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.s
 
 // --- Actions de l'interface et du menu ---
 
+fn menu_count(s: AppState, key: str) -> u64 {
+    if key == "mic" { 1u64 + s.mic_devices.len() }
+    else if key == "clean_model" || key == "summary_model" { s.text_models.len() }
+    else { 0u64 }
+}
+
+fn menu_selected_index(s: AppState, key: str) -> i64 {
+    if key == "mic" {
+        if s.settings.mic_uid.is_empty() { return 0i64 }
+        for i in 0..s.mic_devices.len() {
+            if s.mic_devices[i].uid == s.settings.mic_uid { return (i + 1u64).to_i64() }
+        }
+        return -1i64
+    }
+    if key == "clean_model" {
+        for i in 0..s.text_models.len() {
+            if s.text_models[i] == s.settings.clean_model { return i.to_i64() }
+        }
+    }
+    if key == "summary_model" {
+        for i in 0..s.text_models.len() {
+            if s.text_models[i] == s.settings.summary_model { return i.to_i64() }
+        }
+    }
+    -1i64
+}
+
+fn menu_open_with(mut s: AppState, key: str) {
+    s.menu_open = key.clone()
+    let sel = menu_selected_index(s, key)
+    s.menu_high = if sel >= 0i64 { sel.to_u64() } else { 0u64 }
+    if s.menu_high >= menu_count(s, key) && menu_count(s, key) > 0u64 {
+        s.menu_high = menu_count(s, key) - 1u64
+    }
+}
+
+fn menu_apply_pick(mut s: AppState, key: str, idx: u64) needs { std.sys.Clock } {
+    if key == "mic" {
+        if idx == 0u64 {
+            s.settings.mic_uid = ""
+        } else if idx - 1u64 < s.mic_devices.len() {
+            s.settings.mic_uid = s.mic_devices[idx - 1u64].uid.clone()
+        }
+        mark_settings_dirty(mut s)
+        s.menu_open = ""
+    } else if key == "clean_model" {
+        if idx < s.text_models.len() {
+            s.settings.clean_model = s.text_models[idx].clone()
+            mark_settings_dirty(mut s)
+        }
+        s.menu_open = ""
+    } else if key == "summary_model" {
+        if idx < s.text_models.len() {
+            s.settings.summary_model = s.text_models[idx].clone()
+            mark_settings_dirty(mut s)
+        }
+        s.menu_open = ""
+    }
+}
+
+fn focus_prompt(mut s: AppState, field: str) {
+    s.menu_open = ""
+    if s.prompt_focus == field { return }
+    if field == "clean_prompt" {
+        if s.settings.clean_prompt.is_empty() { s.settings.clean_prompt = core.default_clean_prompt() }
+        s.prompt_focus = "clean_prompt"
+        s.prompt_cursor = s.settings.clean_prompt.len()
+    } else if field == "summary_prompt" {
+        if s.settings.summary_prompt.is_empty() { s.settings.summary_prompt = core.default_summary_prompt() }
+        s.prompt_focus = "summary_prompt"
+        s.prompt_cursor = s.settings.summary_prompt.len()
+    }
+}
+
+fn blur_prompt(mut s: AppState, field: str) {
+    if s.prompt_focus == field {
+        s.prompt_focus = ""
+        s.prompt_cursor = 0u64
+    }
+}
+
+fn handle_area(mut s: AppState, field: str, op: str, text: str) needs { std.sys.Clock, std.sys.Fs } {
+    if field != "clean_prompt" && field != "summary_prompt" { return }
+    let current = if field == "clean_prompt" { s.settings.clean_prompt.clone() } else { s.settings.summary_prompt.clone() }
+    let cur = core.text_clamp_cursor(current, s.prompt_cursor)
+    let next_text = current.clone()
+    let next_cur = cur
+    if op == "text" {
+        let (t, c) = core.text_insert(current, cur, text)
+        next_text = t
+        next_cur = c
+    } else if op == "backspace" {
+        let (t, c) = core.text_backspace(current, cur)
+        next_text = t
+        next_cur = c
+    } else if op == "delete" {
+        let (t, c) = core.text_delete(current, cur)
+        next_text = t
+        next_cur = c
+    } else if op == "enter" {
+        let (t, c) = core.text_insert(current, cur, "\n")
+        next_text = t
+        next_cur = c
+    } else if op == "space" {
+        let (t, c) = core.text_insert(current, cur, " ")
+        next_text = t
+        next_cur = c
+    } else if op == "left" {
+        next_cur = core.text_cursor_left(current, cur)
+    } else if op == "right" {
+        next_cur = core.text_cursor_right(current, cur)
+    } else if op == "home" {
+        next_cur = 0u64
+    } else if op == "end" {
+        next_cur = current.len()
+    }
+    if field == "clean_prompt" {
+        s.settings.clean_prompt = next_text
+    } else {
+        s.settings.summary_prompt = next_text
+    }
+    s.prompt_cursor = next_cur
+    mark_settings_dirty(mut s)
+}
+
 fn handle_action(mut s: AppState, name: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    let menu_act = name.starts_with("menu:") || name.starts_with("mic:pick:") || name.starts_with("model:pick")
+    if !menu_act {
+        s.menu_open = ""
+    }
+    if !name.starts_with("prompt:") && !name.starts_with("field:") && !name.starts_with("model:pick") {
+        s.prompt_focus = ""
+        s.prompt_cursor = 0u64
+    }
     if name == "nav:meetings" {
         act_cancel_hotkey_capture(mut s)
         s.screen = Screen.Meetings
@@ -435,7 +569,13 @@ fn handle_action(mut s: AppState, name: str, mut cmds: ui.Cmds<Msg>) needs { std
         let target = name[13..].clone()
         if target == "audio" { s.screen = Screen.SettingsAudio }
         else if target == "text" { s.screen = Screen.SettingsText }
-        else if target == "dictation" { s.screen = Screen.SettingsDictation }
+        else if target == "dictation" {
+            s.screen = Screen.SettingsDictation
+            if s.helper != 0u64 {
+                let mid = act_req(mut s, "mic_list", 0u64, "")
+                let _ = helper_send(s.helper, req_audio_inputs(mid))
+            }
+        }
         else if target == "meetings" { s.screen = Screen.SettingsMeetings }
         else if target == "export" { s.screen = Screen.SettingsExport }
         else if target == "app" { s.screen = Screen.SettingsApp }
@@ -536,17 +676,66 @@ fn handle_action(mut s: AppState, name: str, mut cmds: ui.Cmds<Msg>) needs { std
     } else if name.starts_with("key:save:") {
         let account = name[9..].clone()
         save_key(mut s, account)
+    } else if name.starts_with("menu:toggle:") {
+        let key = name[12..].clone()
+        if s.menu_open == key {
+            s.menu_open = ""
+        } else {
+            menu_open_with(mut s, key)
+        }
+    } else if name == "menu:close" {
+        s.menu_open = ""
+    } else if name.starts_with("menu:down:") {
+        let key = name[10..].clone()
+        if s.menu_open != key {
+            menu_open_with(mut s, key)
+        } else {
+            let n = menu_count(s, key)
+            if n > 0u64 && s.menu_high + 1u64 < n { s.menu_high += 1u64 }
+        }
+    } else if name.starts_with("menu:up:") {
+        let key = name[8..].clone()
+        if s.menu_open != key {
+            menu_open_with(mut s, key)
+        } else if s.menu_high > 0u64 {
+            s.menu_high -= 1u64
+        }
+    } else if name.starts_with("menu:enter:") {
+        let key = name[11..].clone()
+        if s.menu_open != key {
+            menu_open_with(mut s, key)
+        } else {
+            let idx = s.menu_high
+            menu_apply_pick(mut s, key, idx)
+        }
+    } else if name.starts_with("mic:pick:") {
+        let idx = act_parse_u64(name[9..].clone(), 0u64)
+        menu_apply_pick(mut s, "mic", idx)
+    } else if name.starts_with("prompt:focus:") {
+        focus_prompt(mut s, name[13..].clone())
+    } else if name.starts_with("prompt:blur:") {
+        blur_prompt(mut s, name[12..].clone())
     } else if name == "prompt:reset:clean" {
         s.settings.clean_prompt = ""
+        if s.prompt_focus == "clean_prompt" { s.prompt_focus = ""; s.prompt_cursor = 0u64 }
         act_save_settings(mut s)
     } else if name == "prompt:reset:summary" {
         s.settings.summary_prompt = ""
+        if s.prompt_focus == "summary_prompt" { s.prompt_focus = ""; s.prompt_cursor = 0u64 }
         act_save_settings(mut s)
+    } else if name.starts_with("model:pickidx:clean:") {
+        let idx = act_parse_u64(name[20..].clone(), 0u64)
+        menu_apply_pick(mut s, "clean_model", idx)
+    } else if name.starts_with("model:pickidx:summary:") {
+        let idx = act_parse_u64(name[22..].clone(), 0u64)
+        menu_apply_pick(mut s, "summary_model", idx)
     } else if name.starts_with("model:pick:clean:") {
         s.settings.clean_model = name[17..].clone()
+        s.menu_open = ""
         act_save_settings(mut s)
     } else if name.starts_with("model:pick:summary:") {
         s.settings.summary_model = name[19..].clone()
+        s.menu_open = ""
         act_save_settings(mut s)
     } else if name.starts_with("setting:mode:") {
         s.settings.shortcut_mode = act_parse_u64(name[13..].clone(), 0u64)
@@ -683,6 +872,7 @@ fn remove_meeting_retries(mut s: AppState, id: u64) {
 // --- Champs ---
 
 fn handle_field(mut s: AppState, field: str, value: str) needs { std.sys.Clock, std.sys.Fs } {
+    s.menu_open = ""
     if field.starts_with("speaker:") {
         rename_speaker_field(mut s, field, value)
         return
@@ -985,6 +1175,10 @@ fn handle_helper_response(mut s: AppState, pending: PendingReq, ok: bool, error:
         on_test_audio(mut s, line)
     } else if kind == "test_text" {
         on_test_text(mut s, line)
+    } else if kind == "mic_list" {
+        if ok {
+            s.mic_devices = parse_mic_list(line)
+        }
     } else if kind == "hotkey_reg" {
         if !ok && error == "hotkey_taken" {
             let slot = pending.extra.clone()

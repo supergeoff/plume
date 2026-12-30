@@ -157,3 +157,79 @@ test "text format_date_prefix et iso_weekday" {
     // 2026-12-29 02:00 UTC = lundi 28 décembre a New York.
     assert iso_weekday(1798509600, -300) == 1
 }
+
+test "text format_time_french et day_label_french" {
+    assert format_time_french(1798551000, 60) == "14 h 30"
+    assert format_time_french(1767225600, 0) == "0 h 00"
+    assert format_time_french(1740787500, 0) == "0 h 05"
+    assert day_label_french(1798551000, 1798560000, 60) == "Aujourd'hui"
+    assert day_label_french(1798551000, 1798620000, 60) == "Hier"
+    assert day_label_french(1798551000, 1798700000, 60) == "29 décembre 2026"
+    // Changement d'année : le 31 décembre vu le 1er janvier.
+    assert day_label_french(1798756200, 1798763400, 0) == "Hier"
+    assert day_label_french(1798756200, 1798763400 + 86400, 0) == "31 décembre 2026"
+    assert day_label_french(1798756200, 1798756200, 0) == "Aujourd'hui"
+    // Premier du mois.
+    assert format_date_french(1796131800, 0) == "1er décembre 2026, 13 h 30"
+    assert day_label_french(1796131800, 1796218200, 0) == "Hier"
+    assert day_label_french(1796131800, 1796131800, 0) == "Aujourd'hui"
+    assert day_label_french(1796131800, 1796736600, 0) == "1er décembre 2026"
+}
+
+test "text parse_summary_markdown blocs" {
+    let blocks = parse_summary_markdown("# Décisions\nPoint clair\n- Premier\n* Deuxième\n**Gras** reste texte\n")
+    assert blocks.len() == 5u64
+    assert blocks[0].kind is MdKind.Heading
+    assert blocks[0].text == "Décisions"
+    assert blocks[1].kind is MdKind.Paragraph
+    assert blocks[1].text == "Point clair"
+    assert blocks[2].kind is MdKind.Bullet
+    assert blocks[2].text == "Premier"
+    assert blocks[3].kind is MdKind.Bullet
+    assert blocks[3].text == "Deuxième"
+    assert blocks[4].kind is MdKind.Paragraph
+    assert blocks[4].text == "**Gras** reste texte"
+    let empty = parse_summary_markdown("")
+    assert empty.len() == 0u64
+}
+
+test "text edition par curseur" {
+    let (t1, c1) = text_insert("Bonjour", 7u64, " à tous")
+    assert t1 == "Bonjour à tous"
+    assert c1 == 15u64
+    let (t2, c2) = text_insert("Bonjour", 0u64, "Salut ")
+    assert t2 == "Salut Bonjour"
+    assert c2 == 6u64
+    let (t3, c3) = text_backspace("Bonjour", 7u64)
+    assert t3 == "Bonjou"
+    assert c3 == 6u64
+    let (t4, c4) = text_backspace("éa", 2u64)
+    assert t4 == "a"
+    assert c4 == 0u64
+    let (t5, c5) = text_delete("Bonjour", 0u64)
+    assert t5 == "onjour"
+    assert c5 == 0u64
+    let (t6, c6) = text_delete("éa", 0u64)
+    assert t6 == "a"
+    assert c6 == 0u64
+    assert text_cursor_left("éa", 2u64) == 0u64
+    assert text_cursor_right("éa", 0u64) == 2u64
+    assert text_cursor_left("abc", 2u64) == 1u64
+    assert text_cursor_right("abc", 1u64) == 2u64
+}
+
+test "text durees et chemins" {
+    assert format_duration_minutes(42u64 * 60u64) == "42 min"
+    assert format_duration_minutes(0u64) == "0 min"
+    assert format_duration_minutes(75u64 * 60u64) == "1 h 15"
+    assert format_duration_minutes(3600u64) == "1 h"
+    assert format_duration_spoken(12u64 * 60u64 + 4u64) == "12 min 04 s"
+    assert home_relative("/Users/baptiste/Documents/Plume", "/Users/baptiste") == "~/Documents/Plume"
+    assert home_relative("/Users/baptiste", "/Users/baptiste") == "~"
+    assert home_relative("/tmp/export", "/Users/baptiste") == "/tmp/export"
+    let long = "/Users/baptiste/Documents/Plume/Reunions/2026/decembre/reunion-equipe.md"
+    let short = shorten_middle(long, 30u64)
+    assert short == "/Users/baptist…union-equipe.md"
+    assert short.contains("…")
+    assert shorten_middle("court", 30u64) == "court"
+}

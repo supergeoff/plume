@@ -311,6 +311,28 @@ pub fn resp_bool(line: str, key: str) -> bool {
     }
 }
 
+/// Liste des entrées audio de la réponse `mic_list` (`{"devices":[...]}`).
+pub fn parse_mic_list(line: str) -> Vec<MicDevice> {
+    let out: Vec<MicDevice> = []
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(line)?) } catch { std.json.Bad { .. } => .None }
+    match parsed {
+        .Some(root) => {
+            if root.get_view("devices") is .Some(devices) {
+                for i in 0..devices.len() {
+                    if devices.at_view(i) is .Some(item) {
+                        let uid = if item.get_view("uid") is .Some(v) { v.as_str() ?? "" } else { "" }
+                        let name = if item.get_view("name") is .Some(v) { v.as_str() ?? "" } else { "" }
+                        let def = if item.get_view("is_default") is .Some(v) { v.as_bool() ?? false } else { false }
+                        out.push(MicDevice { uid: uid.clone(), name: name.clone(), is_default: def })
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    out
+}
+
 // --- Cycle de vie du processus helper ---
 
 fn consume_child(move h: HelperProc) needs { std.sys.Process } {
