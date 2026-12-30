@@ -1006,6 +1006,8 @@ fn handle_helper_response(mut s: AppState, pending: PendingReq, ok: bool, error:
         on_paste(mut s, pending, ok, line)
     } else if kind == "clip_set" {
         on_clip_set(mut s, pending, ok, line)
+    } else if kind == "target_capture" {
+        on_target_capture(mut s, pending, ok, line)
     } else if kind == "meet_start" {
         on_meet_start(mut s, pending, ok, error, line)
     } else if kind == "meet_stop" {
@@ -1759,6 +1761,7 @@ fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
             return
         }
     }
+    capture_clip_target(mut s, "dict")
     let now = now_ms()
     let now_s = now / 1000u64
     let out_label = match output_mode(s.settings) {
@@ -2124,12 +2127,26 @@ fn finish_dictation(mut s: AppState, id: u64, raw: str, clean: str, clean_ok: bo
             if immediate { pill_result(mut s, "Terminé") } else { set_status(mut s, "Dictée transcrite dans l'historique.", 0u64) }
         }
         .NotifyPending { raw_text } => { notify_dict_pending(mut s, id, raw_text) }
-        .PasteImpossible { text } => {
-            let rid = act_req(mut s, "clip_set", id, if immediate { "pill-impossible" } else { "history" })
-            let _ = helper_send(s.helper, req_clipboard_set_text(rid, text))
-            native_status_set_state(0i32)
-            if immediate { pill_result(mut s, "Collage impossible") } else { set_status(mut s, "Collage impossible, texte copié dans le presse-papiers.", 2u64) }
-        }
+        .PasteImpossible { text } => { request_paste(mut s, id, text, immediate) }
+    }
+}
+
+fn capture_clip_target(mut s: AppState, dest: str) {
+    s.clip_target = ""
+    s.clip_target_at_ms = 0u64
+    let rid = act_req(mut s, "target_capture", 0u64, dest)
+    let _ = helper_send(s.helper, req_target_capture(rid))
+}
+
+fn on_target_capture(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { std.sys.Clock } {
+    let _ = pending
+    let raw = if ok { resp_raw_value(line, "target") } else { "" }
+    if raw.starts_with("{") {
+        s.clip_target = raw
+        s.clip_target_at_ms = now_ms()
+    } else {
+        s.clip_target = ""
+        s.clip_target_at_ms = 0u64
     }
 }
 
@@ -2139,26 +2156,84 @@ fn request_paste(mut s: AppState, id: u64, text: str, immediate: bool) needs { N
         set_status(mut s, "Texte prêt dans l'historique.", 0u64)
         return
     }
+    let now = now_ms()
+    let fresh_target = !s.clip_target.is_empty() && s.clip_target_at_ms > 0u64 && now >= s.clip_target_at_ms && now - s.clip_target_at_ms <= 1_800_000u64
     let rid = act_req(mut s, "paste", id, if immediate { "1" } else { "0" })
-    let _ = helper_send(s.helper, req_paste_text(rid, text))
+    let line = if fresh_target { req_paste_text_target(rid, text, s.clip_target, true) } else { req_paste_text(rid, text) }
+    let _ = helper_send(s.helper, line)
     if immediate {
         s.dict_phase = 3u64
         s.dict_pill_text = "Collage…"
-        s.dict_pill_until_ms = now_ms() + 4000u64
+        s.dict_pill_until_ms = now + 4000u64
         pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text)
     }
 }
 
-fn on_paste(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { std.sys.Clock } {
+fn dictation_text(s: AppState, id: u64) -> str needs { std.sys.Fs } {
+    match get_dictation(s.db, id) {
+        .Some(d) => {
+            if d.clean_ok && !std.text.trim(d.clean_text).is_empty() { d.clean_text.clone() } else { d.raw_text.clone() }
+        }
+        .None => ""
+    }
+}
+
+fn mark_dictation_done(s: AppState, id: u64) needs { std.sys.Fs } {
+    match get_dictation(s.db, id) {
+        .Some(d) => {
+            let _ = update_dictation(s.db, Dictation { status: "done", error: "", ..d })
+        }
+        .None => {}
+    }
+}
+
+fn on_paste(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { std.sys.Clock, std.sys.Fs } {
     let immediate = pending.extra == "1"
-    let pasted = ok && resp_bool(line, "pasted")
-    let label = if pasted { "Texte collé" } else { "Collage impossible" }
-    if immediate && s.dict_phase == 3u64 {
-        s.dict_pill_text = label.clone()
-        s.dict_pill_until_ms = now_ms() + 1900u64
-        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, label)
-    } else {
-        set_status(mut s, label, if pasted { 1u64 } else { 2u64 })
+    let pasted = resp_bool(line, "pasted")
+    let reason = resp_str(line, "reason")
+    let restored = resp_bool(line, "restored")
+    let left_text = resp_bool(line, "left_text")
+    let outcome = core.paste_outcome(ok, pasted, reason, restored, left_text)
+    let needs_clip_set = core.paste_needs_clipboard_set(core.paste_outcome(ok, pasted, resp_str(line, "reason"), restored, left_text))
+    match outcome {
+        .Pasted { restored: was_restored, reason: why } => {
+            mark_dictation_done(s, pending.ref_id)
+            if immediate {
+                s.dict_phase = 3u64
+                pill_result(mut s, "Texte collé")
+            } else {
+                set_status(mut s, "Texte collé", 1u64)
+            }
+            if !was_restored && why.len() > 0u64 {
+                let notice = "Presse-papiers non restauré : ${core.paste_reason_label(why)}"
+                set_status(mut s, notice, 2u64)
+            }
+        },
+        .LeftInClipboard { reason: why } => {
+            mark_dictation_done(s, pending.ref_id)
+            let text = "Texte copié : ${core.paste_reason_label(why)}"
+            if immediate {
+                s.dict_phase = 3u64
+                pill_result(mut s, text)
+            } else {
+                set_status(mut s, text, 1u64)
+            }
+        },
+        .Impossible { reason: why } => {
+            let shown = "Collage impossible : ${core.paste_reason_label(why)}"
+            if needs_clip_set {
+                s.pending_clip_label = shown.clone()
+                let extra = if immediate { "pill-impossible" } else { "history-impossible" }
+                let rid = act_req(mut s, "clip_set", pending.ref_id, extra)
+                let _ = helper_send(s.helper, req_clipboard_set_text(rid, dictation_text(s, pending.ref_id)))
+            } else {
+                if immediate {
+                    s.dict_phase = 3u64
+                    pill_result(mut s, shown)
+                }
+                set_status(mut s, shown, 2u64)
+            }
+        }
     }
 }
 
@@ -2171,7 +2246,7 @@ fn request_copy(mut s: AppState, id: u64, text: str, immediate: bool) needs { Na
     let _ = helper_send(s.helper, req_clipboard_set_text(rid, text))
     if immediate {
         s.dict_phase = 3u64
-        s.dict_pill_text = "Texte copié"
+        s.dict_pill_text = "Copie…"
         s.dict_pill_until_ms = now_ms() + 1900u64
         pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text)
     }
@@ -2179,20 +2254,41 @@ fn request_copy(mut s: AppState, id: u64, text: str, immediate: bool) needs { Na
 
 fn on_clip_set(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { std.sys.Clock } {
     let _ = line
-    let _ = ok
     let extra = pending.extra.clone()
+    let history = extra == "history" || extra == "history-impossible"
+    if !ok {
+        set_status(mut s, "Le texte n'a pas pu être copié dans le presse-papiers.", 0u64)
+        if !history {
+            s.dict_phase = 3u64
+        }
+        return
+    }
     if extra == "history" {
         set_status(mut s, "Texte copié.", 1u64)
         return
     }
-    let label = if extra == "pill-impossible" { "Collage impossible" } else { "Texte copié" }
+    if extra == "history-impossible" {
+        let label = if s.pending_clip_label.is_empty() { "Collage impossible" } else { s.pending_clip_label.clone() }
+        set_status(mut s, label, 2u64)
+        return
+    }
+    let impossible = extra == "pill-impossible"
+    let label = if impossible {
+        if s.pending_clip_label.is_empty() { "Collage impossible" } else { s.pending_clip_label.clone() }
+    } else {
+        "Texte copié"
+    }
     s.dict_phase = 3u64
-    s.dict_pill_text = label.clone()
-    s.dict_pill_until_ms = now_ms() + 1900u64
-    pill_update(mut s, 0.0f32, s.dict_elapsed_ms, label)
+    pill_result(mut s, label)
+    if impossible {
+        set_status(mut s, label, 2u64)
+    }
 }
 
 fn notify_dict_pending(mut s: AppState, id: u64, raw_text: str) needs { std.sys.Clock, Native } {
+    if s.helper != 0u64 {
+        capture_clip_target(mut s, "pending:${id}")
+    }
     hide_pill(mut s)
     s.dict_phase = 0u64
     s.dict_pill_text = ""

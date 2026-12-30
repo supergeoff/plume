@@ -17,6 +17,35 @@ priv fn app_test_bytes(count: u64) -> Vec<u8> {
     out
 }
 
+priv fn app_test_has_pending(s: AppState, kind: str) -> bool {
+    for i in 0..s.pending.len() {
+        if s.pending[i].kind == kind {
+            return true
+        }
+    }
+    false
+}
+
+priv fn app_test_last_pending(s: AppState, kind: str) -> PendingReq {
+    let found = PendingReq {}
+    for i in 0..s.pending.len() {
+        if s.pending[i].kind == kind {
+            let p = s.pending[i]
+            found = PendingReq { id: p.id, kind: p.kind.clone(), ref_id: p.ref_id, extra: p.extra.clone() }
+        }
+    }
+    found
+}
+
+priv fn app_test_helper_line(raw: u64) -> str needs { std.sys.Clock } {
+    let lines: Vec<str> = []
+    let timer = std.time.Timer.start()
+    while lines.len() == 0u64 && timer.elapsed_ms() < 2000u64 {
+        lines = helper_poll(raw)
+    }
+    if lines.len() == 0u64 { "" } else { lines[0].clone() }
+}
+
 test "actions chemins et nombres" {
     assert act_base_name("/a/b/c.txt") == "c.txt"
     assert act_base_name("C:\\dossiers\\reunion.flac") == "reunion.flac"
@@ -490,6 +519,149 @@ test "actions autorisations audio systeme et panneaux de reglages" {
     assert s.perm_mic == "authorized" && s.perm_system == "denied" && !s.perm_access
     apply_perm_response(mut s, "{\"system_audio\":\"authorized\"}", false)
     assert s.perm_system == "authorized"
+}
+
+test "actions collage accessibilite laisse le texte copie" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-paste-a11y")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.dict_phase = 2u64
+        on_paste(mut s, PendingReq { id: 1u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":1,\"ok\":true,\"pasted\":false,\"reason\":\"accessibility\",\"restored\":false,\"left_text\":true}")
+        assert !app_test_has_pending(s, "clip_set")
+        assert s.dict_phase == 3u64
+        assert s.status_line == "Texte copié : Autorise l'accessibilité pour coller automatiquement."
+        assert s.status_tone == 1u64
+    }
+}
+
+test "actions collage presse-papiers protege refuse sans ecrire" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-paste-protected")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        on_paste(mut s, PendingReq { id: 2u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":2,\"ok\":true,\"pasted\":false,\"reason\":\"clipboard_protected\",\"restored\":false,\"left_text\":false}")
+        assert !app_test_has_pending(s, "clip_set")
+        assert !s.status_line.contains("Texte copié")
+        assert s.status_tone == 2u64
+        assert s.status_line == "Collage impossible : Le presse-papiers contient un contenu protégé, il n'a pas été touché."
+    }
+}
+
+test "actions collage cible disparue replie sur clipboard.set_text" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-paste-target")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        on_paste(mut s, PendingReq { id: 3u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":3,\"ok\":true,\"pasted\":false,\"reason\":\"target_gone\",\"restored\":false,\"left_text\":false}")
+        assert app_test_has_pending(s, "clip_set")
+        let clip = app_test_last_pending(s, "clip_set")
+        assert clip.id > 0u64
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_clipboard_set_text(clip.id, "Texte factice.")
+        helper_stop(s.helper)
+        s.helper = 0u64
+        s.dict_phase = 2u64
+        on_clip_set(mut s, clip, true, "{\"id\":9,\"ok\":true}")
+        assert s.status_line == "Collage impossible : L'application visée n'est plus là."
+        assert s.status_tone == 2u64
+    }
+}
+
+test "actions collage resultat colle et notice de restauration" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-paste-notice")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        on_paste(mut s, PendingReq { id: 4u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":4,\"ok\":true,\"pasted\":true,\"restored\":false,\"reason\":\"clipboard_changed\"}")
+        assert !app_test_has_pending(s, "clip_set")
+        assert s.status_line == "Presse-papiers non restauré : Le presse-papiers a changé pendant le collage, il n'a pas été restauré."
+        assert s.status_tone == 2u64
+        s.status_line = ""
+        s.status_tone = 1u64
+        on_paste(mut s, PendingReq { id: 5u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":5,\"ok\":true,\"pasted\":true,\"restored\":false,\"reason\":\"\"}")
+        assert !s.status_line.contains("Presse-papiers non restauré")
+        assert s.status_line == "Texte collé"
+        assert !app_test_has_pending(s, "clip_set")
+    }
+}
+
+test "actions collage capture la cible brute du helper" {
+    provide { std.sys.Host } {
+        let s = AppState {}
+        capture_clip_target(mut s, "dict")
+        let req = app_test_last_pending(s, "target_capture")
+        assert req.kind == "target_capture"
+        assert req.extra == "dict"
+        on_target_capture(mut s, req, true, "{\"id\":8,\"ok\":true,\"target\":{\"platform\":\"mac\",\"pid\":3,\"name\":\"Exemple\"}}")
+        assert s.clip_target == "{\"platform\":\"mac\",\"pid\":3,\"name\":\"Exemple\"}"
+        assert s.clip_target_at_ms > 0u64
+        on_target_capture(mut s, req, false, "{\"id\":8,\"ok\":false,\"error\":\"no_target\"}")
+        assert s.clip_target == ""
+        on_target_capture(mut s, req, true, "{\"id\":8,\"ok\":true,\"target\":\"chaine\"}")
+        assert s.clip_target == ""
+    }
+}
+
+test "actions collage requete de collage avec cible recente ou omise" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-paste-request")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        s.clip_target = "{\"platform\":\"mac\",\"pid\":3}"
+        s.clip_target_at_ms = now_ms()
+        request_paste(mut s, 1u64, "Texte factice.", true)
+        let p1 = app_test_last_pending(s, "paste")
+        assert p1.id > 0u64
+        let sent1 = app_test_helper_line(s.helper)
+        assert sent1 == req_paste_text_target(p1.id, "Texte factice.", "{\"platform\":\"mac\",\"pid\":3}", true)
+        s.clip_target = ""
+        s.clip_target_at_ms = 0u64
+        request_paste(mut s, 1u64, "Texte factice.", false)
+        let p2 = app_test_last_pending(s, "paste")
+        assert p2.id > p1.id
+        let sent2 = app_test_helper_line(s.helper)
+        assert sent2 == req_paste_text(p2.id, "Texte factice.")
+        assert !sent2.contains("\"target\"")
+        assert !sent2.contains("\"restore\"")
+        s.clip_target = "{\"platform\":\"mac\",\"pid\":3}"
+        let now = now_ms()
+        s.clip_target_at_ms = if now > 1_800_001u64 { now - 1_800_001u64 } else { 0u64 }
+        request_paste(mut s, 1u64, "Texte factice.", true)
+        let p3 = app_test_last_pending(s, "paste")
+        assert p3.id > p2.id
+        let sent3 = app_test_helper_line(s.helper)
+        assert sent3 == req_paste_text(p3.id, "Texte factice.")
+        assert !sent3.contains("\"target\"")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions clipboard set en echec signale une erreur" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-clip-fail")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.dict_phase = 2u64
+        on_clip_set(mut s, PendingReq { id: 6u64, kind: "clip_set", extra: "pill" }, false, "{\"id\":6,\"ok\":false,\"error\":\"clipboard_failed\"}")
+        assert !s.status_line.contains("Texte copié")
+        assert s.status_line == "Le texte n'a pas pu être copié dans le presse-papiers."
+        assert s.status_tone == 0u64
+        assert s.dict_phase == 3u64
+        s.dict_phase = 2u64
+        s.status_line = ""
+        on_clip_set(mut s, PendingReq { id: 7u64, kind: "clip_set", extra: "history" }, false, "{\"id\":7,\"ok\":false}")
+        assert s.dict_phase == 2u64
+        assert s.status_tone == 0u64
+    }
 }
 
 test "actions detail garde le titre en cours de saisie" {

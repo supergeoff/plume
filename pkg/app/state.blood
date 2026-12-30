@@ -106,6 +106,9 @@ pub struct AppState {
     pub dict_warning: str = ""
     pub dict_pill_text: str = ""
     pub dict_pending_cleanup: u64 = 0u64
+    pub clip_target: str = ""
+    pub clip_target_at_ms: u64 = 0u64
+    pub pending_clip_label: str = ""
 
     // Enregistrement de réunion
     pub rec_active: bool = false
