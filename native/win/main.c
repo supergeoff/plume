@@ -28,6 +28,7 @@ void paste_target_capture_handle(const JVal *req);
 void ui_hotkey_register_handle(const JVal *req);
 void ui_hotkey_unregister_handle(const JVal *req);
 void ui_escape_monitor_handle(const JVal *req);
+void hotkey_shutdown(void);
 void ui_pill_show_handle(const JVal *req);
 void ui_pill_update_handle(const JVal *req);
 void ui_pill_hide_handle(const JVal *req);
@@ -280,6 +281,7 @@ int main(void) {
         }
     }
     buf_free(&buf);
+    hotkey_shutdown();
     ExitProcess(0);
     return 0;
 }
