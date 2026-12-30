@@ -43,6 +43,13 @@ pub struct MicDevice {
     pub is_default: bool = false
 }
 
+pub struct DetectNotice {
+    pub ident: str = ""
+    pub app: str = ""
+    pub kind: str = ""
+    pub at_ms: u64 = 0u64
+}
+
 pub struct AppState {
     pub data_dir: str = ""
     pub db: str = ""
@@ -66,6 +73,8 @@ pub struct AppState {
     pub detect_apps: Vec<core.DetectedApp> = []
     pub detector_raw: u64 = 0u64
     pub retries: Vec<RetryItem> = []
+    pub recovery_id: u64 = 0u64
+    pub prevent_sleep_on: bool = false
     pub meeting_search: Vec<SearchBlob> = []
     pub status_until_ms: u64 = 0u64
     pub dict_pill_until_ms: u64 = 0u64
@@ -85,6 +94,7 @@ pub struct AppState {
     pub key_editing: str = ""
     pub key_value: str = ""
     pub hotkey_capture: bool = false
+    pub hotkey_slot: str = ""
     pub audio_connected: bool = false
     pub text_connected: bool = false
     pub audio_test_msg: str = ""
@@ -108,6 +118,7 @@ pub struct AppState {
 
     // Dictée
     pub dict_phase: u64 = 0u64
+    pub dict_session: str = ""
     pub dict_started_ms: u64 = 0u64
     pub dict_elapsed_ms: u64 = 0u64
     pub dict_level: f32 = 0.0f32
@@ -117,10 +128,14 @@ pub struct AppState {
     pub dict_warning: str = ""
     pub dict_pill_text: str = ""
     pub dict_pending_cleanup: u64 = 0u64
+    pub clip_target: str = ""
+    pub clip_target_at_ms: u64 = 0u64
+    pub pending_clip_label: str = ""
 
     // Enregistrement de réunion
     pub rec_active: bool = false
     pub rec_starting: bool = false
+    pub rec_session: str = ""
     pub rec_meeting_id: u64 = 0u64
     pub rec_started_ms: u64 = 0u64
     pub rec_elapsed_ms: u64 = 0u64
@@ -136,11 +151,7 @@ pub struct AppState {
 
     // Détection
     pub detect_armed: bool = false
-    pub detect_ident: str = ""
-    pub detect_app: str = ""
-    pub detect_kind: str = ""
-    pub detect_body: str = ""
-    pub detect_at_ms: u64 = 0u64
+    pub detect_notices: Vec<DetectNotice> = []
 
     // Suppression en attente de confirmation
     pub confirm_kind: str = ""

@@ -1,0 +1,45 @@
+namespace core
+
+test "paste outcome colle restaure ou laisse selon la reponse du helper" {
+    assert paste_outcome(true, true, "", true, false) == .Pasted { restored: true, reason: "" }
+    assert paste_outcome(true, true, "clipboard_changed", false, false) == .Pasted { restored: false, reason: "clipboard_changed" }
+    assert paste_outcome(true, false, "accessibility", false, true) == .LeftInClipboard { reason: "accessibility" }
+    assert paste_outcome(true, false, "clipboard_protected", false, false) == .Impossible { reason: "clipboard_protected" }
+}
+
+test "paste outcome sans pasted ne rend jamais Pasted" {
+    let ok_faux = paste_outcome(false, true, "", false, false)
+    assert ok_faux == .Impossible { reason: "" }
+    let champs_vides = paste_outcome(true, false, "", false, false)
+    assert champs_vides == .Impossible { reason: "" }
+    let laisse = paste_outcome(false, false, "modifiers_held", false, true)
+    assert laisse == .LeftInClipboard { reason: "modifiers_held" }
+}
+
+test "paste needs clipboard set respecte les protections" {
+    assert !paste_needs_clipboard_set(.Pasted { restored: true, reason: "" })
+    assert !paste_needs_clipboard_set(.Pasted { restored: false, reason: "clipboard_changed" })
+    assert !paste_needs_clipboard_set(.LeftInClipboard { reason: "accessibility" })
+    assert !paste_needs_clipboard_set(.Impossible { reason: "clipboard_protected" })
+    assert !paste_needs_clipboard_set(.Impossible { reason: "clipboard_too_large" })
+    assert !paste_needs_clipboard_set(.Impossible { reason: "snapshot_failed" })
+    assert !paste_needs_clipboard_set(.Impossible { reason: "too_large" })
+    assert !paste_needs_clipboard_set(.Impossible { reason: "empty" })
+    assert paste_needs_clipboard_set(.Impossible { reason: "target_gone" })
+    assert paste_needs_clipboard_set(.Impossible { reason: "" })
+}
+
+test "paste reason label couvre tous les codes" {
+    assert paste_reason_label("accessibility") == "Autorise l'accessibilité pour coller automatiquement."
+    assert paste_reason_label("target_gone") == "L'application visée n'est plus là."
+    assert paste_reason_label("clipboard_protected") == "Le presse-papiers contient un contenu protégé, il n'a pas été touché."
+    assert paste_reason_label("clipboard_too_large") == "Le presse-papiers est trop volumineux pour être sauvegardé."
+    assert paste_reason_label("snapshot_failed") == "Le presse-papiers n'a pas pu être sauvegardé."
+    assert paste_reason_label("modifiers_held") == "Relâche les touches de modification, le texte est dans le presse-papiers."
+    assert paste_reason_label("inject_failed") == "Le collage automatique a échoué, le texte est dans le presse-papiers."
+    assert paste_reason_label("too_large") == "Le texte dépasse la taille du presse-papiers."
+    assert paste_reason_label("clipboard_changed") == "Le presse-papiers a changé pendant le collage, il n'a pas été restauré."
+    assert paste_reason_label("restore_failed") == "Le presse-papiers n'a pas pu être restauré."
+    assert paste_reason_label("inconnu") == "Le collage automatique a échoué."
+    assert paste_reason_label("") == "Le collage automatique a échoué."
+}

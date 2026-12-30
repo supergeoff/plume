@@ -24,6 +24,7 @@ pub struct Settings {
     pub sounds_enabled: bool = true
     pub meet_key: u32 = 15u32
     pub meet_mods: u32 = 6144u32
+    pub meeting_mic_only: bool = false
     pub detect_enabled: bool = true
     pub detect_muted: str = ""
     pub summarize_auto: bool = true
@@ -36,7 +37,7 @@ pub struct Settings {
     pub max_mb: u64 = 300u64
 }
 
-pub fn default_settings() -> Settings { Settings {} }
+priv fn default_settings() -> Settings { Settings {} }
 
 fn parse_bool(v: Option<str>, fallback: bool) -> bool {
     match v {
@@ -89,6 +90,7 @@ pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
         sounds_enabled: parse_bool(get_setting(path, "sounds_enabled"), d.sounds_enabled)
         meet_key: parse_u32(get_setting(path, "meet_key"), d.meet_key)
         meet_mods: parse_u32(get_setting(path, "meet_mods"), d.meet_mods)
+        meeting_mic_only: parse_bool(get_setting(path, "meeting_mic_only"), d.meeting_mic_only)
         detect_enabled: parse_bool(get_setting(path, "detect_enabled"), d.detect_enabled)
         detect_muted: str_or(get_setting(path, "detect_muted"), d.detect_muted)
         summarize_auto: parse_bool(get_setting(path, "summarize_auto"), d.summarize_auto)
@@ -126,6 +128,7 @@ pub fn save_settings(path: str, s: Settings) -> bool needs { std.sys.Fs } {
     ok = set_setting(path, "sounds_enabled", if s.sounds_enabled { "1" } else { "0" }) && ok
     ok = set_setting(path, "meet_key", "${s.meet_key}") && ok
     ok = set_setting(path, "meet_mods", "${s.meet_mods}") && ok
+    ok = set_setting(path, "meeting_mic_only", if s.meeting_mic_only { "1" } else { "0" }) && ok
     ok = set_setting(path, "detect_enabled", if s.detect_enabled { "1" } else { "0" }) && ok
     ok = set_setting(path, "detect_muted", s.detect_muted) && ok
     ok = set_setting(path, "summarize_auto", if s.summarize_auto { "1" } else { "0" }) && ok
@@ -149,6 +152,10 @@ pub fn output_mode(s: Settings) -> core.OutputMode {
 
 pub fn shortcut_mode(s: Settings) -> core.ShortcutMode {
     if s.shortcut_mode == 1u64 { core.ShortcutMode.PushToTalk } else { core.ShortcutMode.Toggle }
+}
+
+pub fn meeting_system_enabled(s: Settings) -> bool {
+    !s.meeting_mic_only
 }
 
 pub fn retention(s: Settings) -> core.Retention {

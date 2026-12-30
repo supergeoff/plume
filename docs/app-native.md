@@ -149,11 +149,99 @@ premier lancement et non à l'installation. Un refus laisse l'état 1 et ne bloq
 fonctions. `native_notifications_status()` ne rend que l'état mémorisé ; `native_init()` et
 `native_notifications_refresh()` lancent la lecture asynchrone.
 
+### Notifications Windows
+
+Sous Windows, l'état de la barre des tâches et des notifications (fenêtre cachée, icône,
+présence, info-bulle, toasts, hook de capture) appartient au fil tray qui pompe les messages : les
+autres fonctions `plume_app_*` ne le modifient jamais directement et déposent un message
+`WM_PLUME_*` avec une copie libérée par le fil tray. L'épinglage de la fenêtre principale fait
+exception : `plume_app_pin_main_window` et `plume_app_set_chrome` s'appliquent directement sur le
+fil Blood qui possède la fenêtre, car `SetWindowSubclass` exige ce fil ; `g_pin_width`,
+`g_pin_height` et `g_pin_subclass_hwnd` restent sur ce fil et ne sont pas partagés avec le fil
+tray. `g_tray_hwnd` est écrit sous `g_lock` après
+la création de la fenêtre et remis à `NULL` sous le même verrou à sa destruction ; les autres
+états partagés (`g_recording`, `g_duration`, `g_status_state`, `g_notif_status`) restent protégés
+par `g_lock` et la file d'actions par `g_queue_lock`. `plume_ensure_tray` passe par
+`InitOnceExecuteOnce` pour ne démarrer qu'un seul fil tray et faire attendre les appelants
+jusqu'à ce que la fenêtre soit prête.
+
+Sous Windows, `plume_app_notify_meeting` crée une fenêtre popup native sans activation dans le
+processus principal (`pkg/app/win/app_native_win.c`), sur le fil de la barre des tâches qui pompe
+les messages. La classe `PlumeToastWnd` est enregistrée une seule fois ; la fenêtre utilise
+`WS_POPUP | WS_BORDER` et `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`, sans
+`SetForegroundWindow` ni `SW_SHOW` (seulement `SW_SHOWNOACTIVATE`). Elle mesure environ 360 × 140
+à l'échelle DPI (`GetDpiForWindow` quand il est disponible, sinon `LOGPIXELSX` de `GetDeviceCaps`)
+et se place en bas à droite de la zone de travail rendue par
+`SystemParametersInfo(SPI_GETWORKAREA, ...)`, les fenêtres simultanées s'empilant vers le haut.
+Le fond est sombre, le texte clair et la police Segoe UI.
+
+Elle porte deux contrôles `STATIC` (titre et corps) et trois boutons `BUTTON` « Enregistrer »
+(ID 1), « Ignorer » (ID 2) et « Ne plus demander » (ID 3). `WM_COMMAND` sur ces identifiants, le
+clic sur le titre ou le corps (`SS_NOTIFY`) et `WM_LBUTTONUP` poussent respectivement
+`notif:<ident>:record`, `notif:<ident>:ignore`, `notif:<ident>:never` ou `notif:<ident>:click`,
+puis détruisent la fenêtre. Une minuterie de 10 secondes (`WM_TIMER`) la ferme sans action. Une
+table associe chaque identifiant à sa fenêtre : un nouvel appel avec le même identifiant détruit
+l'ancienne fenêtre avant d'en créer une, et `plume_app_notifications_clear(ident)` détruit la
+fenêtre correspondante. Si la création du toast échoue (toute erreur de `plume_toast_post` ou `plume_toast_create` : tray absent, mémoire, `RegisterClassExW`, `CreateWindowExW`, polices ou contrôles), l'appel retombe sur l'info-bulle
+`plume_show_balloon(ident, title, body)` ; `plume_app_notify` garde l'info-bulle actuelle. Depuis
+les fils Blood, `plume_show_balloon` dépose un message `WM_PLUME_BALLOON` copié vers le fil tray ;
+le repli interne depuis un toast s'affiche directement sur ce fil.
+
+Tests manuels Windows à faire sur une machine Windows (non exécutés sur macOS) : déclencher une
+détection de réunion et vérifier la popup en bas à droite sans vol de focus, avec le titre, le
+corps et les trois boutons lisibles ; cliquer « Enregistrer », « Ignorer » puis « Ne plus
+demander » et vérifier l'action `notif:<ident>:...` correspondante et la fermeture de la popup ;
+cliquer sur le texte et vérifier `notif:<ident>:click` ; laisser la popup ouverte 10 secondes et
+vérifier sa fermeture sans action ; appeler deux fois `notify_meeting` avec le même identifiant et
+vérifier le remplacement, puis avec deux identifiants différents et vérifier l'empilement et
+`notifications_clear` ; vérifier le repli en info-bulle quand la création de fenêtre échoue. La
+compilation Windows réelle de `pkg/app/win/app_native_win.c` n'a pas été lancée sur macOS : seuls
+une analyse syntaxique C17 avec des en-têtes factices et un contrôle des symboles ont été faits,
+donc `./scripts/verify-windows.ps1` et ces tests restent à exécuter sur Windows.
+
 Le lancement à l'ouverture de session utilise `SMAppService.mainAppService` et demande une
 application signée dans un bundle `.app`. macOS peut placer le service en attente de confirmation
 dans les Réglages Système, ce que rend l'état 2. L'accessibilité sert au collage : l'application
 affiche l'état avec `native_accessibility_trusted()` et déclenche la demande système avec
 `native_request_accessibility()`.
+
+## Lot C : sessions audio, reprise et import
+
+Le lot C ne change pas les fonctions C du module du processus principal. Le moteur audio
+multi-sessions vit dans le helper séparé (`native/plume-native.m` sous macOS, `native/win/audio_win.c`
+sous Windows) ; `plume_app_dock_set_state` et l'icône de la barre des tâches continuent de refléter
+l'enregistrement, et Blood pilote `prevent_sleep` tant qu'une session est active.
+
+- **Sessions concurrentes** : Blood ouvre une session helper par dictée (`d<id>`) et par réunion
+  (`m<id>`), avec `record.start` (`session_id`, `mic_enabled`, `system_enabled`, `mic_uid`) et
+  `record.stop`. Les deux peuvent tourner ensemble ; `shutdown_runtime` arrête chaque session active
+  avant de fermer le helper. Les événements `record_levels`, `record_warning` et
+  `record_interrupted` sont routés par `session_id` ; le détail du protocole et de `session.json` est
+  dans `native/README.md` et `docs/contracts.md`.
+- **Reprise** : au lancement, une réunion restée `recording` avec de l'audio est clôturée en
+  `recorded` avec `halted` et `recovery_id` s'il est vide, sans essai automatique. La modale
+  « Reprendre une réunion interrompue » propose « Ignorer » (`recovery:ignore`, qui pose
+  `halted: "Reprise ignorée"`) et « Traiter » (`recovery:process`, qui ajoute `meeting_resume`). Le
+  détail d'une réunion arrêtée non transcrite offre « Reprendre la transcription »
+  (`meeting:resume:<id>`). Une interruption de veille (événement `record_interrupted`) produit le
+  même état et la même proposition.
+- **Micro seul** : le réglage `meeting_mic_only` (clé SQLite `meeting_mic_only`, défaut `false`),
+  exposé dans Réglages › Réunions par l'interrupteur « Micro seulement » et l'action
+  `setting:toggle:meeting_mic_only`, envoie `system_enabled:false` et crée la réunion avec
+  `has_system:false` ; `system.pcm` reste vide. Le changer pendant un enregistrement ne modifie pas
+  la session en cours.
+- **Import et parties bornées** : l'import est refusé pendant une capture en cours (enregistrement ou dictée), pas pendant la transcription, l'URL
+  audio est validée avant toute extraction et un échec supprime le dossier créé. Les parties sont
+  bornées par `max_mb` (`effective_chunk_limits`, `max_samples_for_bytes`, `fits_payload`), recoupées
+  une fois dans un silence si besoin, et leurs bornes sont mémorisées dans `meeting_part_ranges`.
+- **Essais persistants** : la table `retries` conserve les essais en attente entre deux lancements
+  et un essai non consommé est replanifié sans être perdu.
+- **Vérifications** : `blood check --all-errors`, `blood lint`, `blood test`, `./scripts/build-native.sh` et
+  `./scripts/verify.sh --fast` passent à la clôture. Les sondes macOS exécutées (sessions concurrentes,
+  routage par `session_id`, idempotence, fermeture de stdin, trous, échecs d'écriture simulés) et ce qui
+  reste à confirmer (capture réelle avec autorisations TCC, débranchement matériel, veille réelle,
+  gestes dans Plume.app) sont consignés dans `native/README.md`. Sous Windows, la compilation réelle et
+  les sondes manuelles restent à faire sur une machine Windows.
 
 ## Limites et précautions
 
@@ -172,3 +260,7 @@ affiche l'état avec `native_accessibility_trusted()` et déclenche la demande s
   fermer proprement.
 - L'ouverture des réglages système et l'activation peuvent être visibles ; elles passent par le
   fil principal et ne bloquent pas l'appelant.
+
+## Licence
+
+Les portions adaptées de hex sont couvertes par `THIRD_PARTY_NOTICES.md` (licence MIT, copyright 2026 Christopher Langton).

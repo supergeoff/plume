@@ -57,16 +57,21 @@ scan_dir() {
 
 scan_repo
 
-# Dossiers de données de Plume : ceux passés en argument, PLUME_DATA_DIR, puis l'emplacement réel.
+# Dossiers de données de Plume : PLUME_DATA_DIR et les arguments sont toujours scannés.
+# Les emplacements par défaut ne le sont que si PLUME_DATA_DIR n'est pas demandé.
+SCAN_DEFAULT=1
 if [ -n "${PLUME_DATA_DIR:-}" ]; then
+    SCAN_DEFAULT=0
     scan_dir "$PLUME_DATA_DIR"
 fi
 for d in "$@"; do
     scan_dir "$d"
 done
-scan_dir "$HOME/Library/Application Support/Plume"
-if [ -n "${APPDATA:-}" ]; then
-    scan_dir "$APPDATA/Plume"
+if [ "$SCAN_DEFAULT" -eq 1 ]; then
+    scan_dir "$HOME/Library/Application Support/Plume"
+    if [ -n "${APPDATA:-}" ]; then
+        scan_dir "$APPDATA/Plume"
+    fi
 fi
 
 if [ "$FOUND" -ne 0 ]; then

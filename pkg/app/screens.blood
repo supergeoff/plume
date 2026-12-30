@@ -167,6 +167,10 @@ fn area_reply(field: str, move ev: ui.InputEvent) -> ui.Reply<Msg> {
     }
 }
 
+fn status_tone_of(tone: u64) -> Tone {
+    if tone == 1u64 { Tone.Ok } else if tone == 2u64 { Tone.Danger } else { Tone.Neutral }
+}
+
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) needs { std.sys.Clock, std.sys.Env } {
     let th = theme_of(s.dark)
     let p = pal(th)
@@ -185,46 +189,78 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) needs { std.sys.Clock, std.sys
             })
             v.button_box("menu-backdrop", "", .Fill, .Fill, backdrop_st, Msg.Action { name: "menu:close" })
         }
-        if s.screen is Screen.Onboarding {
-            v.col("onboarding-page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
-                draw_onboarding(s, mut v, th)
-            })
-        } else {
-            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
-                draw_sidebar(s, mut v, th)
-                draw_main_background(mut v, th, |mut v| {
-                    match s.screen {
-                        .Meetings => draw_meetings(s, mut v, th)
-                        .MeetingDetail => draw_meeting_detail(s, mut v, th)
-                        .Dictations => draw_dictations(s, mut v, th)
-                        .Settings => draw_settings_home(s, mut v, th)
-                        .SettingsAudio => draw_settings_audio(s, mut v, th)
-                        .SettingsText => draw_settings_text(s, mut v, th)
-                        .SettingsDictation => draw_settings_dictation(s, mut v, th)
-                        .SettingsMeetings => draw_settings_meetings(s, mut v, th)
-                        .SettingsExport => draw_settings_export(s, mut v, th)
-                        .SettingsApp => draw_settings_app(s, mut v, th)
-                        .Permissions => draw_permissions(s, mut v, th)
-                        .Onboarding => {}
-                    }
+        v.col("page-shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+            if !s.status_line.is_empty() {
+                v.row("status-zone", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(tokens.SPACE_24, tokens.SPACE_8) }, |mut v| {
+                    notice(mut v, "status", s.status_line, status_tone_of(s.status_tone), th)
                 })
-            })
-        }
+            }
+            if s.screen is Screen.Onboarding {
+                v.col("onboarding-page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                    draw_onboarding(s, mut v, th)
+                })
+            } else {
+                v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                    draw_sidebar(s, mut v, th)
+                    draw_main_background(mut v, th, |mut v| {
+                        match s.screen {
+                            .Meetings => draw_meetings(s, mut v, th)
+                            .MeetingDetail => draw_meeting_detail(s, mut v, th)
+                            .Dictations => draw_dictations(s, mut v, th)
+                            .Settings => draw_settings_home(s, mut v, th)
+                            .SettingsAudio => draw_settings_audio(s, mut v, th)
+                            .SettingsText => draw_settings_text(s, mut v, th)
+                            .SettingsDictation => draw_settings_dictation(s, mut v, th)
+                            .SettingsMeetings => draw_settings_meetings(s, mut v, th)
+                            .SettingsExport => draw_settings_export(s, mut v, th)
+                            .SettingsApp => draw_settings_app(s, mut v, th)
+                            .Permissions => draw_permissions(s, mut v, th)
+                            .Onboarding => {}
+                        }
+                    })
+                })
+            }
+        })
         if !s.confirm_kind.is_empty() {
             draw_confirm(s, mut v, th)
         }
         if s.hotkey_capture {
             draw_hotkey_capture(s, mut v, th)
         }
+        if s.recovery_id != 0u64 {
+            match find_meeting(s, s.recovery_id) {
+                .Some(m) => draw_recovery(m, mut v, th),
+                .None => {}
+            }
+        }
+    })
+}
+
+fn draw_recovery(m: Meeting, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    let body = "La réunion « ${m.title} » s'est arrêtée sans se terminer (${core.format_duration_short(m.duration_ms / 1000u64)} d'audio). Veux-tu la transcrire maintenant ?"
+    modal(mut v, "recovery", 460.0, th, |mut v| {
+        text_line(mut v, "rtitle", "Reprendre une réunion interrompue", dialog_title_font(), p.foreground)
+        text_wrapped(mut v, "rtext", body, body_font(), p.muted_foreground)
+        v.row("ractions", ui.Box { w: .Fill, justify: .End, gap: tokens.SPACE_10 }, |mut v| {
+            button(mut v, "ignore", "Ignorer", ButtonKind.Secondary, th, action_msg("recovery:ignore"))
+            button(mut v, "process", "Traiter", ButtonKind.Primary, th, action_msg("recovery:process"))
+        })
     })
 }
 
 fn draw_hotkey_capture(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
     let p = pal(th)
+    let slot = if s.hotkey_slot == "meeting" { "meeting" } else { "dictation" }
+    let current_key = if slot == "meeting" { s.settings.meet_key } else { s.settings.dict_key }
+    let current_mods = if slot == "meeting" { s.settings.meet_mods } else { s.settings.dict_mods }
     modal(mut v, "hotkey-capture", 400.0, th, |mut v| {
-        text_line(mut v, "htitle", "Nouveau raccourci de dictée", dialog_title_font(), p.foreground)
+        text_line(mut v, "htitle", core.hotkey_capture_title(slot), dialog_title_font(), p.foreground)
         text_wrapped(mut v, "hdetail", hotkey_capture_detail(), body_font(), p.muted_foreground)
-        text_line(mut v, "hcurrent", "Actuel : ${shortcut_label(s.settings.dict_key, s.settings.dict_mods)}", caption_font(), p.muted_foreground)
+        text_line(mut v, "hcurrent", "Actuel : ${shortcut_label(current_key, current_mods)}", caption_font(), p.muted_foreground)
+        if !s.status_line.is_empty() {
+            notice(mut v, "hstatus", s.status_line, status_tone_of(s.status_tone), th)
+        }
         v.row("hactions", ui.Box { w: .Fill, justify: .End, gap: tokens.SPACE_10 }, |mut v| {
             button(mut v, "cancel", "Annuler", ButtonKind.Secondary, th, action_msg("hotkey:cancel"))
         })
@@ -388,10 +424,50 @@ fn meeting_subtitle(s: AppState, m: Meeting, off: i64) -> str {
     }
 }
 
+/// Cause d'arrêt affichée sous le titre d'une réunion, tronquée à 80 octets au plus.
+pub fn meeting_halt_subtitle(m: Meeting) -> str {
+    if m.halted.is_empty() {
+        return ""
+    }
+    let text = m.halted.trim()
+    if text.len() <= 80u64 {
+        return text.clone()
+    }
+    let end = 77u64
+    while end > 0u64 && (text.byte(end) & 192u8) == 128u8 {
+        end -= 1u64
+    }
+    "${text[0..end]}…"
+}
+
+fn draw_import_button(mut v: ui.View<Msg>, disabled: bool, th: ui.tokens.Theme) {
+    if !disabled {
+        button_icon(mut v, "import", "square.and.arrow.down", "Importer un fichier", ButtonKind.Secondary, th, action_msg("import:pick"))
+        return
+    }
+    let p = pal(th)
+    let st = v.style(ui.Style {
+        font: control_font()
+        bg: .Some(p.control)
+        color: .Some(p.muted_foreground)
+        radius: 8.0
+        pad: ui.Insets.xy(CONTROL_PAD_X, 0.0)
+        opacity: tokens.OPACITY_OPACITY_DISABLED
+    })
+    let text_st = v.style(ui.Style { font: control_font(), color: .Some(p.muted_foreground) })
+    v.row("import", ui.Box { style: st, w: .Hug, h: .Fixed { pt: BUTTON_HEIGHT }, align: .Center, justify: .Center, gap: 6.0 }, |mut v| {
+        icon_line(mut v, "ico", "square.and.arrow.down", 14.0, p.muted_foreground)
+        v.text("label", "Importer un fichier", text_st)
+    })
+    v.describe(ui.DISABLED, "")
+    v.describe_label("Importer un fichier")
+}
+
 fn draw_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs { std.sys.Clock } {
     let p = pal(th)
+    let import_off = import_blocked(s)
     page_bar(mut v, "Réunions", th, |mut v| {
-        button_icon(mut v, "import", "square.and.arrow.down", "Importer un fichier", ButtonKind.Secondary, th, action_msg("import:pick"))
+        draw_import_button(mut v, import_off, th)
         if s.rec_active {
             button_icon(mut v, "record", "stop.fill", "Arrêter", ButtonKind.Danger, th, action_msg("meeting:toggle"))
         } else {
@@ -449,6 +525,12 @@ fn draw_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs { 
                         v.col("txt", ui.Box { gap: 2.0, w: .Fill }, |mut v| {
                             text_line(mut v, "t", m.title, row_font(), p.foreground)
                             text_line(mut v, "s", meeting_subtitle(s, m, off), caption_tab_font(), p.muted_foreground)
+                            if m.halted.len() > 0u64 {
+                                let halt_sub = meeting_halt_subtitle(m)
+                                if halt_sub.len() > 0u64 {
+                                    text_line(mut v, "h", halt_sub, caption_tab_font(), p.destructive)
+                                }
+                            }
                         })
                         let show_prog = m.progress > 0u64 && m.progress < 100u64 && !m.transcribed && m.halted.len() == 0u64 && !(s.rec_active && s.rec_meeting_id == m.id) && !(s.rec_stopping && s.rec_meeting_id == m.id) && !(m.status == "waiting" || m.next_try_at > 0u64)
                         if show_prog {
@@ -469,6 +551,23 @@ fn draw_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs { 
                 i += 1u64
             }
         })
+    }
+    let drop = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(if import_off { ui.Color.clear() } else { p.row_hover })
+        radius: tokens.RADIUS_RADIUS_LG
+        border_w: 1.0
+        border: .Some(p.outline)
+        pad: ui.Insets.xy(tokens.SPACE_16, tokens.SPACE_14)
+        opacity: if import_off { tokens.OPACITY_OPACITY_DISABLED } else { 1.0f32 }
+    })
+    v.row("drop", ui.Box { style: drop, w: .Fill, align: .Center, justify: .Center }, |mut v| {
+        text_line(mut v, "drop-t", "Déposer ici un fichier audio ou vidéo", caption_font(), p.muted_foreground)
+    })
+    if import_off {
+        v.describe(ui.DISABLED, "")
+    } else {
+        v.on_click(action_msg("import:pick"))
     }
 }
 
@@ -548,11 +647,16 @@ fn draw_meeting_detail(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) ne
     padded_top(mut v, "tabs-wrap", 0.0, |mut v| {
         v.row("tabs-row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: tokens.SPACE_12 }, |mut v| {
             segmented_fit(mut v, "tabs", tabs, s.detail_tab, th, |ix| action_msg("meeting:tab:${ix}"))
-            if s.detail_tab == 0u64 {
-                button_icon(mut v, "redo", "arrow.clockwise", "Refaire", ButtonKind.Ghost, th, action_msg("meeting:summary:${m.id}"))
-            } else if s.detail_tab == 1u64 {
-                button_icon(mut v, "retry-tr", "arrow.clockwise", "Transcrire de nouveau", ButtonKind.Ghost, th, action_msg("meeting:retranscribe:${m.id}"))
-            }
+            v.row("tab-acts", ui.Box { w: .Hug, h: .Hug, gap: tokens.SPACE_8, align: .Center }, |mut v| {
+                if !m.transcribed && m.halted.len() > 0u64 {
+                    button(mut v, "resume", "Reprendre la transcription", ButtonKind.Secondary, th, action_msg("meeting:resume:${m.id}"))
+                }
+                if s.detail_tab == 0u64 {
+                    button_icon(mut v, "redo", "arrow.clockwise", "Refaire", ButtonKind.Ghost, th, action_msg("meeting:summary:${m.id}"))
+                } else if s.detail_tab == 1u64 {
+                    button_icon(mut v, "retry-tr", "arrow.clockwise", "Transcrire de nouveau", ButtonKind.Ghost, th, action_msg("meeting:retranscribe:${m.id}"))
+                }
+            })
         })
     })
     if s.rec_active && s.rec_meeting_id == m.id && s.rec_warning.len() > 0u64 {
@@ -950,7 +1054,7 @@ fn draw_settings_dictation(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme
             setting_texts(mut v, "Raccourci", "Démarre et termine une dictée.", th)
             v.row("keys-row", ui.Box { w: .Hug, h: .Hug, gap: tokens.SPACE_8, align: .Center }, |mut v| {
                 key_caps(mut v, shortcut_label(s.settings.dict_key, s.settings.dict_mods), th)
-                button_small(mut v, "change-hotkey", "Modifier", ButtonKind.Secondary, th, action_msg("hotkey:capture"))
+                button_small(mut v, "change-hotkey", "Modifier", ButtonKind.Secondary, th, action_msg("hotkey:capture:dictation"))
             })
         })
         list_divider(mut v, "d1", th)
@@ -1003,7 +1107,15 @@ fn draw_settings_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme)
     list_group(mut v, "grp", th, |mut v| {
         list_row(mut v, "r-shortcut", th, |mut v| {
             setting_texts(mut v, "Raccourci", "Démarre et arrête l'enregistrement.", th)
-            key_caps(mut v, shortcut_label(s.settings.meet_key, s.settings.meet_mods), th)
+            v.row("keys-row", ui.Box { w: .Hug, h: .Hug, gap: tokens.SPACE_8, align: .Center }, |mut v| {
+                key_caps(mut v, shortcut_label(s.settings.meet_key, s.settings.meet_mods), th)
+                button_small(mut v, "change-hotkey", "Modifier", ButtonKind.Secondary, th, action_msg("hotkey:capture:meeting"))
+            })
+        })
+        list_divider(mut v, "d-mic-only", th)
+        list_row(mut v, "r-mic-only", th, |mut v| {
+            setting_texts(mut v, "Micro seulement", "N'enregistre que le micro, sans le son du système.", th)
+            switch_control(mut v, "sw", s.settings.meeting_mic_only, th, action_msg("setting:toggle:meeting_mic_only"))
         })
         list_divider(mut v, "d1", th)
         list_row(mut v, "r-detect", th, |mut v| {

@@ -50,7 +50,7 @@ if (Test-Path -LiteralPath $out) {
 
 $libs = @(
     "user32", "gdi32", "shell32", "ole32", "oleaut32", "uuid", "advapi32",
-    "winhttp", "winmm", "mmdevapi", "mfplat", "mfreadwrite", "mfuuid", "propsys", "shlwapi"
+    "winhttp", "winmm", "mmdevapi", "powrprof", "mfplat", "mfreadwrite", "mfuuid", "propsys", "shlwapi"
 )
 $clangArgs = @(
     "--target=x86_64-pc-windows-msvc",

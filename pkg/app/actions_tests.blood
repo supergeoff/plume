@@ -17,6 +17,149 @@ priv fn app_test_bytes(count: u64) -> Vec<u8> {
     out
 }
 
+priv fn app_test_has_pending(s: AppState, kind: str) -> bool {
+    for i in 0..s.pending.len() {
+        if s.pending[i].kind == kind {
+            return true
+        }
+    }
+    false
+}
+
+priv fn app_test_last_pending(s: AppState, kind: str) -> PendingReq {
+    let found = PendingReq {}
+    for i in 0..s.pending.len() {
+        if s.pending[i].kind == kind {
+            let p = s.pending[i]
+            found = PendingReq { id: p.id, kind: p.kind.clone(), ref_id: p.ref_id, extra: p.extra.clone() }
+        }
+    }
+    found
+}
+
+priv fn app_test_helper_line(raw: u64) -> str needs { std.sys.Clock } {
+    let lines: Vec<str> = []
+    let timer = std.time.Timer.start()
+    while lines.len() == 0u64 && timer.elapsed_ms() < 2000u64 {
+        lines = helper_poll(raw)
+    }
+    if lines.len() == 0u64 { "" } else { lines[0].clone() }
+}
+
+priv fn app_test_count_pending(s: AppState, kind: str) -> u64 {
+    let count = 0u64
+    for i in 0..s.pending.len() {
+        if s.pending[i].kind == kind {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn app_test_dead_helper() -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let raw = test_echo_helper()
+    helper_stop(raw)
+    raw
+}
+
+priv fn app_test_collect_lines(raw: u64, want: u64) -> Vec<str> needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    let timer = std.time.Timer.start()
+    while out.len() < want && timer.elapsed_ms() < 2000u64 {
+        let lines = helper_poll(raw)
+        for i in 0..lines.len() {
+            out.push(lines[i].clone())
+        }
+    }
+    out
+}
+
+priv fn app_test_drain_lines(raw: u64, ms: u64) -> Vec<str> needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    let timer = std.time.Timer.start()
+    while timer.elapsed_ms() < ms {
+        let lines = helper_poll(raw)
+        for i in 0..lines.len() {
+            out.push(lines[i].clone())
+        }
+    }
+    out
+}
+
+priv fn app_test_line_with(lines: Vec<str>, needle: str) -> str {
+    for i in 0..lines.len() {
+        if lines[i].contains(needle) {
+            return lines[i].clone()
+        }
+    }
+    ""
+}
+
+priv fn app_test_count_lines(lines: Vec<str>, needle: str) -> u64 {
+    let count = 0u64
+    for i in 0..lines.len() {
+        if lines[i].contains(needle) {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn app_test_retry_at(s: AppState, kind: str, id: u64, part: u64) -> u64 {
+    for i in 0..s.retries.len() {
+        if s.retries[i].kind == kind && s.retries[i].id == id && s.retries[i].part == part {
+            return s.retries[i].at_ms
+        }
+    }
+    0u64
+}
+
+priv fn app_test_pcm_halves(half: u64, first_value: i32, second_value: i32) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(half * 4u64)
+    let u1 = if first_value < 0i32 { (first_value.to_i64() + 65536i64).to_u64() } else { first_value.to_u64() }
+    let b10 = (u1 & 255u64).to_u8()
+    let b11 = ((u1 >> 8u64) & 255u64).to_u8()
+    let i = 0u64
+    while i < half {
+        out.push(b10)
+        out.push(b11)
+        i += 1u64
+    }
+    let u2 = if second_value < 0i32 { (second_value.to_i64() + 65536i64).to_u64() } else { second_value.to_u64() }
+    let b20 = (u2 & 255u64).to_u8()
+    let b21 = ((u2 >> 8u64) & 255u64).to_u8()
+    let j = 0u64
+    while j < half {
+        out.push(b20)
+        out.push(b21)
+        j += 1u64
+    }
+    out
+}
+
+
+/// PCM pseudo-aléatoire déterministe, avec une plage de silence bornée en échantillons.
+priv fn app_test_noise_pcm(samples: u64, silent_from: u64, silent_to: u64) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(samples * 2u64)
+    let state = 0x9E3779B9u64
+    let i = 0u64
+    while i < samples {
+        if i >= silent_from && i < silent_to {
+            out.push(0u8)
+            out.push(0u8)
+        } else {
+            state = state ^ ((state << 13u64) & 0xFFFFFFFFu64)
+            state = state ^ (state >> 17u64)
+            state = state ^ ((state << 5u64) & 0xFFFFFFFFu64)
+            let sample = (state >> 8u64) & 65535u64
+            out.push((sample & 255u64).to_u8())
+            out.push(((sample >> 8u64) & 255u64).to_u8())
+        }
+        i += 1u64
+    }
+    out
+}
+
 test "actions chemins et nombres" {
     assert act_base_name("/a/b/c.txt") == "c.txt"
     assert act_base_name("C:\\dossiers\\reunion.flac") == "reunion.flac"
@@ -123,19 +266,443 @@ test "actions raccourci ignore pendant la capture" {
     }
 }
 
+test "actions Echap appui annule la dictee" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-escape-cancel")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "escape", "{\"pressed\":true,\"repeat\":false}")
+        assert s.dict_phase == 2u64
+        assert app_test_has_pending(s, "dict_stop_cancel")
+        assert !app_test_has_pending(s, "dict_stop")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions Echap relachement sans effet" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-escape-release")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "escape", "{\"pressed\":false,\"repeat\":false}")
+        assert s.dict_phase == 1u64
+        assert !app_test_has_pending(s, "dict_stop_cancel")
+        assert !app_test_has_pending(s, "dict_stop")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions Echap repetition ignoree" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-escape-repeat")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "escape", "{\"pressed\":true,\"repeat\":true}")
+        assert s.dict_phase == 1u64
+        assert !app_test_has_pending(s, "dict_stop_cancel")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions raccourci repetition ignoree en toggle" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hotkey-repeat-toggle")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.settings.shortcut_mode = 0u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\",\"repeat\":false}")
+        assert s.dict_phase == 1u64
+        assert app_test_count_pending(s, "dict_start") == 1u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\",\"repeat\":true}")
+        assert s.dict_phase == 1u64
+        assert app_test_count_pending(s, "dict_start") == 1u64
+        assert app_test_count_pending(s, "dict_stop") == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions raccourci repetition ignoree en push-to-talk" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hotkey-repeat-ptt")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.settings.shortcut_mode = 1u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\",\"repeat\":true}")
+        assert s.dict_phase == 0u64
+        assert app_test_count_pending(s, "dict_start") == 0u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\",\"repeat\":false}")
+        assert s.dict_phase == 1u64
+        assert app_test_count_pending(s, "dict_start") == 1u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"released\",\"repeat\":false}")
+        assert s.dict_phase == 2u64
+        assert app_test_count_pending(s, "dict_stop") == 1u64
+        helper_stop(s.helper)
+    }
+}
+
 test "actions file des essais ajout maj retrait" {
-    let s = AppState {}
-    add_retry(mut s, "dict_send", 4u64, 0u64, 1000u64, 0u64)
-    assert has_retry(s, "dict_send", 4u64, 0u64)
-    assert !has_retry(s, "dict_send", 4u64, 1u64)
-    add_retry(mut s, "dict_send", 4u64, 0u64, 2500u64, 2u64)
-    assert s.retries.len() == 1u64
-    assert s.retries[0].at_ms == 2500u64 && s.retries[0].attempt == 2u64
-    add_retry(mut s, "meeting_poll", 9u64, 1u64, 300u64, 0u64)
-    assert s.retries.len() == 2u64
-    drop_retry(mut s, "dict_send", 4u64, 0u64)
-    assert !has_retry(s, "dict_send", 4u64, 0u64)
-    assert has_retry(s, "meeting_poll", 9u64, 1u64)
+    provide { std.sys.Host } {
+        let s = AppState {}
+        add_retry(mut s, "dict_send", 4u64, 0u64, 1000u64, 0u64)
+        assert has_retry(s, "dict_send", 4u64, 0u64)
+        assert !has_retry(s, "dict_send", 4u64, 1u64)
+        add_retry(mut s, "dict_send", 4u64, 0u64, 2500u64, 2u64)
+        assert s.retries.len() == 1u64
+        assert s.retries[0].at_ms == 2500u64 && s.retries[0].attempt == 2u64
+        add_retry(mut s, "meeting_poll", 9u64, 1u64, 300u64, 0u64)
+        assert s.retries.len() == 2u64
+        drop_retry(mut s, "dict_send", 4u64, 0u64)
+        assert !has_retry(s, "dict_send", 4u64, 0u64)
+        assert has_retry(s, "meeting_poll", 9u64, 1u64)
+    }
+}
+
+test "actions essais persistes en base" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-retries-db")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        add_retry(mut s, "meeting_send", 9u64, 2u64, 1000u64, 1u64)
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64
+        assert rows[0].kind == "meeting_send" && rows[0].id == 9u64 && rows[0].part == 2u64
+        assert rows[0].at_ms == 1000u64 && rows[0].attempt == 1u64
+        add_retry(mut s, "meeting_send", 9u64, 2u64, 2000u64, 2u64)
+        let replaced = load_retries(s.db)
+        assert replaced.len() == 1u64
+        assert replaced[0].at_ms == 2000u64 && replaced[0].attempt == 2u64
+        drop_retry(mut s, "meeting_send", 9u64, 2u64)
+        assert load_retries(s.db).len() == 0u64
+        assert !has_retry(s, "meeting_send", 9u64, 2u64)
+    }
+}
+
+test "actions essais recharges depuis la base" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-retries-load")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert save_retry(s.db, RetryItem { kind: "summary", id: 7u64, part: 0u64, at_ms: 1500u64, attempt: 1u64 })
+        assert s.retries.len() == 0u64
+        load_retries_into(mut s)
+        assert has_retry(s, "summary", 7u64, 0u64)
+        assert s.retries.len() == 1u64
+        assert s.retries[0].at_ms == 1500u64 && s.retries[0].attempt == 1u64
+    }
+}
+
+test "actions essai non consomme reprogramme sans etre perdu" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-retries-keep")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion à envoyer"
+            created_at: 1000u64
+            status: "recorded"
+        })
+        add_retry(mut s, "meeting_send", mid, 1u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "meeting_send", mid, 1u64)
+        assert s.retries[0].at_ms == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].at_ms == 6000u64
+
+        let resume_id = insert_meeting(s.db, Meeting {
+            title: "Réunion à reprendre"
+            created_at: 1000u64
+            status: "transcribing"
+            audio_dir: std.path.join(s.data_dir, "resume")
+        })
+        assert upsert_part(s.db, PartRow { meeting_id: resume_id, part: 1u64, status: "pending" })
+        add_retry(mut s, "meeting_resume", resume_id, 0u64, 1000u64, 0u64)
+        let item = RetryItem { kind: "meeting_resume", id: resume_id, part: 0u64, at_ms: 1000u64, attempt: 0u64 }
+        assert !run_retry(mut s, item, 1000u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "meeting_resume", resume_id, 0u64)
+        let at = 0u64
+        for i in 0..s.retries.len() {
+            if s.retries[i].kind == "meeting_resume" && s.retries[i].id == resume_id {
+                at = s.retries[i].at_ms
+            }
+        }
+        assert at == 6000u64
+    }
+}
+
+test "actions essai orphelin abandonne sans reprogrammation" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-retries-orphan")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        add_retry(mut s, "dict_send", 777u64, 0u64, 1000u64, 0u64)
+        add_retry(mut s, "meeting_resume", 778u64, 0u64, 1000u64, 0u64)
+        add_retry(mut s, "summary", 779u64, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert !has_retry(s, "dict_send", 777u64, 0u64)
+        assert !has_retry(s, "meeting_resume", 778u64, 0u64)
+        assert !has_retry(s, "summary", 779u64, 0u64)
+        assert s.retries.len() == 0u64
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions essai consomme abandonne ou reprogramme sans ecrasement" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-retries-consumed")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recorded"
+            halted: "Interrompu."
+        })
+        add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+
+        s.settings.export_dir = std.path.join(td.path(), "absent")
+        let mid2 = insert_meeting(s.db, Meeting {
+            title: "Réunion exportée"
+            created_at: 1000u64
+            status: "done"
+            transcribed: true
+        })
+        add_retry(mut s, "export", mid2, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "export", mid2, 0u64)
+        let at = 0u64
+        for i in 0..s.retries.len() {
+            if s.retries[i].kind == "export" && s.retries[i].id == mid2 {
+                at = s.retries[i].at_ms
+            }
+        }
+        assert at > 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "export" && rows[0].id == mid2
+        assert rows[0].at_ms == at
+    }
+}
+
+test "actions echec envoi dictee conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-send-dead-dict")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation {
+            created_at: 1000u64
+            status: "pending"
+            has_audio: true
+        })
+        let ddir = dictation_audio_dir(s.data_dir, did)
+        assert act_ensure_dir(ddir)
+        let pcm = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(ddir, "mic.pcm"), pcm.view_of())
+        let d = get_dictation(s.db, did) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: ddir, ..d })
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "dict_send", did, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "dict_send", did, 0u64)
+        assert app_test_retry_at(s, "dict_send", did, 0u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "dict_send" && rows[0].at_ms == 6000u64
+        assert (get_dictation(s.db, did) ?? Dictation {}).status == "pending"
+        assert !app_test_has_pending(s, "dict_transcribe")
+    }
+}
+
+test "actions echec nettoyage dictee conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-clean-dead")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation {
+            created_at: 1000u64
+            status: "transcribing"
+            raw_text: "Bonjour."
+            clean_ok: false
+        })
+        s.settings.cleanup_enabled = true
+        s.settings.clean_model = "modele"
+        s.settings.text_url = "https://texte.exemple/v1"
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "dict_clean_resume", did, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "dict_clean_resume", did, 0u64)
+        assert app_test_retry_at(s, "dict_clean_resume", did, 0u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "dict_clean_resume" && rows[0].at_ms == 6000u64
+        let d = get_dictation(s.db, did) ?? Dictation {}
+        assert d.raw_text == "Bonjour."
+        assert !app_test_has_pending(s, "dict_clean")
+    }
+}
+
+test "actions echec envoi partie conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-send-dead-part")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "recorded"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let bytes = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "part-1.flac"), bytes.view_of())
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir, ..m })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "pending" })
+        reload_meetings(mut s)
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "meeting_send", mid, 1u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "meeting_send", mid, 1u64)
+        assert app_test_retry_at(s, "meeting_send", mid, 1u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "meeting_send" && rows[0].at_ms == 6000u64
+        let parts = list_parts(s.db, mid)
+        assert parts.len() == 1u64 && parts[0].status == "pending"
+        assert (get_meeting(s.db, mid) ?? Meeting {}).status == "recorded"
+        assert !app_test_has_pending(s, "meeting_send")
+    }
+}
+
+test "actions echec suivi partie conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-poll-dead")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "transcribing"
+            task_id: "trn_1"
+        })
+        reload_meetings(mut s)
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "meeting_poll", mid, 1u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "meeting_poll", mid, 1u64)
+        assert app_test_retry_at(s, "meeting_poll", mid, 1u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "meeting_poll" && rows[0].at_ms == 6000u64
+        assert !app_test_has_pending(s, "meeting_poll")
+    }
+}
+
+test "actions echec resume conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-summary-dead")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.text_url = "https://texte.exemple/v1"
+        s.settings.summary_model = "modele"
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "done"
+            transcribed: true
+        })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "done", progress: 100u64 })
+        let segs: Vec<core.Segment> = [
+            core.Segment { start_ms: 0u64, end_ms: 1000u64, speaker: "A", text: "Bonjour." }
+        ]
+        assert replace_segments(s.db, mid, 1u64, segs.view_of())
+        reload_meetings(mut s)
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "summary", mid, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "summary", mid, 0u64)
+        assert app_test_retry_at(s, "summary", mid, 0u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "summary" && rows[0].at_ms == 6000u64
+        assert (get_meeting(s.db, mid) ?? Meeting {}).summary_pending
+        assert !app_test_has_pending(s, "meeting_summary")
+    }
+}
+
+test "actions liste due perimee ne renvoie pas une partie" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-stale-due")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "recorded"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let bytes = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "part-1.flac"), bytes.view_of())
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir, ..m })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "pending" })
+        reload_meetings(mut s)
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        let raw = test_echo_helper()
+        assert raw != 0u64
+        s.helper = raw
+        add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
+        add_retry(mut s, "meeting_send", mid, 1u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert app_test_count_pending(s, "meeting_send") == 1u64
+        assert s.retries.len() == 0u64
+        helper_stop(raw)
+    }
+}
+
+test "actions essai du reverifie existence et echeance" {
+    provide { std.sys.Host } {
+        let s = AppState {}
+        add_retry(mut s, "summary", 7u64, 0u64, 2000u64, 0u64)
+        assert retry_due_now(s, "summary", 7u64, 0u64, 1999u64) is .None
+        match retry_due_now(s, "summary", 7u64, 0u64, 2000u64) {
+            .Some(x) => { assert x.at_ms == 2000u64 && x.id == 7u64 }
+            .None => { assert false }
+        }
+        add_retry(mut s, "summary", 7u64, 0u64, 3000u64, 1u64)
+        assert retry_due_now(s, "summary", 7u64, 0u64, 2500u64) is .None
+        drop_retry(mut s, "summary", 7u64, 0u64)
+        assert retry_due_now(s, "summary", 7u64, 0u64, 9000u64) is .None
+    }
 }
 
 test "actions detail reunion parties locuteurs et purge" {
@@ -297,8 +864,150 @@ test "actions reprise au demarrage dictee et reunion" {
         act_schedule_resume(mut s)
         assert (get_dictation(s.db, did) ?? Dictation {}).status == "pending"
         assert has_retry(s, "dict_send", did, 0u64)
-        assert (get_meeting(s.db, mid) ?? Meeting {}).status == "recorded"
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.status == "recorded"
+        assert m.halted == "Enregistrement interrompu."
+        assert s.recovery_id == mid
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+    }
+}
+
+test "actions reprise detecte reunion interrompue avec audio" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-audio")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recording"
+            has_system: true
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let mic = app_test_bytes(128u64)
+        let sys = app_test_bytes(32000u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), mic.view_of())
+        assert act_write_bytes(session_file(mdir, "system.pcm"), sys.view_of())
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir, ..m })
+        reload_meetings(mut s)
+        s.retries.clear()
+        act_schedule_resume(mut s)
+        let after = get_meeting(s.db, mid) ?? Meeting {}
+        assert after.status == "recorded"
+        assert after.halted == "Enregistrement interrompu."
+        assert after.duration_ms == 1000u64
+        assert s.recovery_id == mid
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions reprise detecte reunion interrompue sans audio" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-empty")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion vide"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir, ..m })
+        reload_meetings(mut s)
+        s.retries.clear()
+        act_schedule_resume(mut s)
+        let after = get_meeting(s.db, mid) ?? Meeting {}
+        assert after.status == "recorded"
+        assert after.halted == "Enregistrement interrompu, aucun audio"
+        assert s.recovery_id == 0u64
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions reprise traiter ajoute l'essai et efface l'arret" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-process")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recorded"
+            duration_ms: 4000u64
+            halted: "Enregistrement interrompu."
+        })
+        reload_meetings(mut s)
+        s.retries.clear()
+        s.recovery_id = mid
+        let cmds = ui.Cmds.new<Msg>()
+        let before = now_ms()
+        handle_action(mut s, "recovery:process", mut cmds)
+        let after = now_ms()
+        assert s.recovery_id == 0u64
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.halted.is_empty()
         assert has_retry(s, "meeting_resume", mid, 0u64)
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64
+        assert rows[0].kind == "meeting_resume" && rows[0].id == mid && rows[0].part == 0u64
+        assert rows[0].at_ms >= before && rows[0].at_ms <= after
+        assert rows[0].at_ms == app_test_retry_at(s, "meeting_resume", mid, 0u64)
+        assert s.status_line == "Transcription de la réunion en cours…"
+    }
+}
+
+test "actions reprise ignorer marque la reunion sans essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-ignore")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recorded"
+            halted: "Enregistrement interrompu."
+        })
+        reload_meetings(mut s)
+        s.retries.clear()
+        s.recovery_id = mid
+        let cmds = ui.Cmds.new<Msg>()
+        handle_action(mut s, "recovery:ignore", mut cmds)
+        assert s.recovery_id == 0u64
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.halted == "Reprise ignorée"
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions reprise bouton reprend la transcription" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-resume")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recorded"
+            halted: "Reprise ignorée"
+            next_try_at: 5000u64
+        })
+        reload_meetings(mut s)
+        s.retries.clear()
+        let cmds = ui.Cmds.new<Msg>()
+        handle_action(mut s, "meeting:resume:${mid}", mut cmds)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.halted.is_empty()
+        assert m.next_try_at == 0u64
+        assert has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 1u64
     }
 }
 
@@ -492,6 +1201,223 @@ test "actions autorisations audio systeme et panneaux de reglages" {
     assert s.perm_system == "authorized"
 }
 
+test "actions collage accessibilite laisse le texte copie" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-paste-a11y")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.dict_phase = 2u64
+        on_paste(mut s, PendingReq { id: 1u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":1,\"ok\":true,\"pasted\":false,\"reason\":\"accessibility\",\"restored\":false,\"left_text\":true}")
+        assert !app_test_has_pending(s, "clip_set")
+        assert s.dict_phase == 3u64
+        assert s.status_line == "Texte copié : Autorise l'accessibilité pour coller automatiquement."
+        assert s.status_tone == 1u64
+    }
+}
+
+test "actions collage presse-papiers protege refuse sans ecrire" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-paste-protected")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        on_paste(mut s, PendingReq { id: 2u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":2,\"ok\":true,\"pasted\":false,\"reason\":\"clipboard_protected\",\"restored\":false,\"left_text\":false}")
+        assert !app_test_has_pending(s, "clip_set")
+        assert !s.status_line.contains("Texte copié")
+        assert s.status_tone == 2u64
+        assert s.status_line == "Collage impossible : Le presse-papiers contient un contenu protégé, il n'a pas été touché."
+    }
+}
+
+test "actions collage cible disparue replie sur clipboard.set_text" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-paste-target")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        on_paste(mut s, PendingReq { id: 3u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":3,\"ok\":true,\"pasted\":false,\"reason\":\"target_gone\",\"restored\":false,\"left_text\":false}")
+        assert app_test_has_pending(s, "clip_set")
+        let clip = app_test_last_pending(s, "clip_set")
+        assert clip.id > 0u64
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_clipboard_set_text(clip.id, "Texte factice.")
+        helper_stop(s.helper)
+        s.helper = 0u64
+        s.dict_phase = 2u64
+        on_clip_set(mut s, clip, true, "{\"id\":9,\"ok\":true}")
+        assert s.status_line == "Collage impossible : L'application visée n'est plus là."
+        assert s.status_tone == 2u64
+    }
+}
+
+test "actions collage resultat colle et notice de restauration" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-paste-notice")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        on_paste(mut s, PendingReq { id: 4u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":4,\"ok\":true,\"pasted\":true,\"restored\":false,\"reason\":\"clipboard_changed\"}")
+        assert !app_test_has_pending(s, "clip_set")
+        assert s.status_line == "Presse-papiers non restauré : Le presse-papiers a changé pendant le collage, il n'a pas été restauré."
+        assert s.status_tone == 2u64
+        s.status_line = ""
+        s.status_tone = 1u64
+        on_paste(mut s, PendingReq { id: 5u64, kind: "paste", ref_id: did, extra: "1" }, true, "{\"id\":5,\"ok\":true,\"pasted\":true,\"restored\":false,\"reason\":\"\"}")
+        assert !s.status_line.contains("Presse-papiers non restauré")
+        assert s.status_line == "Texte collé"
+        assert !app_test_has_pending(s, "clip_set")
+    }
+}
+
+test "actions collage capture la cible brute du helper" {
+    provide { std.sys.Host } {
+        let s = AppState {}
+        capture_clip_target(mut s, "dict")
+        let req = app_test_last_pending(s, "target_capture")
+        assert req.kind == "target_capture"
+        assert req.extra == "dict"
+        on_target_capture(mut s, req, true, "{\"id\":8,\"ok\":true,\"target\":{\"platform\":\"mac\",\"pid\":3,\"name\":\"Exemple\"}}")
+        assert s.clip_target == "{\"platform\":\"mac\",\"pid\":3,\"name\":\"Exemple\"}"
+        assert s.clip_target_at_ms > 0u64
+        assert !app_test_has_pending(s, "paste")
+        on_target_capture(mut s, req, false, "{\"id\":8,\"ok\":false,\"error\":\"no_target\"}")
+        assert s.clip_target == ""
+        on_target_capture(mut s, req, true, "{\"id\":8,\"ok\":true,\"target\":\"chaine\"}")
+        assert s.clip_target == ""
+        assert !app_test_has_pending(s, "paste")
+    }
+}
+
+test "actions collage cible fraiche envoie directement la requete ciblee" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-paste-fresh")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        s.clip_target = "{\"platform\":\"mac\",\"pid\":3}"
+        s.clip_target_at_ms = now_ms()
+        request_paste(mut s, 1u64, "Texte factice.", true)
+        assert app_test_count_pending(s, "target_capture") == 0u64
+        assert app_test_count_pending(s, "paste_target") == 0u64
+        let p = app_test_last_pending(s, "paste")
+        assert p.id > 0u64
+        assert p.extra == "1"
+        assert s.dict_phase == 3u64
+        assert s.dict_pill_text == "Collage…"
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_paste_text_target(p.id, "Texte factice.", "{\"platform\":\"mac\",\"pid\":3}", true)
+        helper_stop(s.helper)
+    }
+}
+
+test "actions collage cible vide capture puis colle avec cible" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-paste-capture-ok")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        request_paste(mut s, did, "Texte factice.", true)
+        assert app_test_count_pending(s, "paste") == 0u64
+        let target = app_test_last_pending(s, "paste_target")
+        assert target.ref_id == did
+        assert target.extra == "1"
+        assert s.dict_phase == 3u64
+        assert s.dict_pill_text == "Collage…"
+        let sent_capture = app_test_helper_line(s.helper)
+        assert sent_capture == req_target_capture(target.id)
+        on_target_capture(mut s, target, true, "{\"id\":9,\"ok\":true,\"target\":{\"platform\":\"mac\",\"pid\":3}}")
+        assert s.clip_target == "{\"platform\":\"mac\",\"pid\":3}"
+        assert s.clip_target_at_ms > 0u64
+        assert app_test_count_pending(s, "paste_target") == 1u64
+        let paste = app_test_last_pending(s, "paste")
+        assert paste.ref_id == did
+        assert paste.extra == "1"
+        let sent_paste = app_test_helper_line(s.helper)
+        assert sent_paste == req_paste_text_target(paste.id, "Texte factice.", "{\"platform\":\"mac\",\"pid\":3}", true)
+        helper_stop(s.helper)
+    }
+}
+
+test "actions collage cible vide capture en echec colle sans cible" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-paste-capture-fail")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        request_paste(mut s, did, "Texte factice.", true)
+        let target = app_test_last_pending(s, "paste_target")
+        let _ = app_test_helper_line(s.helper)
+        on_target_capture(mut s, target, false, "{\"id\":9,\"ok\":false,\"error\":\"no_target\"}")
+        assert s.clip_target == ""
+        assert app_test_count_pending(s, "paste_target") == 1u64
+        let paste = app_test_last_pending(s, "paste")
+        assert paste.ref_id == did
+        assert paste.extra == "1"
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_paste_text(paste.id, "Texte factice.")
+        assert !sent.contains("\"target\"")
+        assert !sent.contains("\"restore\"")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions collage cible perimee relance la capture puis colle" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-paste-stale")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        s.clip_target = "{\"platform\":\"mac\",\"pid\":3}"
+        let now = now_ms()
+        s.clip_target_at_ms = if now > 1_800_001u64 { now - 1_800_001u64 } else { 0u64 }
+        request_paste(mut s, did, "Texte factice.", false)
+        assert s.clip_target == ""
+        assert app_test_count_pending(s, "paste") == 0u64
+        let target = app_test_last_pending(s, "paste_target")
+        assert target.ref_id == did
+        assert target.extra == "0"
+        let sent_capture = app_test_helper_line(s.helper)
+        assert sent_capture == req_target_capture(target.id)
+        on_target_capture(mut s, target, true, "{\"id\":9,\"ok\":true,\"target\":{\"platform\":\"mac\",\"pid\":7}}")
+        assert s.clip_target == "{\"platform\":\"mac\",\"pid\":7}"
+        let paste = app_test_last_pending(s, "paste")
+        assert paste.ref_id == did
+        assert paste.extra == "0"
+        let sent_paste = app_test_helper_line(s.helper)
+        assert sent_paste == req_paste_text_target(paste.id, "Texte factice.", "{\"platform\":\"mac\",\"pid\":7}", true)
+        helper_stop(s.helper)
+    }
+}
+
+test "actions clipboard set en echec signale une erreur" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-clip-fail")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.dict_phase = 2u64
+        on_clip_set(mut s, PendingReq { id: 6u64, kind: "clip_set", extra: "pill" }, false, "{\"id\":6,\"ok\":false,\"error\":\"clipboard_failed\"}")
+        assert !s.status_line.contains("Texte copié")
+        assert s.status_line == "Le texte n'a pas pu être copié dans le presse-papiers."
+        assert s.status_tone == 0u64
+        assert s.dict_phase == 3u64
+        s.dict_phase = 2u64
+        s.status_line = ""
+        on_clip_set(mut s, PendingReq { id: 7u64, kind: "clip_set", extra: "history" }, false, "{\"id\":7,\"ok\":false}")
+        assert s.dict_phase == 2u64
+        assert s.status_tone == 0u64
+    }
+}
+
 test "actions detail garde le titre en cours de saisie" {
     provide { std.sys.Host } {
         let td = std.test.TempDir.with_prefix("plume-title")?
@@ -515,3 +1441,1666 @@ test "actions detail garde le titre en cours de saisie" {
         assert s.edit_title == "Atelier"
     }
 }
+
+test "actions capture raccourci par creneau prepare la verification" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hk-capture")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.meet_key = 0u32
+        s.settings.meet_mods = 2048u32
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let cmds = ui.Cmds.new<Msg>()
+        handle_action(mut s, "hotkey:capture:meeting", mut cmds)
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        let _ = handle_native_action(mut s, "keycap:15:6144")
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        assert s.settings.meet_key == 0u32
+        assert s.settings.meet_mods == 2048u32
+        let req = app_test_last_pending(s, "hotkey_reg")
+        assert req.id > 0u64
+        assert req.extra == "meeting:15:6144"
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_hotkey_register(req.id, "meeting", 15u32, 6144u32)
+        helper_stop(s.helper)
+    }
+}
+
+test "actions on_hotkey_reg succes enregistre et sauvegarde les deux creneaux" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hk-ok")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let dict_key_avant = s.settings.dict_key
+        let dict_mods_avant = s.settings.dict_mods
+        s.settings.meet_key = 0u32
+        s.settings.meet_mods = 2048u32
+        s.hotkey_capture = true
+        s.hotkey_slot = "meeting"
+        on_hotkey_reg(mut s, PendingReq { id: 1u64, kind: "hotkey_reg", extra: "meeting:15:6144" }, true, "", "{\"id\":1,\"ok\":true}")
+        assert s.settings.meet_key == 15u32
+        assert s.settings.meet_mods == 6144u32
+        assert s.settings.dict_key == dict_key_avant
+        assert s.settings.dict_mods == dict_mods_avant
+        assert !s.hotkey_capture
+        assert s.hotkey_slot.is_empty()
+        assert s.status_line == "Raccourci enregistré."
+        assert s.status_tone == 1u64
+        let saved = load_settings(s.db)
+        assert saved.meet_key == 15u32
+        assert saved.meet_mods == 6144u32
+        assert saved.dict_key == dict_key_avant
+        assert saved.dict_mods == dict_mods_avant
+
+        s.hotkey_capture = true
+        s.hotkey_slot = "dictation"
+        on_hotkey_reg(mut s, PendingReq { id: 2u64, kind: "hotkey_reg", extra: "dictation:12:256" }, true, "", "{\"id\":2,\"ok\":true}")
+        assert s.settings.dict_key == 12u32
+        assert s.settings.dict_mods == 256u32
+        assert s.settings.meet_key == 15u32
+        assert s.settings.meet_mods == 6144u32
+        assert !s.hotkey_capture
+        assert s.hotkey_slot.is_empty()
+        let saved2 = load_settings(s.db)
+        assert saved2.dict_key == 12u32
+        assert saved2.dict_mods == 256u32
+    }
+}
+
+test "actions on_hotkey_reg echec garde le reglage et la capture" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hk-fail")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.meet_key = 0u32
+        s.settings.meet_mods = 2048u32
+        s.hotkey_capture = true
+        s.hotkey_slot = "meeting"
+        on_hotkey_reg(mut s, PendingReq { id: 3u64, kind: "hotkey_reg", extra: "meeting:15:6144" }, false, "hotkey_taken", "{\"id\":3,\"ok\":false,\"error\":\"hotkey_taken\"}")
+        assert s.settings.meet_key == 0u32
+        assert s.settings.meet_mods == 2048u32
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        assert s.status_line == core.hotkey_error_label("hotkey_taken")
+        assert s.status_tone == 2u64
+
+        let dict_key_avant = s.settings.dict_key
+        let dict_mods_avant = s.settings.dict_mods
+        s.hotkey_slot = "dictation"
+        on_hotkey_reg(mut s, PendingReq { id: 4u64, kind: "hotkey_reg", extra: "dictation:15:6144" }, false, "hotkey_conflict", "{\"id\":4,\"ok\":false,\"error\":\"hotkey_conflict\"}")
+        assert s.settings.dict_key == dict_key_avant
+        assert s.settings.dict_mods == dict_mods_avant
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "dictation"
+        assert s.status_line == core.hotkey_error_label("hotkey_conflict")
+        assert s.status_tone == 2u64
+    }
+}
+
+test "actions capture raccourci identique ferme sans requete" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hk-same")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.meet_key = 15u32
+        s.settings.meet_mods = 6144u32
+        let cmds = ui.Cmds.new<Msg>()
+        handle_action(mut s, "hotkey:capture:meeting", mut cmds)
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        let _ = handle_native_action(mut s, "keycap:15:6144")
+        assert !s.hotkey_capture
+        assert s.hotkey_slot.is_empty()
+        assert app_test_count_pending(s, "hotkey_reg") == 0u64
+        assert s.settings.meet_key == 15u32
+        assert s.settings.meet_mods == 6144u32
+
+        handle_action(mut s, "hotkey:capture", mut cmds)
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "dictation"
+        handle_action(mut s, "hotkey:cancel", mut cmds)
+        assert !s.hotkey_capture
+        assert s.hotkey_slot.is_empty()
+    }
+}
+
+test "actions hotkey_init echec nomme le creneau" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-hk-init")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.meet_key = 15u32
+        s.settings.meet_mods = 6144u32
+        s.hotkey_capture = true
+        s.hotkey_slot = "meeting"
+        on_hotkey_init(mut s, PendingReq { id: 5u64, kind: "hotkey_init", extra: "meeting" }, false, "hotkey_taken")
+        assert s.settings.meet_key == 15u32
+        assert s.settings.meet_mods == 6144u32
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        assert s.status_line.contains(core.hotkey_capture_title("meeting"))
+        assert s.status_line.contains(core.hotkey_error_label("hotkey_taken"))
+        assert s.status_tone == 2u64
+        s.status_line = ""
+        on_hotkey_init(mut s, PendingReq { id: 6u64, kind: "hotkey_init", extra: "dictation" }, true, "")
+        assert s.status_line.is_empty()
+    }
+}
+
+priv fn store_test_seed_old_schema(path: str) -> bool needs { std.sys.Fs } {
+    let db = try { bsqlite.Database.open_rw_trusted(path)? } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction | bsqlite.Error.UnseededRandom => return false }
+    defer bsqlite.Database.close(move db)
+    try {
+        let _ = db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE meetings (id INTEGER PRIMARY KEY, title TEXT NOT NULL);")?
+    } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction | bsqlite.Error.UnseededRandom => return false }
+    true
+}
+
+test "store retries aller-retour remplacement suppression" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-retries")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        assert save_retry(path, RetryItem { kind: "meeting_send", id: 9u64, part: 2u64, at_ms: 1000u64, attempt: 1u64 })
+        let rows = load_retries(path)
+        assert rows.len() == 1u64
+        assert rows[0].kind == "meeting_send"
+        assert rows[0].id == 9u64 && rows[0].part == 2u64
+        assert rows[0].at_ms == 1000u64 && rows[0].attempt == 1u64
+
+        assert save_retry(path, RetryItem { kind: "meeting_send", id: 9u64, part: 2u64, at_ms: 2000u64, attempt: 2u64 })
+        let replaced = load_retries(path)
+        assert replaced.len() == 1u64
+        assert replaced[0].at_ms == 2000u64 && replaced[0].attempt == 2u64
+
+        assert save_retry(path, RetryItem { kind: "summary", id: 7u64, part: 0u64, at_ms: 2000u64, attempt: 1u64 })
+        assert save_retry(path, RetryItem { kind: "meeting_send", id: 9u64, part: 1u64, at_ms: 1000u64, attempt: 1u64 })
+        let ordered = load_retries(path)
+        assert ordered.len() == 3u64
+        assert ordered[0].part == 1u64 && ordered[1].part == 2u64 && ordered[2].kind == "summary"
+
+        assert delete_retry_row(path, "meeting_send", 9u64, 2u64)
+        assert load_retries(path).len() == 2u64
+        assert clear_retries(path)
+        assert load_retries(path).len() == 0u64
+    }
+}
+
+test "store plages de parties aller-retour" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-part-ranges")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        assert set_part_range(path, 5u64, 1u64, 0u64, 16000u64)
+        match get_part_range(path, 5u64, 1u64) {
+            .Some(v) => assert v.0 == 0u64 && v.1 == 16000u64
+            .None => assert false
+        }
+        assert get_part_range(path, 5u64, 2u64) is .None
+        assert set_part_range(path, 5u64, 1u64, 16000u64, 32000u64)
+        match get_part_range(path, 5u64, 1u64) {
+            .Some(v) => assert v.0 == 16000u64 && v.1 == 32000u64
+            .None => assert false
+        }
+        assert set_part_range(path, 6u64, 1u64, 0u64, 8000u64)
+        assert clear_part_ranges(path, 5u64)
+        assert get_part_range(path, 5u64, 1u64) is .None
+        match get_part_range(path, 6u64, 1u64) {
+            .Some(v) => assert v.0 == 0u64 && v.1 == 8000u64
+            .None => assert false
+        }
+    }
+}
+
+test "parametres micro seul par defaut" {
+    provide { std.sys.Host } {
+        assert !default_settings().meeting_mic_only
+        let td = std.test.TempDir.with_prefix("plume-mic-only-def")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        assert !load_settings(path).meeting_mic_only
+        assert meeting_system_enabled(default_settings())
+    }
+}
+
+test "parametres micro seul persiste en base" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-mic-only-save")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        assert save_settings(path, Settings { meeting_mic_only: true })
+        assert load_settings(path).meeting_mic_only
+        assert get_setting(path, "meeting_mic_only") == .Some("1")
+        assert !meeting_system_enabled(load_settings(path))
+        assert save_settings(path, Settings { meeting_mic_only: false })
+        assert !load_settings(path).meeting_mic_only
+        assert get_setting(path, "meeting_mic_only") == .Some("0")
+        assert meeting_system_enabled(load_settings(path))
+    }
+}
+
+test "actions bascule micro seul et sauvegarde les reglages" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-mic-only-toggle")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let cmds = ui.Cmds.new<Msg>()
+        assert !s.settings.meeting_mic_only
+        handle_action(mut s, "setting:toggle:meeting_mic_only", mut cmds)
+        assert s.settings.meeting_mic_only
+        assert load_settings(s.db).meeting_mic_only
+        handle_action(mut s, "setting:toggle:meeting_mic_only", mut cmds)
+        assert !s.settings.meeting_mic_only
+        assert !load_settings(s.db).meeting_mic_only
+    }
+}
+
+test "actions demarre reunion micro seul sans piste systeme" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-mic-only-meet")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.settings.meeting_mic_only = true
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        assert !meeting_system_enabled(s.settings)
+        start_meeting(mut s, "Teams")
+        let id = s.rec_meeting_id
+        assert id > 0u64
+        let m = get_meeting(s.db, id) ?? Meeting {}
+        assert !m.has_system
+        let req = app_test_last_pending(s, "meet_start")
+        assert req.id > 0u64
+        let dir = meeting_audio_dir(s.data_dir, id)
+        let session = "m${id}"
+        assert s.rec_session == session
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_record_start_session(req.id, session, dir, true, false, s.settings.mic_uid)
+        assert sent.contains("\"system_enabled\":false")
+        assert sent.contains("\"session_id\":\"m${id}\"")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions dictee pendant une reunion cree sa session" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sessions-dict")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        start_meeting(mut s, "Teams")
+        let mid = s.rec_meeting_id
+        assert mid > 0u64
+        assert s.rec_session == "m${mid}"
+        let mreq = app_test_last_pending(s, "meet_start")
+        let mlines = app_test_collect_lines(s.helper, 1)
+        assert mlines.len() == 1u64
+        assert mlines[0] == req_record_start_session(mreq.id, "m${mid}", meeting_audio_dir(s.data_dir, mid), true, true, s.settings.mic_uid)
+        s.rec_starting = false
+        s.rec_active = true
+        start_dictation(mut s)
+        let did = s.dict_id
+        assert did > 0u64
+        assert s.dict_phase == 1u64
+        assert s.dict_session == "d${did}"
+        let dreq = app_test_last_pending(s, "dict_start")
+        assert dreq.extra == "d${did}"
+        let dlines = app_test_collect_lines(s.helper, 2)
+        let start_line = app_test_line_with(dlines, "\"cmd\":\"record.start\"")
+        assert start_line == req_record_start_session(dreq.id, "d${did}", dictation_audio_dir(s.data_dir, did), true, false, s.settings.mic_uid)
+        assert start_line.contains("\"session_id\":\"d${did}\"")
+        assert s.rec_active && s.rec_meeting_id == mid && s.rec_session == "m${mid}"
+        helper_stop(s.helper)
+    }
+}
+
+test "actions reunion pendant une dictee cree sa session" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sessions-meet")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        start_dictation(mut s)
+        let did = s.dict_id
+        assert did > 0u64
+        assert s.dict_phase == 1u64
+        assert s.dict_session == "d${did}"
+        let _ = app_test_collect_lines(s.helper, 2)
+        start_meeting(mut s, "Zoom")
+        let mid = s.rec_meeting_id
+        assert mid > 0u64
+        assert s.rec_session == "m${mid}"
+        assert s.rec_starting
+        assert s.dict_phase == 1u64
+        let mreq = app_test_last_pending(s, "meet_start")
+        assert mreq.extra == "m${mid}"
+        let mlines = app_test_collect_lines(s.helper, 1)
+        assert mlines.len() == 1u64
+        assert mlines[0] == req_record_start_session(mreq.id, "m${mid}", meeting_audio_dir(s.data_dir, mid), true, meeting_system_enabled(s.settings), s.settings.mic_uid)
+        assert mlines[0].contains("\"system_enabled\":true")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions arret dictee et reunion par session" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sessions-stop")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        s.dict_phase = 1u64
+        s.dict_id = 7u64
+        s.dict_session = "d7"
+        stop_dictation(mut s, false)
+        let dreq = app_test_last_pending(s, "dict_stop")
+        let dlines = app_test_collect_lines(s.helper, 2)
+        let dstop = app_test_line_with(dlines, "\"cmd\":\"record.stop\"")
+        assert dstop == req_record_stop_session(dreq.id, "d7")
+        s.rec_active = true
+        s.rec_stopping = false
+        s.rec_meeting_id = 5u64
+        s.rec_session = "m5"
+        stop_meeting(mut s)
+        let mreq = app_test_last_pending(s, "meet_stop")
+        let mlines = app_test_collect_lines(s.helper, 1)
+        assert mlines.len() == 1u64
+        assert mlines[0] == req_record_stop_session(mreq.id, "m5")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions arret propre envoie record stop par session" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sessions-shutdown")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        s.rec_session = "m5"
+        s.dict_session = "d7"
+        shutdown_runtime(mut s)
+        let lines = app_test_collect_lines(s.helper, 5)
+        assert lines.len() == 5u64
+        assert app_test_count_lines(lines, "\"cmd\":\"record.stop\"") == 2u64
+        let mstop = app_test_line_with(lines, "\"session_id\":\"m5\"")
+        assert mstop.contains("\"cmd\":\"record.stop\"")
+        let dstop = app_test_line_with(lines, "\"session_id\":\"d7\"")
+        assert dstop.contains("\"cmd\":\"record.stop\"")
+        let sleep = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
+        assert sleep.contains("\"enabled\":false")
+        assert app_test_count_lines(lines, "\"cmd\":\"escape.monitor\"") == 1u64
+        assert app_test_count_lines(lines, "\"cmd\":\"pill.hide\"") == 1u64
+        assert s.rec_session.is_empty()
+        assert s.dict_session.is_empty()
+        assert !s.prevent_sleep_on
+        helper_stop(s.helper)
+    }
+}
+
+test "actions niveaux routes par session" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sessions-levels")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        s.dict_phase = 1u64
+        s.dict_session = "d7"
+        s.dict_id = 7u64
+        s.dict_elapsed_ms = 0u64
+        s.dict_level = 0.0f32
+        s.rec_active = true
+        s.rec_meeting_id = 5u64
+        s.rec_session = "m5"
+        s.rec_elapsed_ms = 0u64
+        s.rec_level = 0.0f32
+        s.last_dock_ms = now_ms()
+        handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"session_id\":\"m5\",\"elapsed_ms\":1200,\"mic_level\":0.25,\"system_level\":0.5}")
+        assert s.rec_elapsed_ms == 1200u64
+        assert s.dict_elapsed_ms == 0u64
+        assert s.rec_level > 0.4f32
+        handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"session_id\":\"d7\",\"elapsed_ms\":300,\"mic_level\":0.4,\"system_level\":0.9}")
+        assert s.dict_elapsed_ms == 300u64
+        assert s.dict_level > 0.3f32 && s.dict_level < 0.5f32
+        assert s.rec_elapsed_ms == 1200u64
+        handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"session_id\":\"m9\",\"elapsed_ms\":888,\"mic_level\":0.9,\"system_level\":0.9}")
+        assert s.rec_elapsed_ms == 1200u64
+        assert s.dict_elapsed_ms == 300u64
+        assert s.rec_level < 0.6f32 && s.dict_level < 0.5f32
+        handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"session_id\":\"d9\",\"elapsed_ms\":777,\"mic_level\":0.9,\"system_level\":0.9}")
+        assert s.rec_elapsed_ms == 1200u64
+        assert s.dict_elapsed_ms == 300u64
+        assert s.rec_level < 0.6f32 && s.dict_level < 0.5f32
+        handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"elapsed_ms\":999,\"mic_level\":0.1,\"system_level\":0.1}")
+        assert s.dict_elapsed_ms == 300u64
+        assert s.rec_elapsed_ms == 1200u64
+        s.rec_active = false
+        s.rec_meeting_id = 0u64
+        s.rec_session = ""
+        handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"elapsed_ms\":500,\"mic_level\":0.2,\"system_level\":0.0}")
+        assert s.dict_elapsed_ms == 500u64
+        s.dict_phase = 0u64
+        s.dict_session = ""
+        s.rec_active = true
+        s.rec_meeting_id = 5u64
+        s.rec_session = "m5"
+        s.last_dock_ms = now_ms()
+        handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"elapsed_ms\":1500,\"mic_level\":0.3,\"system_level\":0.7}")
+        assert s.rec_elapsed_ms == 1500u64
+        assert s.dict_elapsed_ms == 500u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions avertissements routes par session" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sessions-warn")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.dict_phase = 1u64
+        s.dict_session = "d7"
+        s.rec_active = true
+        s.rec_meeting_id = 5u64
+        s.rec_session = "m5"
+        handle_helper_event(mut s, "record_warning", "{\"event\":\"record_warning\",\"session_id\":\"m5\",\"kind\":\"mic_fallback\",\"message\":\"Message reunion.\"}")
+        assert s.rec_warning == "Message reunion."
+        assert s.dict_warning.is_empty()
+        assert s.status_line == "Message reunion." && s.status_tone == 2u64
+        handle_helper_event(mut s, "record_warning", "{\"event\":\"record_warning\",\"session_id\":\"d7\",\"kind\":\"mic_fallback\",\"message\":\"Message dictee.\"}")
+        assert s.dict_warning == "Message dictee."
+        assert s.rec_warning == "Message reunion."
+        handle_helper_event(mut s, "record_warning", "{\"event\":\"record_warning\",\"session_id\":\"m9\",\"message\":\"Message inconnu.\"}")
+        assert s.rec_warning == "Message reunion."
+        assert s.dict_warning == "Message dictee."
+        assert s.status_line == "Message inconnu."
+        handle_helper_event(mut s, "record_warning", "{\"event\":\"record_warning\",\"message\":\"Sans session.\"}")
+        assert s.rec_warning == "Message reunion."
+        assert s.dict_warning == "Message dictee."
+        assert s.status_line == "Sans session."
+        s.rec_active = false
+        s.rec_meeting_id = 0u64
+        s.rec_session = ""
+        handle_helper_event(mut s, "record_warning", "{\"event\":\"record_warning\",\"message\":\"Sans session dictee.\"}")
+        assert s.dict_warning == "Sans session dictee."
+    }
+}
+
+test "actions interruption veille clot la reunion" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sessions-sleep-meet")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let mid = insert_meeting(s.db, Meeting { title: "Réunion", created_at: 1000u64, status: "recording" })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        act_make_dirs(mdir)
+        let mic = app_test_bytes(128u64)
+        let sys = app_test_bytes(256u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), mic.view_of())
+        assert act_write_bytes(session_file(mdir, "system.pcm"), sys.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir.clone(), ..m0 })
+        s.rec_active = true
+        s.rec_stopping = true
+        s.rec_meeting_id = mid
+        s.rec_session = "m${mid}"
+        s.prevent_sleep_on = true
+        s.recovery_id = 0u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"m${mid}\",\"reason\":\"sleep\",\"elapsed_ms\":4200,\"mic_bytes\":128,\"system_bytes\":256}")
+        assert !s.rec_active && !s.rec_stopping && s.rec_meeting_id == 0u64
+        assert s.rec_session.is_empty()
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.status == "recorded"
+        assert m.duration_ms == 4200u64
+        assert m.has_system
+        assert m.halted == "Enregistrement interrompu par la mise en veille."
+        assert s.recovery_id == mid
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert s.retries.len() == 0u64
+        assert act_read_bytes(session_file(mdir, "mic.pcm")).len() == 128u64
+        assert act_read_bytes(session_file(mdir, "system.pcm")).len() == 256u64
+        assert s.status_line == "Enregistrement interrompu par la mise en veille."
+        assert !s.prevent_sleep_on
+        let lines = app_test_drain_lines(s.helper, 150u64)
+        let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
+        assert ps.contains("\"enabled\":false")
+        let mid2 = insert_meeting(s.db, Meeting { title: "Autre", created_at: 1000u64, status: "recording" })
+        s.rec_active = true
+        s.rec_meeting_id = mid2
+        s.rec_session = "m${mid2}"
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"m${mid2}\",\"reason\":\"sleep\",\"elapsed_ms\":1000,\"mic_bytes\":128,\"system_bytes\":0}")
+        let m2 = get_meeting(s.db, mid2) ?? Meeting {}
+        assert m2.status == "recorded"
+        assert m2.halted == "Enregistrement interrompu par la mise en veille."
+        assert s.recovery_id == mid
+        assert !has_retry(s, "meeting_resume", mid2, 0u64)
+        s.status_line = "Suite."
+        s.status_tone = 0u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"m${mid2}\",\"reason\":\"sleep\",\"elapsed_ms\":9000,\"mic_bytes\":0,\"system_bytes\":0}")
+        assert s.status_line == "Suite." && s.status_tone == 0u64
+        assert s.rec_elapsed_ms == 1000u64
+        let m2b = get_meeting(s.db, mid2) ?? Meeting {}
+        assert m2b.duration_ms == 1000u64
+        assert s.recovery_id == mid
+        assert s.retries.len() == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions interruption veille clot la dictee" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sessions-sleep-dict")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        let ddir = dictation_audio_dir(s.data_dir, did)
+        act_make_dirs(ddir)
+        let mic = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(ddir, "mic.pcm"), mic.view_of())
+        let d0 = get_dictation(s.db, did) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: ddir.clone(), ..d0 })
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.dict_session = "d${did}"
+        s.prevent_sleep_on = true
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"d${did}\",\"reason\":\"sleep\",\"elapsed_ms\":2000,\"mic_bytes\":128,\"system_bytes\":0}")
+        assert s.dict_phase == 0u64
+        assert s.dict_session.is_empty()
+        let d = get_dictation(s.db, did) ?? Dictation {}
+        assert d.status == "pending"
+        assert d.audio_dir == ddir
+        assert has_retry(s, "dict_send", did, 0u64)
+        assert app_test_retry_at(s, "dict_send", did, 0u64) > 0u64
+        assert s.status_line == "Enregistrement interrompu par la mise en veille."
+        assert !s.prevent_sleep_on
+        let lines = app_test_drain_lines(s.helper, 150u64)
+        let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
+        assert ps.contains("\"enabled\":false")
+        assert act_read_bytes(session_file(ddir, "mic.pcm")).len() == 128u64
+        assert s.retries.len() == 1u64
+        s.retries.clear()
+        s.retries.push(RetryItem { kind: "dict_send", id: did, part: 0u64, at_ms: 777u64, attempt: 0u64 })
+        s.status_line = "Suite."
+        s.status_tone = 0u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"d${did}\",\"reason\":\"sleep\",\"elapsed_ms\":9000,\"mic_bytes\":128,\"system_bytes\":0}")
+        assert s.status_line == "Suite." && s.status_tone == 0u64
+        assert s.retries.len() == 1u64
+        assert app_test_retry_at(s, "dict_send", did, 0u64) == 777u64
+        let d2 = get_dictation(s.db, did) ?? Dictation {}
+        assert d2.status == "pending" && d2.duration_ms == 2000u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions interruption inconnue ignoree pendant une reunion" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-interrupt-d-unknown")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let done = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done" })
+        let mid = insert_meeting(s.db, Meeting { title: "Réunion", created_at: 1000u64, status: "recording" })
+        s.dict_id = done
+        s.dict_phase = 0u64
+        s.dict_session = ""
+        s.dict_elapsed_ms = 77u64
+        s.rec_active = true
+        s.rec_meeting_id = mid
+        s.rec_session = "m${mid}"
+        s.rec_elapsed_ms = 4200u64
+        s.prevent_sleep_on = true
+        s.recovery_id = 0u64
+        s.status_line = "Réunion en cours."
+        s.status_tone = 1u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"d999\",\"reason\":\"sleep\",\"elapsed_ms\":9000,\"mic_bytes\":128,\"system_bytes\":0}")
+        assert s.dict_phase == 0u64 && s.dict_session.is_empty() && s.dict_id == done
+        assert s.dict_elapsed_ms == 77u64
+        assert s.rec_active && s.rec_meeting_id == mid && s.rec_session == "m${mid}"
+        assert s.rec_elapsed_ms == 4200u64
+        assert s.prevent_sleep_on
+        assert s.recovery_id == 0u64
+        assert s.status_line == "Réunion en cours." && s.status_tone == 1u64
+        assert (get_dictation(s.db, done) ?? Dictation {}).status == "done"
+        assert !has_retry(s, "dict_send", done, 0u64)
+        assert s.retries.len() == 0u64
+        assert (get_meeting(s.db, mid) ?? Meeting {}).status == "recording"
+        let lines = app_test_drain_lines(s.helper, 80u64)
+        assert app_test_count_lines(lines, "\"cmd\":\"prevent_sleep\"") == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions interruption inconnue ignoree pendant une dictee" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-interrupt-m-unknown")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.dict_session = "d${did}"
+        s.dict_elapsed_ms = 300u64
+        s.rec_active = false
+        s.rec_meeting_id = 0u64
+        s.rec_session = ""
+        s.rec_elapsed_ms = 4200u64
+        s.prevent_sleep_on = true
+        s.recovery_id = 0u64
+        s.status_line = "Dictée en cours."
+        s.status_tone = 1u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"m5\",\"reason\":\"sleep\",\"elapsed_ms\":9000,\"mic_bytes\":0,\"system_bytes\":0}")
+        assert s.dict_phase == 1u64 && s.dict_session == "d${did}"
+        assert s.dict_elapsed_ms == 300u64
+        assert s.rec_elapsed_ms == 4200u64
+        assert !s.rec_active && s.rec_meeting_id == 0u64 && s.rec_session.is_empty()
+        assert s.recovery_id == 0u64
+        assert s.status_line == "Dictée en cours." && s.status_tone == 1u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"m999\",\"reason\":\"sleep\",\"elapsed_ms\":8000,\"mic_bytes\":0,\"system_bytes\":0}")
+        assert s.dict_phase == 1u64 && s.dict_session == "d${did}"
+        assert s.dict_elapsed_ms == 300u64
+        assert s.rec_elapsed_ms == 4200u64
+        assert s.recovery_id == 0u64
+        assert s.status_line == "Dictée en cours." && s.status_tone == 1u64
+        assert s.prevent_sleep_on
+        assert (get_dictation(s.db, did) ?? Dictation {}).status == "recording"
+        assert s.retries.len() == 0u64
+        let lines = app_test_drain_lines(s.helper, 80u64)
+        assert app_test_count_lines(lines, "\"cmd\":\"prevent_sleep\"") == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions interruption dictee laisse la reunion active" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-interrupt-dict-meet")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let mid = insert_meeting(s.db, Meeting { title: "Réunion", created_at: 1000u64, status: "recording" })
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        let ddir = dictation_audio_dir(s.data_dir, did)
+        assert act_ensure_dir(ddir)
+        let mic = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(ddir, "mic.pcm"), mic.view_of())
+        let d0 = get_dictation(s.db, did) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: ddir.clone(), ..d0 })
+        s.rec_active = true
+        s.rec_meeting_id = mid
+        s.rec_session = "m${mid}"
+        s.rec_elapsed_ms = 4200u64
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.dict_session = "d${did}"
+        s.prevent_sleep_on = true
+        s.recovery_id = 0u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"d${did}\",\"reason\":\"sleep\",\"elapsed_ms\":2000,\"mic_bytes\":128,\"system_bytes\":0}")
+        assert s.dict_phase == 0u64
+        assert s.dict_session.is_empty()
+        let d = get_dictation(s.db, did) ?? Dictation {}
+        assert d.status == "pending"
+        assert d.audio_dir == ddir
+        assert has_retry(s, "dict_send", did, 0u64)
+        assert app_test_retry_at(s, "dict_send", did, 0u64) > 0u64
+        assert act_read_bytes(session_file(ddir, "mic.pcm")).len() == 128u64
+        assert s.rec_active && s.rec_meeting_id == mid && s.rec_session == "m${mid}"
+        assert s.rec_elapsed_ms == 4200u64
+        assert s.prevent_sleep_on
+        assert s.recovery_id == 0u64
+        assert (get_meeting(s.db, mid) ?? Meeting {}).status == "recording"
+        assert s.status_line == "Enregistrement interrompu par la mise en veille."
+        let lines = app_test_drain_lines(s.helper, 80u64)
+        assert app_test_count_lines(lines, "\"cmd\":\"prevent_sleep\"") == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions decision prevention de veille" {
+    assert !sessions_need_prevent_sleep(false, false, 0u64)
+    assert !sessions_need_prevent_sleep(false, false, 2u64)
+    assert sessions_need_prevent_sleep(true, false, 0u64)
+    assert sessions_need_prevent_sleep(false, true, 0u64)
+    assert sessions_need_prevent_sleep(false, false, 1u64)
+    assert sessions_need_prevent_sleep(true, false, 2u64)
+}
+
+test "actions prevention de veille suit les sessions" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sleep-update")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        update_prevent_sleep(mut s)
+        assert !s.prevent_sleep_on
+        assert app_test_drain_lines(s.helper, 80u64).len() == 0u64
+        s.rec_active = true
+        update_prevent_sleep(mut s)
+        assert s.prevent_sleep_on
+        let on = app_test_collect_lines(s.helper, 1)
+        assert on.len() == 1u64
+        assert on[0].contains("\"cmd\":\"prevent_sleep\"")
+        assert on[0].contains("\"enabled\":true")
+        update_prevent_sleep(mut s)
+        assert app_test_drain_lines(s.helper, 80u64).len() == 0u64
+        s.rec_active = false
+        s.dict_phase = 1u64
+        update_prevent_sleep(mut s)
+        assert s.prevent_sleep_on
+        assert app_test_drain_lines(s.helper, 80u64).len() == 0u64
+        s.dict_phase = 0u64
+        update_prevent_sleep(mut s)
+        assert !s.prevent_sleep_on
+        let off = app_test_collect_lines(s.helper, 1)
+        assert off.len() == 1u64
+        assert off[0].contains("\"cmd\":\"prevent_sleep\"")
+        assert off[0].contains("\"enabled\":false")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions demarrage positif acquiert la prevention de veille" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sleep-start")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        start_dictation(mut s)
+        let _ = app_test_collect_lines(s.helper, 2)
+        let dreq = app_test_last_pending(s, "dict_start")
+        assert !s.prevent_sleep_on
+        on_dict_start(mut s, dreq, true, "", "")
+        assert s.prevent_sleep_on
+        let dlines = app_test_drain_lines(s.helper, 120u64)
+        assert app_test_count_lines(dlines, "\"cmd\":\"prevent_sleep\"") == 1u64
+        let dps = app_test_line_with(dlines, "\"cmd\":\"prevent_sleep\"")
+        assert dps.contains("\"enabled\":true")
+        helper_stop(s.helper)
+        let s2 = app_test_state(td.path())
+        s2.settings.audio_url = "http://127.0.0.1:9/v1"
+        s2.helper = test_echo_helper()
+        assert s2.helper != 0u64
+        start_meeting(mut s2, "Teams")
+        let _ = app_test_collect_lines(s2.helper, 1)
+        let mreq = app_test_last_pending(s2, "meet_start")
+        assert !s2.prevent_sleep_on
+        on_meet_start(mut s2, mreq, true, "", "")
+        assert s2.prevent_sleep_on
+        let mlines = app_test_drain_lines(s2.helper, 120u64)
+        assert app_test_count_lines(mlines, "\"cmd\":\"prevent_sleep\"") == 1u64
+        let mps = app_test_line_with(mlines, "\"cmd\":\"prevent_sleep\"")
+        assert mps.contains("\"enabled\":true")
+        helper_stop(s2.helper)
+    }
+}
+
+test "actions arret relache la prevention de veille" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sleep-stop")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let mid = insert_meeting(s.db, Meeting { title: "Réunion", created_at: 1000u64, status: "recording" })
+        s.rec_active = true
+        s.rec_stopping = true
+        s.rec_meeting_id = mid
+        s.rec_session = "m${mid}"
+        s.prevent_sleep_on = true
+        on_meet_stop(mut s, PendingReq { id: 21u64, kind: "meet_stop", ref_id: mid }, true, "", "{\"id\":21,\"ok\":true,\"elapsed_ms\":1000,\"mic_bytes\":128,\"system_bytes\":0}")
+        assert !s.prevent_sleep_on
+        let lines = app_test_drain_lines(s.helper, 150u64)
+        let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
+        assert ps.contains("\"enabled\":false")
+        assert s.rec_session.is_empty()
+        helper_stop(s.helper)
+    }
+}
+
+test "actions arret dictee relache la prevention de veille" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sleep-dict-stop")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        let ddir = dictation_audio_dir(s.data_dir, did)
+        assert act_ensure_dir(ddir)
+        let pcm = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(ddir, "mic.pcm"), pcm.view_of())
+        let d0 = get_dictation(s.db, did) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: ddir.clone(), ..d0 })
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.dict_session = "d${did}"
+        s.prevent_sleep_on = true
+        on_dict_stop(mut s, PendingReq { id: 31u64, kind: "dict_stop", ref_id: did }, true, "", "{\"id\":31,\"ok\":true,\"elapsed_ms\":1000,\"mic_bytes\":128}")
+        assert s.dict_phase == 2u64
+        assert s.dict_session.is_empty()
+        assert !s.prevent_sleep_on
+        let lines = app_test_drain_lines(s.helper, 150u64)
+        assert app_test_count_lines(lines, "\"cmd\":\"prevent_sleep\"") == 1u64
+        let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
+        assert ps.contains("\"enabled\":false")
+        helper_stop(s.helper)
+        let s2 = app_test_state(td.path())
+        let did2 = insert_dictation(s2.db, Dictation { created_at: 2000u64, status: "recording" })
+        s2.helper = test_echo_helper()
+        assert s2.helper != 0u64
+        s2.dict_id = did2
+        s2.dict_phase = 1u64
+        s2.dict_session = "d${did2}"
+        s2.prevent_sleep_on = true
+        on_dict_stop_cancel(mut s2, PendingReq { id: 32u64, kind: "dict_stop_cancel", ref_id: did2 }, true, "{\"id\":32,\"ok\":true,\"elapsed_ms\":1000,\"mic_bytes\":128}")
+        assert s2.dict_phase == 0u64
+        assert s2.dict_session.is_empty()
+        assert !s2.prevent_sleep_on
+        let lines2 = app_test_drain_lines(s2.helper, 150u64)
+        assert app_test_count_lines(lines2, "\"cmd\":\"prevent_sleep\"") == 1u64
+        let ps2 = app_test_line_with(lines2, "\"cmd\":\"prevent_sleep\"")
+        assert ps2.contains("\"enabled\":false")
+        helper_stop(s2.helper)
+    }
+}
+
+test "store init migre une base existante" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-store-migrate")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_test_seed_old_schema(path)
+        assert store_init(path)
+        assert save_retry(path, RetryItem { kind: "dict_send", id: 3u64, part: 0u64, at_ms: 500u64, attempt: 1u64 })
+        assert load_retries(path).len() == 1u64
+        assert set_part_range(path, 1u64, 1u64, 0u64, 16000u64)
+        match get_part_range(path, 1u64, 1u64) {
+            .Some(v) => assert v.0 == 0u64 && v.1 == 16000u64
+            .None => assert false
+        }
+    }
+}
+
+test "actions import refuse url invalide et enregistrement en cours" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-refus")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_url: "" }
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Règle le serveur audio dans les réglages."
+        assert s.status_tone == 2u64
+        assert s.pending.len() == 0u64
+        s.status_line = ""
+        s.settings = Settings { audio_url: "http://exemple.fr/v1" }
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Règle le serveur audio dans les réglages."
+        assert s.status_tone == 2u64
+        s.status_line = ""
+        s.settings = Settings { audio_url: "https://audio.exemple/v1" }
+        s.rec_active = true
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert s.status_tone == 2u64
+        s.rec_active = false
+        s.rec_starting = true
+        s.status_line = ""
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        s.rec_starting = false
+        s.dict_phase = 1u64
+        s.status_line = ""
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert s.pending.len() == 0u64
+    }
+}
+
+test "actions import valide cree la reunion et envoie la requete" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-import-ok")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_url: "https://audio.exemple/v1" }
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        start_import(mut s, "/tmp/factice.wav")
+        let ms = list_meetings(s.db)
+        assert ms.len() == 1u64
+        assert ms[0].status == "importing"
+        assert ms[0].kind == "import"
+        assert ms[0].import_name == "factice.wav"
+        assert !ms[0].audio_dir.is_empty()
+        assert act_exists(ms[0].audio_dir)
+        assert app_test_has_pending(s, "import")
+        let sent = app_test_helper_line(s.helper)
+        assert sent.contains("\"import_audio\"")
+        assert s.status_line == "Import du fichier en cours…"
+        helper_stop(s.helper)
+    }
+}
+
+test "actions import echec nettoie le dossier et marque l'arret" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-echec")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Import refusé"
+            kind: "import"
+            created_at: 1000u64
+            status: "importing"
+            has_system: true
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let partial = app_test_bytes(64u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), partial.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir.clone(), ..m0 })
+        reload_meetings(mut s)
+        add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
+        on_import(mut s, PendingReq { id: 1u64, kind: "import", ref_id: mid, extra: "" }, false, "unsupported_media", "")
+        assert !act_exists(mdir)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.audio_dir.is_empty()
+        assert !m.has_system
+        assert m.status == "recorded"
+        assert m.halted.contains("Format non reconnu")
+        assert m.halted.contains("(WAV, M4A, MP3, MP4, MOV, FLAC)")
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions import succes avec url invalide garde l'audio sans essai" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-url")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_url: "https://audio.exemple/v1" }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Import"
+            kind: "import"
+            created_at: 1000u64
+            status: "importing"
+            has_system: true
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let mic = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), mic.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir.clone(), ..m0 })
+        reload_meetings(mut s)
+        s.settings.audio_url = ""
+        on_import(mut s, PendingReq { id: 1u64, kind: "import", ref_id: mid, extra: "" }, true, "", "{\"duration_ms\":4200}")
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.status == "recorded"
+        assert m.audio_dir == mdir
+        assert m.has_system == false
+        assert m.duration_ms == 4200u64
+        assert act_exists(mdir)
+        assert m.halted == "Adresse du serveur audio invalide. Règle-la puis reprends la transcription."
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions import succes avec url valide ajoute l'essai de reprise" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-reprise")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_url: "https://audio.exemple/v1" }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Import"
+            kind: "import"
+            created_at: 1000u64
+            status: "importing"
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let mic = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), mic.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir.clone(), ..m0 })
+        reload_meetings(mut s)
+        on_import(mut s, PendingReq { id: 1u64, kind: "import", ref_id: mid, extra: "" }, true, "", "{\"duration_ms\":4200}")
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.status == "recorded"
+        assert m.audio_dir == mdir
+        assert m.halted.is_empty()
+        assert m.duration_ms == 4200u64
+        assert has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 1u64
+        assert s.status_line == "Transcription du fichier en cours…"
+    }
+}
+
+test "actions import bloque pendant un enregistrement" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-import-busy")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let cmds = ui.Cmds.new<Msg>()
+        s.rec_active = true
+        handle_action(mut s, "import:pick", mut cmds)
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert s.status_tone == 2u64
+        assert import_blocked(s)
+        s.rec_active = false
+        s.rec_starting = true
+        s.status_line = ""
+        handle_action(mut s, "import:pick", mut cmds)
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert s.status_tone == 2u64
+        assert import_blocked(s)
+        s.rec_starting = false
+        s.dict_phase = 1u64
+        s.status_line = ""
+        handle_action(mut s, "import:pick", mut cmds)
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert import_blocked(s)
+        s.dict_phase = 0u64
+        assert !import_blocked(s)
+    }
+}
+
+test "actions parties bornees par max_mb et plages contigues" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-parts-borne")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion longue"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let total_samples = 2_000_000u64
+        let pcm = app_test_bytes(total_samples * 2u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), pcm.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let _ = update_meeting(s.db, placed)
+        assert set_part_range(s.db, mid, 9u64, 0u64, 10u64)
+        assert prepare_meeting_parts(mut s, placed, 1000u64)
+        let mp = get_meeting(s.db, mid) ?? Meeting {}
+        assert mp.audio_dir == mdir
+        assert mp.parts_count == 3u64
+        let parts = list_parts(s.db, mid)
+        assert parts.len() == 3u64
+        let max_part_samples = 60u64 * 16000u64
+        let expect_start = 0u64
+        let covered = 0u64
+        for i in 0..parts.len() {
+            let part_no = parts[i].part
+            match get_part_range(s.db, mid, part_no) {
+                .Some(r) => {
+                    assert r.0 == expect_start
+                    assert r.1 > r.0
+                    assert r.1 - r.0 <= max_part_samples
+                    assert part_sample_range(s.db, mid, part_no, total_samples) == .Some((r.0, r.1))
+                    expect_start = r.1
+                    covered += r.1 - r.0
+                }
+                .None => { assert false }
+            }
+            let flac = act_read_bytes(session_file(mdir, "part-${part_no}.flac"))
+            assert flac.len() > 0u64
+            assert flac.len() <= 1048576u64
+        }
+        assert covered == total_samples
+        assert expect_start == total_samples
+        assert get_part_range(s.db, mid, 9u64) is .None
+    }
+}
+
+test "actions detection moi lit seulement la plage enregistree" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-detect-plage")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Détection par partie"
+            created_at: 1000u64
+            status: "transcribing"
+            has_system: true
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let mic = app_test_pcm_halves(32000u64, 0i32, 16000i32)
+        let sys = app_test_pcm_halves(32000u64, 16000i32, 0i32)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), mic.view_of())
+        assert act_write_bytes(session_file(mdir, "system.pcm"), sys.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let _ = update_meeting(s.db, placed)
+        assert set_part_range(s.db, mid, 1u64, 0u64, 32000u64)
+        assert set_part_range(s.db, mid, 2u64, 32000u64, 64000u64)
+        match part_sample_range(s.db, mid, 2u64, 64000u64) {
+            .Some(r) => assert r.0 == 32000u64 && r.1 == 64000u64
+            .None => assert false
+        }
+        assert part_sample_range(s.db, mid, 3u64, 64000u64) is .None
+        match part_sample_range(s.db, 999u64, 1u64, 64000u64) {
+            .Some(r) => assert r.0 == 0u64 && r.1 == 64000u64
+            .None => assert false
+        }
+        assert set_speaker_name(s.db, mid, 1u64, "A", "")
+        assert set_speaker_name(s.db, mid, 2u64, "A", "")
+        let speakers: Vec<core.Speaker> = [core.Speaker { label: "A", name: "A" }]
+        let segs: Vec<core.Segment> = [core.Segment { start_ms: 0u64, end_ms: 2000u64, speaker: "A", text: "Bonjour." }]
+        detect_me_for_part(mut s, placed, 2u64, speakers.view_of(), segs.view_of())
+        let rows2 = list_speakers(s.db, mid, 2u64)
+        assert rows2.len() == 1u64 && rows2[0].name == "Moi"
+        detect_me_for_part(mut s, placed, 1u64, speakers.view_of(), segs.view_of())
+        let rows1 = list_speakers(s.db, mid, 1u64)
+        assert rows1.len() == 1u64 && rows1[0].name == ""
+    }
+}
+
+test "actions arret reunion ecrit cause et sous-titre" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-halt-cause")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let lab_u = core.halt_reason_label(core.ErrorKind.Unauthorized)
+        let lab_f = core.halt_reason_label(core.ErrorKind.FileRejected)
+        let lab_p = core.halt_reason_label(core.ErrorKind.PayloadTooLarge)
+        assert lab_u.len() > 0u64
+        assert lab_f.len() > 0u64
+        assert lab_p.len() > 0u64
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "transcribing"
+            next_try_at: 5000u64
+            progress: 40u64
+        })
+        reload_meetings(mut s)
+        add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
+        halt_meeting(mut s, mid, lab_u)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.halted == lab_u
+        assert m.status == "recorded"
+        assert m.next_try_at == 0u64
+        assert m.progress == 0u64
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+        assert meeting_halt_subtitle(m) == lab_u
+        assert meeting_halt_subtitle(Meeting { halted: "" }) == ""
+        let long = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        let sub = meeting_halt_subtitle(Meeting { halted: long })
+        assert sub.len() == 80u64
+        assert sub.ends_with("…")
+        let accents = "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        let sub2 = meeting_halt_subtitle(Meeting { halted: accents })
+        assert sub2.len() <= 80u64
+        assert sub2.ends_with("…")
+    }
+}
+
+test "actions causes arret reprises par envoi et suivi" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-halt-send")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Envoi refusé"
+            created_at: 1000u64
+            status: "recorded"
+        })
+        reload_meetings(mut s)
+        on_meeting_send(
+            mut s,
+            PendingReq { id: 1u64, kind: "meeting_send", ref_id: mid, extra: "1:0" },
+            true,
+            "{\"status\":401,\"body\":\"refuse\"}",
+        )
+        let m1 = get_meeting(s.db, mid) ?? Meeting {}
+        assert m1.halted == core.halt_reason_label(core.ErrorKind.Unauthorized)
+        assert m1.status == "recorded"
+        let mid2 = insert_meeting(s.db, Meeting {
+            title: "Fichier refusé"
+            created_at: 1000u64
+            status: "recorded"
+        })
+        reload_meetings(mut s)
+        on_meeting_send(
+            mut s,
+            PendingReq { id: 2u64, kind: "meeting_send", ref_id: mid2, extra: "1:0" },
+            true,
+            "{\"status\":400,\"body\":\"refuse\"}",
+        )
+        let m2 = get_meeting(s.db, mid2) ?? Meeting {}
+        assert m2.halted == core.halt_reason_label(core.ErrorKind.FileRejected)
+        let mid3 = insert_meeting(s.db, Meeting {
+            title: "Trop volumineux"
+            created_at: 1000u64
+            status: "transcribing"
+        })
+        reload_meetings(mut s)
+        on_meeting_poll(
+            mut s,
+            PendingReq { id: 3u64, kind: "meeting_poll", ref_id: mid3, extra: "1:0" },
+            true,
+            "{\"status\":413,\"body\":\"trop gros\"}",
+        )
+        let m3 = get_meeting(s.db, mid3) ?? Meeting {}
+        assert m3.halted == core.halt_reason_label(core.ErrorKind.PayloadTooLarge)
+        assert meeting_halt_subtitle(m3) == core.halt_reason_label(core.ErrorKind.PayloadTooLarge)
+    }
+}
+
+test "store suppression reunion purge les plages" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-store-delete-range")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        let mid = insert_meeting(path, Meeting { title: "À supprimer", created_at: 1000u64 })
+        assert set_part_range(path, mid, 1u64, 0u64, 16000u64)
+        assert delete_meeting(path, mid)
+        assert get_part_range(path, mid, 1u64) is .None
+        assert list_meetings(path).len() == 0u64
+    }
+}
+
+test "actions parties recoupees sous la limite avec pcm non compressible" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-parts-recut")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion bruitée"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let total_samples = 60u64 * 16000u64
+        let pcm = app_test_noise_pcm(total_samples, 478400u64, 481600u64)
+        let whole = core.encode_flac_16k(pcm.view_of())?
+        assert whole.len() > 1048576u64
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), pcm.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let _ = update_meeting(s.db, placed)
+        assert prepare_meeting_parts(mut s, placed, 1000u64)
+        let mp = get_meeting(s.db, mid) ?? Meeting {}
+        assert mp.parts_count == 2u64
+        let parts = list_parts(s.db, mid)
+        assert parts.len() == 2u64
+        let r1 = get_part_range(s.db, mid, 1u64) ?? (0u64, 0u64)
+        let r2 = get_part_range(s.db, mid, 2u64) ?? (0u64, 0u64)
+        assert r1.0 == 0u64
+        assert r1.1 > r1.0
+        assert r2.0 == r1.1
+        assert r2.1 == total_samples
+        assert r1.1 - r1.0 < total_samples
+        assert r2.1 - r2.0 < total_samples
+        let f1 = act_read_bytes(session_file(mdir, "part-1.flac"))
+        let f2 = act_read_bytes(session_file(mdir, "part-2.flac"))
+        assert f1.len() > 0u64 && f1.len() <= 1048576u64
+        assert f2.len() > 0u64 && f2.len() <= 1048576u64
+    }
+}
+
+test "actions partie trop volumineuse apres recoupe arrete la reunion" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-parts-overflow")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion hors limite"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let total_samples = 60u64 * 16000u64
+        let pcm = app_test_noise_pcm(total_samples, 400000u64, 403200u64)
+        let whole = core.encode_flac_16k(pcm.view_of())?
+        assert whole.len() > 1048576u64
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), pcm.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let _ = update_meeting(s.db, placed)
+        reload_meetings(mut s)
+        add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
+        assert !prepare_meeting_parts(mut s, placed, 1000u64)
+        let mp = get_meeting(s.db, mid) ?? Meeting {}
+        assert mp.parts_count == 0u64
+        assert mp.halted == "Partie audio trop volumineuse pour la limite de 1 Mo."
+        assert mp.status == "recorded"
+        assert list_parts(s.db, mid).len() == 0u64
+        assert get_part_range(s.db, mid, 1u64) is .None
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions import echec hors racine audio conserve le dossier" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-hors-racine")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Import hors racine"
+            kind: "import"
+            created_at: 1000u64
+            status: "importing"
+            has_system: true
+        })
+        let outside = std.path.join(td.path(), "ailleurs")
+        assert act_ensure_dir(outside)
+        let marker = app_test_bytes(64u64)
+        assert act_write_bytes(session_file(outside, "mic.pcm"), marker.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: outside.clone(), ..m0 })
+        reload_meetings(mut s)
+        on_import(mut s, PendingReq { id: 1u64, kind: "import", ref_id: mid, extra: "" }, false, "unsupported_media", "")
+        assert act_exists(outside)
+        assert act_exists(session_file(outside, "mic.pcm"))
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.audio_dir.is_empty()
+        assert !m.has_system
+        assert m.status == "recorded"
+        assert m.halted.contains("Format non reconnu")
+    }
+}
+
+test "actions parties echouent si la base refuse les parties" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-parts-db-echec")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Base indisponible"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let pcm = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), pcm.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let bad_db = std.path.join(td.path(), "base-dossier")
+        assert act_ensure_dir(bad_db)
+        s.db = bad_db
+        assert !prepare_meeting_parts(mut s, placed, 1000u64)
+    }
+}
+
+test "actions notices detection ajoute et dedoublonne par kind" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-add")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert s.detect_notices.len() == 1u64
+        assert !add_detect_notice(mut s, "d2", "Teams", "teams", 200u64)
+        assert s.detect_notices.len() == 1u64
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        assert s.detect_notices.len() == 2u64
+        assert has_detect_notice_kind(s, "teams")
+        assert has_detect_notice_kind(s, "zoom")
+        assert !has_detect_notice_kind(s, "webex")
+    }
+}
+
+test "actions notices detection recherche par identifiant" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-find")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        let found = find_detect_notice(s, "d1") ?? DetectNotice {}
+        assert found.ident == "d1"
+        assert found.app == "Teams"
+        assert found.kind == "teams"
+        assert found.at_ms == 100u64
+        assert find_detect_notice(s, "absent") is .None
+    }
+}
+
+test "actions notices detection retire par identifiant et kind" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-remove")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        let removed = remove_detect_notice(mut s, "d1") ?? DetectNotice {}
+        assert removed.ident == "d1"
+        assert removed.kind == "teams"
+        assert s.detect_notices.len() == 1u64
+        assert remove_detect_notice(mut s, "d1") is .None
+        assert add_detect_notice(mut s, "d3", "Teams", "teams", 300u64)
+        remove_detect_notices_for_kind(mut s, "teams")
+        assert s.detect_notices.len() == 1u64
+        assert has_detect_notice_kind(s, "zoom")
+        assert !has_detect_notice_kind(s, "teams")
+        clear_detect_notices(mut s)
+        assert s.detect_notices.len() == 0u64
+    }
+}
+
+test "actions notices detection fin de session retire la notice" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-ended")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        match std.hot.try_box_new<core.Detector>(core.Detector.new(0u64)) {
+            .Ok(raw) => { s.detector_raw = raw }
+            .Err(_) => {}
+        }
+        assert s.detector_raw != 0u64
+        s.detect_listening = true
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        let apps: Vec<core.DetectedApp> = [core.classify_app("com.microsoft.teams", "Microsoft Teams")]
+        s.detect_apps = apps
+        run_detect_poll(mut s, 1000u64)
+        assert has_detect_notice_kind(s, "teams")
+        s.detect_apps = []
+        run_detect_poll(mut s, 4001u64)
+        assert !has_detect_notice_kind(s, "teams")
+        assert s.detect_notices.len() == 0u64
+        let _ = std.hot.try_box_drop<core.Detector>(s.detector_raw)
+    }
+}
+
+test "actions notices detection action record efface les autres" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-record")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        let _ = handle_native_action(mut s, "notif:absent:record")
+        assert s.detect_notices.len() == 2u64
+        assert !s.rec_starting && s.rec_meeting_id == 0u64
+        let _ = handle_native_action(mut s, "notif:d1:record")
+        assert s.detect_notices.len() == 0u64
+        assert s.rec_starting
+        assert s.rec_meeting_id > 0u64
+        let m = get_meeting(s.db, s.rec_meeting_id) ?? Meeting {}
+        assert m.app_name == "Teams"
+        helper_stop(s.helper)
+    }
+}
+
+test "actions notices detection action never mute et sauvegarde" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-never")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        let _ = handle_native_action(mut s, "notif:d2:never")
+        assert s.detect_notices.len() == 1u64
+        assert has_detect_notice_kind(s, "teams")
+        assert !has_detect_notice_kind(s, "zoom")
+        assert s.settings.detect_muted == "zoom"
+        assert load_settings(s.db).detect_muted == "zoom"
+    }
+}
+
+test "actions notices detection action ignore garde les autres" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-ignore")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        let _ = handle_native_action(mut s, "notif:d2:ignore")
+        assert s.detect_notices.len() == 1u64
+        assert has_detect_notice_kind(s, "teams")
+        assert !has_detect_notice_kind(s, "zoom")
+    }
+}
+
+test "actions detection desactivation envoie stop et vide" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-detect-off")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        s.detect_listening = true
+        let apps: Vec<core.DetectedApp> = [core.classify_app("com.microsoft.teams", "Microsoft Teams")]
+        s.detect_apps = apps
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        act_set_detect(mut s, false)
+        assert !s.detect_listening
+        assert s.detect_apps.len() == 0u64
+        assert s.detect_notices.len() == 0u64
+        let line = app_test_helper_line(s.helper)
+        assert line.contains("\"cmd\":\"detect.stop\"")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions detection ignore mic_processes apres desactivation" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-detect-late")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.detect_listening = false
+        handle_helper_event(mut s, "mic_processes", "{\"apps\":[{\"bundle_id\":\"com.microsoft.teams\",\"name\":\"Microsoft Teams\",\"pid\":12}]}")
+        assert s.detect_apps.len() == 0u64
+    }
+}
+
+test "actions notices detection bloque pendant enregistrement" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-block")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.rec_active = true
+        notify_meeting_detected(mut s, core.classify_app("com.microsoft.teams", "Microsoft Teams"), 100u64)
+        assert s.detect_notices.len() == 0u64
+        s.rec_active = false
+        s.rec_starting = true
+        notify_meeting_detected(mut s, core.classify_app("com.microsoft.teams", "Microsoft Teams"), 100u64)
+        assert s.detect_notices.len() == 0u64
+        s.rec_starting = false
+        s.dict_phase = 1u64
+        notify_meeting_detected(mut s, core.classify_app("com.microsoft.teams", "Microsoft Teams"), 100u64)
+        assert s.detect_notices.len() == 0u64
+    }
+}
+
+test "actions notices detection accepte plusieurs applications" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-multi")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        notify_meeting_detected(mut s, core.classify_app("com.microsoft.teams", "Microsoft Teams"), 100u64)
+        notify_meeting_detected(mut s, core.classify_app("us.zoom.xos", "zoom.us"), 200u64)
+        assert s.detect_notices.len() == 2u64
+        assert has_detect_notice_kind(s, "teams")
+        assert has_detect_notice_kind(s, "zoom")
+        let first = find_detect_notice(s, "d2") ?? DetectNotice {}
+        assert first.kind == "teams"
+        let second = find_detect_notice(s, "d3") ?? DetectNotice {}
+        assert second.kind == "zoom"
+    }
+}
+
+test "actions dictee demarree efface les notices de detection" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-dict")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        start_dictation(mut s)
+        assert s.dict_phase == 1u64
+        assert s.detect_notices.len() == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions reunion acceptee efface les notices de detection" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-meet")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        start_meeting(mut s, "Teams")
+        let req = app_test_last_pending(s, "meet_start")
+        on_meet_start(mut s, req, true, "", "")
+        assert s.rec_active
+        assert s.detect_notices.len() == 0u64
+        helper_stop(s.helper)
+    }
+}
+

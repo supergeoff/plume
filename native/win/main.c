@@ -16,6 +16,7 @@ void audio_record_start_handle(const JVal *req);
 void audio_record_stop_handle(const JVal *req);
 void audio_detect_start_handle(const JVal *req);
 void audio_detect_stop_handle(const JVal *req);
+void audio_engine_shutdown(const char *reason);
 void ui_permissions_status_handle(const JVal *req);
 void ui_permissions_request_handle(const JVal *req);
 void ui_open_settings_handle(const JVal *req);
@@ -24,9 +25,11 @@ void ui_sound_play_handle(const JVal *req);
 void ui_clipboard_set_handle(const JVal *req);
 void ui_clipboard_get_handle(const JVal *req);
 void ui_paste_text_handle(const JVal *req);
+void paste_target_capture_handle(const JVal *req);
 void ui_hotkey_register_handle(const JVal *req);
 void ui_hotkey_unregister_handle(const JVal *req);
 void ui_escape_monitor_handle(const JVal *req);
+void hotkey_shutdown(void);
 void ui_pill_show_handle(const JVal *req);
 void ui_pill_update_handle(const JVal *req);
 void ui_pill_hide_handle(const JVal *req);
@@ -74,8 +77,10 @@ static void handle_ping(const JVal *req) {
     free(ver);
 }
 
+#define PASTE_QUEUE_MAX 32
+
 typedef struct AsyncJob {
-    int kind; // 0 http, 1 import, 2 paste
+    int kind; // 0 http, 1 import
     const JVal *req;
 } AsyncJob;
 
@@ -86,8 +91,6 @@ static DWORD WINAPI async_job_thread(LPVOID param) {
         http_handle_request(job->req);
     } else if (job->kind == 1) {
         import_audio_handle(job->req);
-    } else if (job->kind == 2) {
-        ui_paste_text_handle(job->req);
     }
     json_free((JVal *)job->req);
     free(job);
@@ -111,6 +114,129 @@ static void spawn_async(int kind, const JVal *req) {
         return;
     }
     CloseHandle(t);
+}
+
+// File FIFO dédiée au collage : un seul fil traite les commandes dans l'ordre d'arrivée.
+typedef struct PasteJob {
+    const JVal *req;
+    struct PasteJob *next;
+} PasteJob;
+
+typedef enum PasteEnqueueResult {
+    PASTE_ENQUEUE_OK = 0,
+    PASTE_ENQUEUE_FULL,
+    PASTE_ENQUEUE_MEMORY,
+    PASTE_ENQUEUE_NOT_STARTED
+} PasteEnqueueResult;
+
+static CRITICAL_SECTION g_paste_lock;
+static CONDITION_VARIABLE g_paste_cv;
+static PasteJob *g_paste_head = NULL;
+static PasteJob *g_paste_tail = NULL;
+static size_t g_paste_count = 0;
+static bool g_paste_started = false;
+static bool g_paste_stopping = false;
+static HANDLE g_paste_thread = NULL;
+
+static DWORD WINAPI paste_worker_thread(LPVOID param) {
+    (void)param;
+    for (;;) {
+        EnterCriticalSection(&g_paste_lock);
+        while (g_paste_head == NULL && !g_paste_stopping) {
+            SleepConditionVariableCS(&g_paste_cv, &g_paste_lock, INFINITE);
+        }
+        if (g_paste_stopping) {
+            LeaveCriticalSection(&g_paste_lock);
+            break;
+        }
+        PasteJob *job = g_paste_head;
+        g_paste_head = job->next;
+        if (g_paste_head == NULL) {
+            g_paste_tail = NULL;
+        }
+        g_paste_count--;
+        LeaveCriticalSection(&g_paste_lock);
+        ui_paste_text_handle(job->req);
+        json_free((JVal *)job->req);
+        free(job);
+    }
+    return 0;
+}
+
+static void paste_queue_init(void) {
+    InitializeCriticalSection(&g_paste_lock);
+    InitializeConditionVariable(&g_paste_cv);
+}
+
+static PasteEnqueueResult paste_enqueue(const JVal *req) {
+    PasteJob *job = (PasteJob *)calloc(1u, sizeof(PasteJob));
+    if (job == NULL) {
+        return PASTE_ENQUEUE_MEMORY;
+    }
+    job->req = req;
+    EnterCriticalSection(&g_paste_lock);
+    if (g_paste_stopping) {
+        LeaveCriticalSection(&g_paste_lock);
+        free(job);
+        return PASTE_ENQUEUE_NOT_STARTED;
+    }
+    if (g_paste_count >= PASTE_QUEUE_MAX) {
+        LeaveCriticalSection(&g_paste_lock);
+        free(job);
+        return PASTE_ENQUEUE_FULL;
+    }
+    if (!g_paste_started) {
+        HANDLE thread = CreateThread(NULL, 0, paste_worker_thread, NULL, 0, NULL);
+        if (thread == NULL) {
+            LeaveCriticalSection(&g_paste_lock);
+            free(job);
+            return PASTE_ENQUEUE_NOT_STARTED;
+        }
+        g_paste_thread = thread;
+        g_paste_started = true;
+    }
+    if (g_paste_tail == NULL) {
+        g_paste_head = job;
+        g_paste_tail = job;
+    } else {
+        g_paste_tail->next = job;
+        g_paste_tail = job;
+    }
+    g_paste_count++;
+    WakeConditionVariable(&g_paste_cv);
+    LeaveCriticalSection(&g_paste_lock);
+    return PASTE_ENQUEUE_OK;
+}
+
+static void paste_queue_shutdown(void) {
+    EnterCriticalSection(&g_paste_lock);
+    g_paste_stopping = true;
+    WakeAllConditionVariable(&g_paste_cv);
+    LeaveCriticalSection(&g_paste_lock);
+    if (g_paste_thread != NULL) {
+        WaitForSingleObject(g_paste_thread, INFINITE);
+        CloseHandle(g_paste_thread);
+        g_paste_thread = NULL;
+    }
+    g_paste_started = false;
+    for (;;) {
+        EnterCriticalSection(&g_paste_lock);
+        PasteJob *job = g_paste_head;
+        if (job != NULL) {
+            g_paste_head = job->next;
+            if (g_paste_head == NULL) {
+                g_paste_tail = NULL;
+            }
+            g_paste_count--;
+        }
+        LeaveCriticalSection(&g_paste_lock);
+        if (job == NULL) {
+            break;
+        }
+        json_free((JVal *)job->req);
+        free(job);
+    }
+    DeleteCriticalSection(&g_paste_lock);
 }
 
 // Traite une requête. Rend true si le DOM de la requête a été transféré à un thread
@@ -194,6 +320,10 @@ static bool dispatch_command(JVal *req) {
         ui_clipboard_get_handle(req);
         return false;
     }
+    if (strcmp(cmd, "target.capture") == 0) {
+        paste_target_capture_handle(req);
+        return false;
+    }
     if (strcmp(cmd, "pill.show") == 0) {
         ui_pill_show_handle(req);
         return false;
@@ -207,8 +337,18 @@ static bool dispatch_command(JVal *req) {
         return false;
     }
     if (strcmp(cmd, "paste.text") == 0) {
-        spawn_async(2, req);
-        return true;
+        PasteEnqueueResult res = paste_enqueue(req);
+        if (res == PASTE_ENQUEUE_OK) {
+            return true;
+        }
+        if (res == PASTE_ENQUEUE_FULL) {
+            respond_error(req, "busy", "Trop de collages en attente");
+        } else if (res == PASTE_ENQUEUE_MEMORY) {
+            respond_error(req, "io", "Mémoire insuffisante");
+        } else {
+            respond_error(req, "io", "Fil de collage indisponible");
+        }
+        return false;
     }
     if (strcmp(cmd, "http.request") == 0) {
         spawn_async(0, req);
@@ -240,6 +380,7 @@ int main(void) {
     _setmode(_fileno(stdout), _O_BINARY);
     plume_output_init();
 
+    paste_queue_init();
     HANDLE hin = GetStdHandle(STD_INPUT_HANDLE);
     Buf buf;
     buf_init(&buf);
@@ -277,6 +418,9 @@ int main(void) {
         }
     }
     buf_free(&buf);
+    paste_queue_shutdown();
+    audio_engine_shutdown("exit");
+    hotkey_shutdown();
     ExitProcess(0);
     return 0;
 }

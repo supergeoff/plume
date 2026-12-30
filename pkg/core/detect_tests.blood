@@ -60,12 +60,53 @@ test "detect classify les navigateurs" {
     assert chromium.kind == "browser" && chromium.label == "Chromium"
 }
 
+test "detect classify les executables Windows" {
+    let teams = classify_app("Teams.exe", "Teams")
+    assert teams.kind == "teams" && teams.label == "Teams"
+    let teams_ms = classify_app("ms-teams.exe", "ms-teams")
+    assert teams_ms.kind == "teams" && teams_ms.label == "Teams"
+    let teams_exe = classify_app("teams.exe", "teams")
+    assert teams_exe.kind == "teams" && teams_exe.label == "Teams"
+    let zoom = classify_app("Zoom.exe", "Zoom")
+    assert zoom.kind == "zoom" && zoom.label == "Zoom"
+    let webex = classify_app("CiscoCollabHost.exe", "CiscoCollabHost")
+    assert webex.kind == "webex" && webex.label == "Webex"
+    let webex_exe = classify_app("webex.exe", "webex")
+    assert webex_exe.kind == "webex" && webex_exe.label == "Webex"
+    let webex_atg = classify_app("atgcfhost.exe", "atgcfhost")
+    assert webex_atg.kind == "webex" && webex_atg.label == "Webex"
+    let slack = classify_app("slack.exe", "slack")
+    assert slack.kind == "slack" && slack.label == "Slack"
+    let discord = classify_app("Discord.exe", "Discord")
+    assert discord.kind == "discord" && discord.label == "Discord"
+    let chrome = classify_app("chrome.exe", "chrome")
+    assert chrome.kind == "browser" && chrome.label == "Chrome"
+    let edge = classify_app("msedge.exe", "msedge")
+    assert edge.kind == "browser" && edge.label == "Edge"
+    let firefox = classify_app("firefox.exe", "firefox")
+    assert firefox.kind == "browser" && firefox.label == "Firefox"
+    let brave = classify_app("brave.exe", "brave")
+    assert brave.kind == "browser" && brave.label == "Brave"
+    let opera = classify_app("opera.exe", "opera")
+    assert opera.kind == "browser" && opera.label == "Opera"
+    let vivaldi = classify_app("vivaldi.exe", "vivaldi")
+    assert vivaldi.kind == "browser" && vivaldi.label == "Vivaldi"
+    let arc = classify_app("arc.exe", "arc")
+    assert arc.kind == "browser" && arc.label == "Arc"
+    let chromium = classify_app("chromium.exe", "chromium")
+    assert chromium.kind == "browser" && chromium.label == "Chromium"
+}
+
 test "detect classify tout autre processus en other" {
     let music = classify_app("com.apple.Music", "Music")
     assert music.kind == "other" && music.label == "Music"
     assert music.bundle_id == "com.apple.Music" && music.name == "Music"
     let sansnom = classify_app("com.inconnu.app", "")
     assert sansnom.kind == "other" && sansnom.label == "com.inconnu.app"
+    let inconnu = classify_app("inconnu.exe", "Inconnu")
+    assert inconnu.kind == "other" && inconnu.label == "Inconnu"
+    let searchapp = classify_app("SearchApp.exe", "SearchApp")
+    assert searchapp.kind == "other" && searchapp.label == "SearchApp"
     let par_nom = classify_app("", "Microsoft Teams")
     assert par_nom.kind == "teams" && par_nom.label == "Teams"
     let par_nom_web = classify_app("application.weird", "Zoom Workplace")

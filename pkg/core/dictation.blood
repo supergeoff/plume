@@ -115,3 +115,25 @@ pub fn shortcut_label(key_code: u32, modifiers: u32) -> str {
     }
     std.text.join(parts, " + ")
 }
+
+pub fn hotkey_error_label(code: str) -> str {
+    if code == "hotkey_taken" {
+        "Ce raccourci est déjà utilisé par le système."
+    } else if code == "hotkey_conflict" {
+        "Ce raccourci est déjà utilisé par l'autre fonction."
+    } else if code == "hotkey_failed" {
+        "Ce raccourci n'est pas pris en charge."
+    } else if code == "accessibility" {
+        "Autorise l'accessibilité pour utiliser le raccourci global."
+    } else {
+        "Le raccourci n'a pas pu être enregistré."
+    }
+}
+
+pub fn hotkey_capture_title(slot: str) -> str {
+    if slot == "meeting" {
+        "Raccourci des réunions"
+    } else {
+        "Raccourci de la dictée"
+    }
+}
