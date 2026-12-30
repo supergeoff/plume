@@ -288,6 +288,16 @@ fn act_detector_with_muted(move det0: core.Detector, muted: str) -> core.Detecto
 pub fn shutdown_runtime(mut s: AppState) needs { std.sys.Fs, Native } {
     save_if_dirty(mut s)
     if s.helper != 0u64 {
+        if !s.rec_session.is_empty() {
+            let rid = s.next_id
+            s.next_id += 1u64
+            let _ = helper_send(s.helper, req_record_stop_session(rid, s.rec_session))
+        }
+        if !s.dict_session.is_empty() {
+            let rid = s.next_id
+            s.next_id += 1u64
+            let _ = helper_send(s.helper, req_record_stop_session(rid, s.dict_session))
+        }
         let rid = s.next_id
         s.next_id += 1u64
         let _ = helper_send(s.helper, req_prevent_sleep(rid, false))
@@ -298,6 +308,9 @@ pub fn shutdown_runtime(mut s: AppState) needs { std.sys.Fs, Native } {
         s.next_id += 1u64
         let _ = helper_send(s.helper, req_pill_hide(rid3))
     }
+    s.rec_session = ""
+    s.dict_session = ""
+    s.prevent_sleep_on = false
     native_dock_set_state(false, "")
     s.pill_visible = false
 }
@@ -1096,7 +1109,20 @@ fn handle_helper_event(mut s: AppState, event: str, line: str) needs { std.sys.C
         let elapsed = resp_u64(line, "elapsed_ms")
         let mic = resp_f64(line, "mic_level").to_f32()
         let sys = resp_f64(line, "system_level").to_f32()
-        if s.dict_phase == 1u64 {
+        let session = resp_str(line, "session_id")
+        let dict_running = s.dict_phase == 1u64
+        let rec_running = s.rec_active && s.rec_meeting_id != 0u64
+        let to_dict = if session.is_empty() {
+            dict_running && !rec_running
+        } else {
+            (session == s.dict_session && dict_running) || (s.dict_session.is_empty() && session.starts_with("d") && dict_running)
+        }
+        let to_rec = if session.is_empty() {
+            rec_running && !dict_running
+        } else {
+            (session == s.rec_session && rec_running) || (s.rec_session.is_empty() && session.starts_with("m") && rec_running)
+        }
+        if to_dict {
             s.dict_elapsed_ms = elapsed
             s.dict_level = mic
             if s.pill_visible && s.helper != 0u64 {
@@ -1105,7 +1131,7 @@ fn handle_helper_event(mut s: AppState, event: str, line: str) needs { std.sys.C
                 let _ = helper_send(s.helper, req_pill_update(rid, mic, elapsed, s.dict_pill_text))
             }
         }
-        if s.rec_active && s.rec_meeting_id != 0u64 {
+        if to_rec {
             let delta = if elapsed > s.rec_elapsed_ms { std.num.min(elapsed - s.rec_elapsed_ms, 1000u64) } else { 0u64 }
             s.rec_elapsed_ms = elapsed
             s.rec_level = if mic > sys { mic } else { sys }
@@ -1137,14 +1163,46 @@ fn handle_helper_event(mut s: AppState, event: str, line: str) needs { std.sys.C
         }
     } else if event == "record_warning" {
         let message = resp_str(line, "message")
-        if s.dict_phase == 1u64 {
+        let session = resp_str(line, "session_id")
+        let dict_live = s.dict_phase == 1u64
+        let rec_live = s.rec_active || s.rec_starting || s.rec_stopping
+        let to_dict = if session.is_empty() {
+            dict_live && !rec_live
+        } else {
+            (session == s.dict_session) || (s.dict_session.is_empty() && session.starts_with("d") && dict_live)
+        }
+        let to_rec = if session.is_empty() {
+            rec_live && !dict_live
+        } else {
+            (session == s.rec_session) || (s.rec_session.is_empty() && session.starts_with("m") && rec_live)
+        }
+        if to_dict {
             s.dict_warning = message.clone()
         }
-        if s.rec_active || s.rec_starting || s.rec_stopping {
+        if to_rec {
             s.rec_warning = message.clone()
         }
         if !message.is_empty() {
             set_status(mut s, message, 2u64)
+        }
+    } else if event == "record_interrupted" {
+        let session = resp_str(line, "session_id")
+        let dict_live = s.dict_phase == 1u64
+        let rec_live = s.rec_active || s.rec_starting || s.rec_stopping
+        let to_dict = if session.is_empty() {
+            dict_live && !rec_live
+        } else {
+            (session == s.dict_session) || (s.dict_session.is_empty() && session.starts_with("d"))
+        }
+        let to_rec = if session.is_empty() {
+            rec_live && !dict_live
+        } else {
+            (session == s.rec_session) || (s.rec_session.is_empty() && session.starts_with("m"))
+        }
+        if to_dict {
+            on_dict_interrupted(mut s, line)
+        } else if to_rec {
+            on_meet_interrupted(mut s, s.rec_meeting_id, line)
         }
     } else if event == "escape" {
         let pressed = resp_bool(line, "pressed")
@@ -1920,6 +1978,22 @@ fn escape_monitor(mut s: AppState, enabled: bool) {
     }
 }
 
+pub fn sessions_need_prevent_sleep(rec_active: bool, rec_starting: bool, dict_phase: u64) -> bool {
+    rec_active || rec_starting || dict_phase == 1u64
+}
+
+pub fn update_prevent_sleep(mut s: AppState) {
+    let needs = sessions_need_prevent_sleep(s.rec_active, s.rec_starting, s.dict_phase)
+    if needs != s.prevent_sleep_on {
+        s.prevent_sleep_on = needs
+        if s.helper != 0u64 {
+            let rid = s.next_id
+            s.next_id += 1u64
+            let _ = helper_send(s.helper, req_prevent_sleep(rid, needs))
+        }
+    }
+}
+
 // --- Dictée ---
 
 fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
@@ -1952,6 +2026,7 @@ fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     }
     s.dict_id = id
     s.dict_phase = 1u64
+    s.dict_session = "d${id}"
     s.dict_started_ms = now
     s.dict_elapsed_ms = 0u64
     s.dict_level = 0.0f32
@@ -1959,8 +2034,8 @@ fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     s.dict_raw = ""
     s.dict_clean = ""
     s.dict_pill_text = "Écoute…"
-    let rid = act_req(mut s, "dict_start", id, "")
-    let _ = helper_send(s.helper, req_record_start(rid, dir, true, false, s.settings.mic_uid))
+    let rid = act_req(mut s, "dict_start", id, s.dict_session.clone())
+    let _ = helper_send(s.helper, req_record_start_session(rid, s.dict_session, dir, true, false, s.settings.mic_uid))
     reload_dictations(mut s)
 }
 
@@ -1975,6 +2050,7 @@ fn on_dict_start(mut s: AppState, pending: PendingReq, ok: bool, error: str, lin
     pill_show(mut s, "Écoute…", 0u64)
     escape_monitor(mut s, true)
     native_status_set_state(1i32)
+    update_prevent_sleep(mut s)
     act_fire_sound(mut s, "start")
 }
 
@@ -1992,7 +2068,7 @@ fn stop_dictation(mut s: AppState, cancelled: bool) needs { std.sys.Clock, std.s
     pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text)
     let kind = if cancelled { "dict_stop_cancel" } else { "dict_stop" }
     let rid = act_req(mut s, kind, s.dict_id, "")
-    let _ = helper_send(s.helper, req_record_stop(rid))
+    let _ = helper_send(s.helper, req_record_stop_session(rid, s.dict_session))
 }
 
 fn cancel_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
@@ -2007,6 +2083,7 @@ fn dict_fail(mut s: AppState, id: u64, message: str) needs { Native, std.sys.Clo
     hide_pill(mut s)
     escape_monitor(mut s, false)
     s.dict_phase = 0u64
+    s.dict_session = ""
     s.dict_pill_text = ""
     native_status_set_state(0i32)
     match get_dictation(s.db, id) {
@@ -2016,7 +2093,41 @@ fn dict_fail(mut s: AppState, id: u64, message: str) needs { Native, std.sys.Clo
         .None => {}
     }
     reload_dictations(mut s)
+    update_prevent_sleep(mut s)
     set_status(mut s, message, 0u64)
+}
+
+fn on_dict_interrupted(mut s: AppState, line: str) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let id = s.dict_id
+    let elapsed = resp_u64(line, "elapsed_ms")
+    hide_pill(mut s)
+    escape_monitor(mut s, false)
+    s.dict_phase = 0u64
+    s.dict_session = ""
+    s.dict_elapsed_ms = elapsed
+    s.dict_level = 0.0f32
+    s.dict_pill_text = ""
+    native_status_set_state(0i32)
+    match get_dictation(s.db, id) {
+        .Some(d) => {
+            let audio_dir = if d.audio_dir.is_empty() { dictation_audio_dir(s.data_dir, id) } else { d.audio_dir.clone() }
+            let duration = if elapsed > 0u64 { elapsed } else { d.duration_ms }
+            let _ = update_dictation(s.db, Dictation {
+                status: "pending"
+                audio_dir: audio_dir
+                duration_ms: duration
+                error: ""
+                ..d
+            })
+        }
+        .None => {}
+    }
+    reload_dictations(mut s)
+    if id != 0u64 {
+        add_retry(mut s, "dict_send", id, 0u64, now_ms(), 0u64)
+    }
+    update_prevent_sleep(mut s)
+    set_status(mut s, "Enregistrement interrompu par la mise en veille.", 2u64)
 }
 
 fn dict_halt(mut s: AppState, id: u64, label: str, attempt: u64, immediate: bool) needs { Native, std.sys.Clock, std.sys.Fs } {
@@ -2056,9 +2167,11 @@ fn on_dict_stop_cancel(mut s: AppState, pending: PendingReq, ok: bool, line: str
     }
     hide_pill(mut s)
     s.dict_phase = 0u64
+    s.dict_session = ""
     s.dict_pill_text = ""
     native_status_set_state(0i32)
     reload_dictations(mut s)
+    update_prevent_sleep(mut s)
     set_status(mut s, "Dictée annulée, audio conservé.", 0u64)
 }
 
@@ -2078,9 +2191,11 @@ fn on_dict_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line
         .None => {}
     }
     s.dict_phase = 2u64
+    s.dict_session = ""
     s.dict_pill_text = "Transcription…"
     pill_update(mut s, 0.0f32, elapsed, s.dict_pill_text)
     native_status_set_state(2i32)
+    update_prevent_sleep(mut s)
     act_fire_sound(mut s, "stop")
     let _ = send_dictation_audio(mut s, id, 0u64, now_ms(), false, true)
 }
@@ -2618,6 +2733,7 @@ fn start_meeting(mut s: AppState, app_name: str) needs { std.sys.Clock, std.sys.
     s.rec_stopping = false
     s.rec_active = false
     s.rec_meeting_id = id
+    s.rec_session = "m${id}"
     s.rec_started_ms = now
     s.rec_elapsed_ms = 0u64
     s.rec_level = 0.0f32
@@ -2626,8 +2742,8 @@ fn start_meeting(mut s: AppState, app_name: str) needs { std.sys.Clock, std.sys.
     s.rec_sys_quiet_ms = 0u64
     s.rec_mic_warned = false
     s.rec_sys_warned = false
-    let rid = act_req(mut s, "meet_start", id, "")
-    let _ = helper_send(s.helper, req_record_start(rid, dir, true, sys_on, s.settings.mic_uid))
+    let rid = act_req(mut s, "meet_start", id, s.rec_session.clone())
+    let _ = helper_send(s.helper, req_record_start_session(rid, s.rec_session, dir, true, sys_on, s.settings.mic_uid))
     reload_meetings(mut s)
     set_status(mut s, "Démarrage de l'enregistrement…", 2u64)
 }
@@ -2639,7 +2755,9 @@ fn on_meet_start(mut s: AppState, pending: PendingReq, ok: bool, error: str, lin
         s.rec_starting = false
         s.rec_active = false
         s.rec_meeting_id = 0u64
+        s.rec_session = ""
         native_status_set_state(0i32)
+        update_prevent_sleep(mut s)
         let msg = if error.is_empty() { "L'enregistrement n'a pas pu démarrer." } else { error }
         halt_meeting(mut s, id, msg)
         return
@@ -2649,11 +2767,7 @@ fn on_meet_start(mut s: AppState, pending: PendingReq, ok: bool, error: str, lin
     s.rec_stopping = false
     native_dock_set_state(true, "0:00")
     native_status_set_state(1i32)
-    if s.helper != 0u64 {
-        let rid = s.next_id
-        s.next_id += 1u64
-        let _ = helper_send(s.helper, req_prevent_sleep(rid, true))
-    }
+    update_prevent_sleep(mut s)
     act_fire_sound(mut s, "start")
     set_status(mut s, "Enregistrement de la réunion…", 1u64)
     reload_meetings(mut s)
@@ -2665,7 +2779,7 @@ fn stop_meeting(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     }
     s.rec_stopping = true
     let rid = act_req(mut s, "meet_stop", s.rec_meeting_id, "")
-    let _ = helper_send(s.helper, req_record_stop(rid))
+    let _ = helper_send(s.helper, req_record_stop_session(rid, s.rec_session))
 }
 
 fn on_meet_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line: str) needs { Native, std.sys.Clock, std.sys.Fs } {
@@ -2675,6 +2789,7 @@ fn on_meet_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line
     s.rec_active = false
     s.rec_starting = false
     s.rec_meeting_id = 0u64
+    s.rec_session = ""
     s.rec_warning = ""
     s.rec_mic_quiet_ms = 0u64
     s.rec_sys_quiet_ms = 0u64
@@ -2682,11 +2797,7 @@ fn on_meet_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line
     s.rec_sys_warned = false
     native_dock_set_state(false, "")
     native_status_set_state(0i32)
-    if s.helper != 0u64 {
-        let rid = s.next_id
-        s.next_id += 1u64
-        let _ = helper_send(s.helper, req_prevent_sleep(rid, false))
-    }
+    update_prevent_sleep(mut s)
     act_fire_sound(mut s, "stop")
     let elapsed = resp_u64(line, "elapsed_ms")
     let sys_bytes = resp_u64(line, "system_bytes")
@@ -2713,6 +2824,47 @@ fn on_meet_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line
     }
     set_status(mut s, "Traitement de la réunion en cours…", 2u64)
     add_retry(mut s, "meeting_resume", id, 0u64, now_ms(), 0u64)
+}
+
+fn on_meet_interrupted(mut s: AppState, id: u64, line: str) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let elapsed = resp_u64(line, "elapsed_ms")
+    let mic_bytes = resp_u64(line, "mic_bytes")
+    let sys_bytes = resp_u64(line, "system_bytes")
+    s.rec_stopping = false
+    s.rec_active = false
+    s.rec_starting = false
+    s.rec_meeting_id = 0u64
+    s.rec_session = ""
+    s.rec_elapsed_ms = elapsed
+    s.rec_level = 0.0f32
+    s.rec_mic_bytes = mic_bytes
+    s.rec_system_bytes = sys_bytes
+    s.rec_warning = ""
+    s.rec_mic_quiet_ms = 0u64
+    s.rec_sys_quiet_ms = 0u64
+    s.rec_mic_warned = false
+    s.rec_sys_warned = false
+    native_dock_set_state(false, "")
+    native_status_set_state(0i32)
+    match get_meeting(s.db, id) {
+        .Some(m) => {
+            let upd = Meeting {
+                status: "recorded"
+                duration_ms: elapsed
+                has_system: sys_bytes > 64u64
+                halted: "Enregistrement interrompu par la mise en veille."
+                ..m
+            }
+            let _ = update_meeting(s.db, upd)
+        }
+        .None => {}
+    }
+    reload_meetings(mut s)
+    if id != 0u64 && s.recovery_id == 0u64 {
+        s.recovery_id = id
+    }
+    update_prevent_sleep(mut s)
+    set_status(mut s, "Enregistrement interrompu par la mise en veille.", 2u64)
 }
 
 // --- Réunion : préparation, envoi, suivi ---

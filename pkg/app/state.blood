@@ -61,6 +61,7 @@ pub struct AppState {
     pub detector_raw: u64 = 0u64
     pub retries: Vec<RetryItem> = []
     pub recovery_id: u64 = 0u64
+    pub prevent_sleep_on: bool = false
     pub meeting_search: Vec<SearchBlob> = []
     pub status_until_ms: u64 = 0u64
     pub dict_pill_until_ms: u64 = 0u64
@@ -99,6 +100,7 @@ pub struct AppState {
 
     // Dictée
     pub dict_phase: u64 = 0u64
+    pub dict_session: str = ""
     pub dict_started_ms: u64 = 0u64
     pub dict_elapsed_ms: u64 = 0u64
     pub dict_level: f32 = 0.0f32
@@ -115,6 +117,7 @@ pub struct AppState {
     // Enregistrement de réunion
     pub rec_active: bool = false
     pub rec_starting: bool = false
+    pub rec_session: str = ""
     pub rec_meeting_id: u64 = 0u64
     pub rec_started_ms: u64 = 0u64
     pub rec_elapsed_ms: u64 = 0u64
