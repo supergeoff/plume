@@ -1,4 +1,4 @@
-// Généré par tools/gen_tokens.py depuis design/stack-ui/tokens.json.
+// Généré par tools/gen_tokens.py depuis design/stack-ui/tokens.json et design/plume-ui.json.
 // Ne pas modifier à la main.
 namespace tokens
 
@@ -22,7 +22,6 @@ pub struct Palette {
     pub destructive: ui.Color
     pub destructive_surface: ui.Color
     pub info: ui.Color
-    pub info_surface: ui.Color
     pub focus: ui.Color
     pub overlay: ui.Color
     pub button_primary_bg: ui.Color
@@ -37,6 +36,23 @@ pub struct Palette {
     pub field_bg: ui.Color
     pub field_bg_hover: ui.Color
     pub field_bg_focus: ui.Color
+    pub chrome: ui.Color
+    pub pane: ui.Color
+    pub edge: ui.Color
+    pub line: ui.Color
+    pub outline: ui.Color
+    pub nav_selected: ui.Color
+    pub row_hover: ui.Color
+    pub control: ui.Color
+    pub control_hover: ui.Color
+    pub thumb: ui.Color
+    pub menu: ui.Color
+    pub switch_off: ui.Color
+    pub ok_surface: ui.Color
+    pub warn_surface: ui.Color
+    pub bad_surface: ui.Color
+    pub bad_surface_hover: ui.Color
+    pub info_surface: ui.Color
 }
 
 pub fn light_background() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
@@ -58,7 +74,6 @@ pub fn light_warning_surface() -> ui.Color { ui.Color.from_rgb(0xfff1ccu32, 1.00
 pub fn light_destructive() -> ui.Color { ui.Color.from_rgb(0xb3130bu32, 1.000000) }
 pub fn light_destructive_surface() -> ui.Color { ui.Color.from_rgb(0xfde4e1u32, 1.000000) }
 pub fn light_info() -> ui.Color { ui.Color.from_rgb(0x1a4fc0u32, 1.000000) }
-pub fn light_info_surface() -> ui.Color { ui.Color.from_rgb(0xe4edfeu32, 1.000000) }
 pub fn light_focus() -> ui.Color { ui.Color.from_rgb(0x1f5fe0u32, 1.000000) }
 pub fn light_overlay() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 0.500000) }
 pub fn light_button_primary_bg() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
@@ -73,6 +88,23 @@ pub fn light_switch_bg_off() -> ui.Color { ui.Color.from_rgb(0x8a8a8au32, 1.0000
 pub fn light_field_bg() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
 pub fn light_field_bg_hover() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
 pub fn light_field_bg_focus() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+pub fn light_chrome() -> ui.Color { ui.Color.from_rgb(0xf8f8f8u32, 1.000000) }
+pub fn light_pane() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+pub fn light_edge() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn light_line() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn light_outline() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
+pub fn light_nav_selected() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn light_row_hover() -> ui.Color { ui.Color.from_rgb(0xf8f8f8u32, 1.000000) }
+pub fn light_control() -> ui.Color { ui.Color.from_rgb(0xf3f3f3u32, 1.000000) }
+pub fn light_control_hover() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
+pub fn light_thumb() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+pub fn light_menu() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
+pub fn light_switch_off() -> ui.Color { ui.Color.from_rgb(0x8a8a8au32, 1.000000) }
+pub fn light_ok_surface() -> ui.Color { ui.Color.from_rgb(0xdcf3e5u32, 1.000000) }
+pub fn light_warn_surface() -> ui.Color { ui.Color.from_rgb(0xfff1ccu32, 1.000000) }
+pub fn light_bad_surface() -> ui.Color { ui.Color.from_rgb(0xfde4e1u32, 1.000000) }
+pub fn light_bad_surface_hover() -> ui.Color { ui.Color.from_rgb(0xfbd2cdu32, 1.000000) }
+pub fn light_info_surface() -> ui.Color { ui.Color.from_rgb(0xe4edfeu32, 1.000000) }
 
 pub fn dark_background() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
 pub fn dark_foreground() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
@@ -93,7 +125,6 @@ pub fn dark_warning_surface() -> ui.Color { ui.Color.from_rgb(0xf5b83du32, 0.160
 pub fn dark_destructive() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 1.000000) }
 pub fn dark_destructive_surface() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 0.160784) }
 pub fn dark_info() -> ui.Color { ui.Color.from_rgb(0x6c9bffu32, 1.000000) }
-pub fn dark_info_surface() -> ui.Color { ui.Color.from_rgb(0x6c9bffu32, 0.160784) }
 pub fn dark_focus() -> ui.Color { ui.Color.from_rgb(0x6c9bffu32, 1.000000) }
 pub fn dark_overlay() -> ui.Color { ui.Color.from_rgb(0x000000u32, 0.720000) }
 pub fn dark_button_primary_bg() -> ui.Color { ui.Color.from_rgb(0xf3f3f3u32, 1.000000) }
@@ -108,6 +139,23 @@ pub fn dark_switch_bg_off() -> ui.Color { ui.Color.from_rgb(0x8a8a8au32, 1.00000
 pub fn dark_field_bg() -> ui.Color { ui.Color.from_rgb(0x242424u32, 1.000000) }
 pub fn dark_field_bg_hover() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
 pub fn dark_field_bg_focus() -> ui.Color { ui.Color.from_rgb(0x151515u32, 1.000000) }
+pub fn dark_chrome() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
+pub fn dark_pane() -> ui.Color { ui.Color.from_rgb(0x151515u32, 1.000000) }
+pub fn dark_edge() -> ui.Color { ui.Color.from_rgb(0x151515u32, 1.000000) }
+pub fn dark_line() -> ui.Color { ui.Color.from_rgb(0x242424u32, 1.000000) }
+pub fn dark_outline() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
+pub fn dark_nav_selected() -> ui.Color { ui.Color.from_rgb(0x1c1c1cu32, 1.000000) }
+pub fn dark_row_hover() -> ui.Color { ui.Color.from_rgb(0x1c1c1cu32, 1.000000) }
+pub fn dark_control() -> ui.Color { ui.Color.from_rgb(0x242424u32, 1.000000) }
+pub fn dark_control_hover() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
+pub fn dark_thumb() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
+pub fn dark_menu() -> ui.Color { ui.Color.from_rgb(0x1c1c1cu32, 1.000000) }
+pub fn dark_switch_off() -> ui.Color { ui.Color.from_rgb(0x5c5c5cu32, 1.000000) }
+pub fn dark_ok_surface() -> ui.Color { ui.Color.from_rgb(0x1e3128u32, 1.000000) }
+pub fn dark_warn_surface() -> ui.Color { ui.Color.from_rgb(0x392f1bu32, 1.000000) }
+pub fn dark_bad_surface() -> ui.Color { ui.Color.from_rgb(0x3b2524u32, 1.000000) }
+pub fn dark_bad_surface_hover() -> ui.Color { ui.Color.from_rgb(0x502f2cu32, 1.000000) }
+pub fn dark_info_surface() -> ui.Color { ui.Color.from_rgb(0x232b3bu32, 1.000000) }
 
 pub fn palette_light() -> Palette {
     Palette {
@@ -130,7 +178,6 @@ pub fn palette_light() -> Palette {
         destructive: light_destructive(),
         destructive_surface: light_destructive_surface(),
         info: light_info(),
-        info_surface: light_info_surface(),
         focus: light_focus(),
         overlay: light_overlay(),
         button_primary_bg: light_button_primary_bg(),
@@ -145,6 +192,23 @@ pub fn palette_light() -> Palette {
         field_bg: light_field_bg(),
         field_bg_hover: light_field_bg_hover(),
         field_bg_focus: light_field_bg_focus(),
+        chrome: light_chrome(),
+        pane: light_pane(),
+        edge: light_edge(),
+        line: light_line(),
+        outline: light_outline(),
+        nav_selected: light_nav_selected(),
+        row_hover: light_row_hover(),
+        control: light_control(),
+        control_hover: light_control_hover(),
+        thumb: light_thumb(),
+        menu: light_menu(),
+        switch_off: light_switch_off(),
+        ok_surface: light_ok_surface(),
+        warn_surface: light_warn_surface(),
+        bad_surface: light_bad_surface(),
+        bad_surface_hover: light_bad_surface_hover(),
+        info_surface: light_info_surface(),
     }
 }
 
@@ -169,7 +233,6 @@ pub fn palette_dark() -> Palette {
         destructive: dark_destructive(),
         destructive_surface: dark_destructive_surface(),
         info: dark_info(),
-        info_surface: dark_info_surface(),
         focus: dark_focus(),
         overlay: dark_overlay(),
         button_primary_bg: dark_button_primary_bg(),
@@ -184,6 +247,23 @@ pub fn palette_dark() -> Palette {
         field_bg: dark_field_bg(),
         field_bg_hover: dark_field_bg_hover(),
         field_bg_focus: dark_field_bg_focus(),
+        chrome: dark_chrome(),
+        pane: dark_pane(),
+        edge: dark_edge(),
+        line: dark_line(),
+        outline: dark_outline(),
+        nav_selected: dark_nav_selected(),
+        row_hover: dark_row_hover(),
+        control: dark_control(),
+        control_hover: dark_control_hover(),
+        thumb: dark_thumb(),
+        menu: dark_menu(),
+        switch_off: dark_switch_off(),
+        ok_surface: dark_ok_surface(),
+        warn_surface: dark_warn_surface(),
+        bad_surface: dark_bad_surface(),
+        bad_surface_hover: dark_bad_surface_hover(),
+        info_surface: dark_info_surface(),
     }
 }
 
@@ -299,6 +379,52 @@ pub const TYPE_WORDMARK_WEIGHT: u64 = 700u64
 pub const TYPE_MONO_SIZE: f32 = 13.0
 pub const TYPE_MONO_LINE: f32 = 1.55
 pub const TYPE_MONO_WEIGHT: u64 = 400u64
+
+// Styles de texte de l'interface, depuis design/plume-ui.json.
+pub const STYLE_WELCOME_SIZE: f32 = 24.0
+pub const STYLE_WELCOME_LINE: f32 = 30.0
+pub const STYLE_WELCOME_WEIGHT: u64 = 600u64
+pub const STYLE_WELCOME_SPACING: f32 = -0.3
+pub const STYLE_TITLE_SIZE: f32 = 20.0
+pub const STYLE_TITLE_LINE: f32 = 26.0
+pub const STYLE_TITLE_WEIGHT: u64 = 600u64
+pub const STYLE_TITLE_SPACING: f32 = -0.2
+pub const STYLE_CRUMB_SIZE: f32 = 20.0
+pub const STYLE_CRUMB_LINE: f32 = 26.0
+pub const STYLE_CRUMB_WEIGHT: u64 = 500u64
+pub const STYLE_CRUMB_SPACING: f32 = -0.2
+pub const STYLE_DIALOG_TITLE_SIZE: f32 = 16.0
+pub const STYLE_DIALOG_TITLE_LINE: f32 = 22.0
+pub const STYLE_DIALOG_TITLE_WEIGHT: u64 = 600u64
+pub const STYLE_DIALOG_TITLE_SPACING: f32 = 0.0
+pub const STYLE_SECTION_SIZE: f32 = 14.0
+pub const STYLE_SECTION_LINE: f32 = 20.0
+pub const STYLE_SECTION_WEIGHT: u64 = 600u64
+pub const STYLE_SECTION_SPACING: f32 = 0.0
+pub const STYLE_BODY_SIZE: f32 = 14.0
+pub const STYLE_BODY_LINE: f32 = 22.0
+pub const STYLE_BODY_WEIGHT: u64 = 400u64
+pub const STYLE_BODY_SPACING: f32 = 0.0
+pub const STYLE_ROW_SIZE: f32 = 14.0
+pub const STYLE_ROW_LINE: f32 = 19.0
+pub const STYLE_ROW_WEIGHT: u64 = 500u64
+pub const STYLE_ROW_SPACING: f32 = 0.0
+pub const STYLE_CONTROL_SIZE: f32 = 13.0
+pub const STYLE_CONTROL_LINE: f32 = 18.0
+pub const STYLE_CONTROL_WEIGHT: u64 = 500u64
+pub const STYLE_CONTROL_SPACING: f32 = 0.0
+pub const STYLE_FIELD_SIZE: f32 = 13.0
+pub const STYLE_FIELD_LINE: f32 = 18.0
+pub const STYLE_FIELD_WEIGHT: u64 = 400u64
+pub const STYLE_FIELD_SPACING: f32 = 0.0
+pub const STYLE_CAPTION_SIZE: f32 = 12.0
+pub const STYLE_CAPTION_LINE: f32 = 17.0
+pub const STYLE_CAPTION_WEIGHT: u64 = 400u64
+pub const STYLE_CAPTION_SPACING: f32 = 0.0
+pub const STYLE_LABEL_SIZE: f32 = 12.0
+pub const STYLE_LABEL_LINE: f32 = 17.0
+pub const STYLE_LABEL_WEIGHT: u64 = 500u64
+pub const STYLE_LABEL_SPACING: f32 = 0.0
 
 pub fn weight_face(weight: u64) -> u8 {
     if weight >= 700u64 { ui.FACE_BOLD } else if weight >= 600u64 { ui.FACE_SEMIBOLD } else if weight >= 500u64 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }

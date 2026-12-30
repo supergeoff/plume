@@ -28,14 +28,29 @@ fn boot_state() -> AppState needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Nati
     }
 }
 
-fn register_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, Native } {
-    let path = font_file()
+fn journal_line(text: str) needs { std.sys.Env, std.sys.Fs } {
+    let path = std.path.join(logs_dir(data_dir()), "plume.log")
+    let prev = read_text_file(path)
+    let _ = write_text_file(path, "${prev}${text}\n")
+}
+
+fn register_font(
+    mut r: ui.app.Runner<ui.app.Main, Msg>, face: u8, file: str,
+) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, Native } {
+    let path = font_file(file)
     let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
-    if !exists { return }
-    r.font(ui.FACE_REGULAR, path, 0u8)
-    r.font(ui.FACE_MEDIUM, path, 1u8)
-    r.font(ui.FACE_SEMIBOLD, path, 2u8)
-    r.font(ui.FACE_BOLD, path, 3u8)
+    if !exists {
+        journal_line("police absente : ${path}")
+        return
+    }
+    r.font(face, path, 0u8)
+}
+
+fn register_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, Native } {
+    register_font(mut r, ui.FACE_REGULAR, "Figtree-Regular.ttf")
+    register_font(mut r, ui.FACE_MEDIUM, "Figtree-Medium.ttf")
+    register_font(mut r, ui.FACE_SEMIBOLD, "Figtree-SemiBold.ttf")
+    register_font(mut r, ui.FACE_BOLD, "Figtree-SemiBold.ttf")
 }
 
 fn shell_plume(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {

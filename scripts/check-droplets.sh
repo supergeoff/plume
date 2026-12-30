@@ -49,10 +49,16 @@ fi
 
 # 2. Constantes de style régénérées, aucune couleur en dur dans les sources de l'application.
 cp pkg/app/tokens.blood "$TMP/tokens.blood.orig"
+cp native/plume_tokens.h "$TMP/plume_tokens.h.orig"
 python3 tools/gen_tokens.py >/dev/null
 if ! cmp -s "$TMP/tokens.blood.orig" pkg/app/tokens.blood; then
     cp "$TMP/tokens.blood.orig" pkg/app/tokens.blood
+    cp "$TMP/plume_tokens.h.orig" native/plume_tokens.h
     fail "pkg/app/tokens.blood n'est pas à jour : lancer python3 tools/gen_tokens.py"
+fi
+if ! cmp -s "$TMP/plume_tokens.h.orig" native/plume_tokens.h; then
+    cp "$TMP/plume_tokens.h.orig" native/plume_tokens.h
+    fail "native/plume_tokens.h n'est pas à jour : lancer python3 tools/gen_tokens.py"
 fi
 if grep -R -n -I -E '#[0-9A-Fa-f]{3,8}\b|rgba?\(' pkg/app --include='*.blood' | grep -v '^pkg/app/tokens.blood:' > "$TMP/colors.txt"; then
     if [ -s "$TMP/colors.txt" ]; then
@@ -83,6 +89,9 @@ for f in \
     icones/plume-sombre.icns icones/plume-clair.icns icones/plume-barre-des-menus.svg \
     icones/plume-clair.ico icones/plume-sombre.ico \
     assets/essai-deux-voix.flac design/stack-ui/fonts/Figtree-Variable.ttf \
+    design/plume-ui.json design/plume-fonts/Figtree-Regular.ttf \
+    design/plume-fonts/Figtree-Medium.ttf design/plume-fonts/Figtree-SemiBold.ttf \
+    design/plume-fonts/OFL.txt native/plume_tokens.h \
     tools/gen_tokens.py \
     packaging/windows/install.ps1 packaging/windows/uninstall.ps1 packaging/windows/LISEZ-MOI.txt \
     scripts/build-native-win.ps1 scripts/package-windows.ps1 scripts/verify-windows.ps1 \

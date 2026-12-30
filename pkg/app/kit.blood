@@ -24,69 +24,72 @@ fn pressed_shadow_alpha(theme: ui.tokens.Theme) -> f32 {
     }
 }
 
-pub fn body_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_BODY_SIZE, tokens.weight_face(tokens.TYPE_BODY_WEIGHT))
+fn style_font(size: f32, weight: u64, line: f32) -> ui.Font {
+    ui.Font {
+        scale: size / 13.0
+        face: tokens.weight_face(weight)
+        size_pt: size
+        explicit_face: true
+        line_height: line
+    }
 }
 
-pub fn page_title_font() -> ui.Font {
-    ui.Font.sized(26.0, ui.FACE_BOLD)
-}
-
-pub fn bar_title_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_TITLE_SECTION_SIZE, tokens.weight_face(tokens.TYPE_TITLE_SECTION_WEIGHT))
-}
-
-pub fn modal_title_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_TITLE_MODAL_SIZE, tokens.weight_face(tokens.TYPE_TITLE_MODAL_WEIGHT))
+pub fn welcome_font() -> ui.Font {
+    style_font(tokens.STYLE_WELCOME_SIZE, tokens.STYLE_WELCOME_WEIGHT, tokens.STYLE_WELCOME_LINE)
 }
 
 pub fn title_font() -> ui.Font {
-    page_title_font()
+    style_font(tokens.STYLE_TITLE_SIZE, tokens.STYLE_TITLE_WEIGHT, tokens.STYLE_TITLE_LINE)
 }
 
-pub fn heading_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_TITLE_SECTION_SIZE, tokens.weight_face(tokens.TYPE_TITLE_SECTION_WEIGHT))
+pub fn crumb_font() -> ui.Font {
+    style_font(tokens.STYLE_CRUMB_SIZE, tokens.STYLE_CRUMB_WEIGHT, tokens.STYLE_CRUMB_LINE)
 }
 
-pub fn item_font() -> ui.Font {
-    ui.Font.sized(22.0, ui.FACE_BOLD)
+pub fn dialog_title_font() -> ui.Font {
+    style_font(tokens.STYLE_DIALOG_TITLE_SIZE, tokens.STYLE_DIALOG_TITLE_WEIGHT, tokens.STYLE_DIALOG_TITLE_LINE)
 }
 
-pub fn label_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_LABEL_SIZE, tokens.weight_face(tokens.TYPE_LABEL_WEIGHT))
+pub fn section_font() -> ui.Font {
+    style_font(tokens.STYLE_SECTION_SIZE, tokens.STYLE_SECTION_WEIGHT, tokens.STYLE_SECTION_LINE)
+}
+
+pub fn body_font() -> ui.Font {
+    style_font(tokens.STYLE_BODY_SIZE, tokens.STYLE_BODY_WEIGHT, tokens.STYLE_BODY_LINE)
 }
 
 pub fn row_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_ROW_TITLE_SIZE, tokens.weight_face(tokens.TYPE_ROW_TITLE_WEIGHT))
+    style_font(tokens.STYLE_ROW_SIZE, tokens.STYLE_ROW_WEIGHT, tokens.STYLE_ROW_LINE)
 }
 
-pub fn row_strong_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_ROW_TITLE_SIZE, ui.FACE_SEMIBOLD)
+pub fn control_font() -> ui.Font {
+    style_font(tokens.STYLE_CONTROL_SIZE, tokens.STYLE_CONTROL_WEIGHT, tokens.STYLE_CONTROL_LINE)
+}
+
+pub fn field_font() -> ui.Font {
+    style_font(tokens.STYLE_FIELD_SIZE, tokens.STYLE_FIELD_WEIGHT, tokens.STYLE_FIELD_LINE)
 }
 
 pub fn caption_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_CAPTION_SIZE, tokens.weight_face(tokens.TYPE_CAPTION_WEIGHT))
+    style_font(tokens.STYLE_CAPTION_SIZE, tokens.STYLE_CAPTION_WEIGHT, tokens.STYLE_CAPTION_LINE)
 }
 
-pub fn small_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_BODY_SM_SIZE, tokens.weight_face(tokens.TYPE_BODY_SM_WEIGHT))
+pub fn label_font() -> ui.Font {
+    style_font(tokens.STYLE_LABEL_SIZE, tokens.STYLE_LABEL_WEIGHT, tokens.STYLE_LABEL_LINE)
 }
 
-pub fn control_small_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_CONTROL_SM_SIZE, tokens.weight_face(tokens.TYPE_CONTROL_SM_WEIGHT))
-}
-
-pub fn overline_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_OVERLINE_SIZE, tokens.weight_face(tokens.TYPE_OVERLINE_WEIGHT))
-}
-
-pub fn mono_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_MONO_SIZE, ui.FACE_MONO)
-}
-
-pub fn wordmark_font() -> ui.Font {
-    ui.Font.sized(tokens.TYPE_WORDMARK_SIZE, tokens.weight_face(tokens.TYPE_WORDMARK_WEIGHT))
-}
+// Alias temporaires des anciens noms, retirés au lot 3 avec les composants.
+pub fn page_title_font() -> ui.Font { title_font() }
+pub fn bar_title_font() -> ui.Font { section_font() }
+pub fn modal_title_font() -> ui.Font { dialog_title_font() }
+pub fn heading_font() -> ui.Font { section_font() }
+pub fn item_font() -> ui.Font { section_font() }
+pub fn row_strong_font() -> ui.Font { section_font() }
+pub fn small_font() -> ui.Font { body_font() }
+pub fn control_small_font() -> ui.Font { control_font() }
+pub fn overline_font() -> ui.Font { label_font() }
+pub fn mono_font() -> ui.Font { field_font() }
+pub fn wordmark_font() -> ui.Font { section_font() }
 
 pub fn st_text<Msg: std.Clone>(mut v: ui.View<Msg>, font: ui.Font, color: ui.Color) -> ui.StyleId {
     v.style(ui.Style.plain().with_font(font).with_color(color))
