@@ -90,16 +90,10 @@ def main():
         "",
         "pub struct Palette {",
     ]
-    # Les anciens noms restent générés jusqu'à la fin du lot 3, où ils sont retirés.
     semantic = [
-        "background", "foreground", "card", "card-foreground", "muted", "muted-foreground",
-        "border", "input", "primary", "primary-foreground", "accent", "accent-foreground",
-        "success", "success-surface", "warning", "warning-surface", "destructive",
-        "destructive-surface", "info", "focus", "overlay",
+        "foreground", "muted-foreground", "primary", "primary-foreground",
+        "success", "warning", "destructive", "info", "focus", "overlay",
         "button-primary-bg", "button-primary-bg-hover", "button-primary-text",
-        "button-secondary-bg", "button-secondary-bg-hover", "button-danger-bg",
-        "button-danger-bg-hover", "button-danger-text", "switch-bg-off",
-        "field-bg", "field-bg-hover", "field-bg-focus",
     ]
     seen = {ident(name).lower() for name in semantic}
     ui_colors = []

@@ -3,39 +3,19 @@
 namespace tokens
 
 pub struct Palette {
-    pub background: ui.Color
     pub foreground: ui.Color
-    pub card: ui.Color
-    pub card_foreground: ui.Color
-    pub muted: ui.Color
     pub muted_foreground: ui.Color
-    pub border: ui.Color
-    pub input: ui.Color
     pub primary: ui.Color
     pub primary_foreground: ui.Color
-    pub accent: ui.Color
-    pub accent_foreground: ui.Color
     pub success: ui.Color
-    pub success_surface: ui.Color
     pub warning: ui.Color
-    pub warning_surface: ui.Color
     pub destructive: ui.Color
-    pub destructive_surface: ui.Color
     pub info: ui.Color
     pub focus: ui.Color
     pub overlay: ui.Color
     pub button_primary_bg: ui.Color
     pub button_primary_bg_hover: ui.Color
     pub button_primary_text: ui.Color
-    pub button_secondary_bg: ui.Color
-    pub button_secondary_bg_hover: ui.Color
-    pub button_danger_bg: ui.Color
-    pub button_danger_bg_hover: ui.Color
-    pub button_danger_text: ui.Color
-    pub switch_bg_off: ui.Color
-    pub field_bg: ui.Color
-    pub field_bg_hover: ui.Color
-    pub field_bg_focus: ui.Color
     pub chrome: ui.Color
     pub pane: ui.Color
     pub edge: ui.Color
@@ -55,39 +35,19 @@ pub struct Palette {
     pub info_surface: ui.Color
 }
 
-pub fn light_background() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
 pub fn light_foreground() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
-pub fn light_card() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
-pub fn light_card_foreground() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
-pub fn light_muted() -> ui.Color { ui.Color.from_rgb(0xf3f3f3u32, 1.000000) }
 pub fn light_muted_foreground() -> ui.Color { ui.Color.from_rgb(0x5c5c5cu32, 1.000000) }
-pub fn light_border() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
-pub fn light_input() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
 pub fn light_primary() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
 pub fn light_primary_foreground() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
-pub fn light_accent() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
-pub fn light_accent_foreground() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
 pub fn light_success() -> ui.Color { ui.Color.from_rgb(0x05713au32, 1.000000) }
-pub fn light_success_surface() -> ui.Color { ui.Color.from_rgb(0xdcf3e5u32, 1.000000) }
 pub fn light_warning() -> ui.Color { ui.Color.from_rgb(0x7c4a00u32, 1.000000) }
-pub fn light_warning_surface() -> ui.Color { ui.Color.from_rgb(0xfff1ccu32, 1.000000) }
 pub fn light_destructive() -> ui.Color { ui.Color.from_rgb(0xb3130bu32, 1.000000) }
-pub fn light_destructive_surface() -> ui.Color { ui.Color.from_rgb(0xfde4e1u32, 1.000000) }
 pub fn light_info() -> ui.Color { ui.Color.from_rgb(0x1a4fc0u32, 1.000000) }
 pub fn light_focus() -> ui.Color { ui.Color.from_rgb(0x1f5fe0u32, 1.000000) }
 pub fn light_overlay() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 0.500000) }
 pub fn light_button_primary_bg() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
 pub fn light_button_primary_bg_hover() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
 pub fn light_button_primary_text() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
-pub fn light_button_secondary_bg() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
-pub fn light_button_secondary_bg_hover() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
-pub fn light_button_danger_bg() -> ui.Color { ui.Color.from_rgb(0xfde4e1u32, 1.000000) }
-pub fn light_button_danger_bg_hover() -> ui.Color { ui.Color.from_rgb(0xfbd2cdu32, 1.000000) }
-pub fn light_button_danger_text() -> ui.Color { ui.Color.from_rgb(0xb3130bu32, 1.000000) }
-pub fn light_switch_bg_off() -> ui.Color { ui.Color.from_rgb(0x8a8a8au32, 1.000000) }
-pub fn light_field_bg() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
-pub fn light_field_bg_hover() -> ui.Color { ui.Color.from_rgb(0xe2e2e2u32, 1.000000) }
-pub fn light_field_bg_focus() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
 pub fn light_chrome() -> ui.Color { ui.Color.from_rgb(0xf8f8f8u32, 1.000000) }
 pub fn light_pane() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
 pub fn light_edge() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
@@ -108,39 +68,19 @@ pub fn light_info_surface() -> ui.Color { ui.Color.from_rgb(0xe4edfeu32, 1.00000
 pub fn light_chrome_packed() -> u32 { 0xf8f8f8u32 }
 pub fn light_outline_packed() -> u32 { 0xe2e2e2u32 }
 
-pub fn dark_background() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
 pub fn dark_foreground() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
-pub fn dark_card() -> ui.Color { ui.Color.from_rgb(0x151515u32, 1.000000) }
-pub fn dark_card_foreground() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
-pub fn dark_muted() -> ui.Color { ui.Color.from_rgb(0x1c1c1cu32, 1.000000) }
 pub fn dark_muted_foreground() -> ui.Color { ui.Color.from_rgb(0xa3a3a3u32, 1.000000) }
-pub fn dark_border() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 0.121569) }
-pub fn dark_input() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 0.149020) }
 pub fn dark_primary() -> ui.Color { ui.Color.from_rgb(0xf3f3f3u32, 1.000000) }
 pub fn dark_primary_foreground() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
-pub fn dark_accent() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
-pub fn dark_accent_foreground() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
 pub fn dark_success() -> ui.Color { ui.Color.from_rgb(0x4cc38au32, 1.000000) }
-pub fn dark_success_surface() -> ui.Color { ui.Color.from_rgb(0x4cc38au32, 0.160784) }
 pub fn dark_warning() -> ui.Color { ui.Color.from_rgb(0xf5b83du32, 1.000000) }
-pub fn dark_warning_surface() -> ui.Color { ui.Color.from_rgb(0xf5b83du32, 0.160784) }
 pub fn dark_destructive() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 1.000000) }
-pub fn dark_destructive_surface() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 0.160784) }
 pub fn dark_info() -> ui.Color { ui.Color.from_rgb(0x6c9bffu32, 1.000000) }
 pub fn dark_focus() -> ui.Color { ui.Color.from_rgb(0x6c9bffu32, 1.000000) }
 pub fn dark_overlay() -> ui.Color { ui.Color.from_rgb(0x000000u32, 0.720000) }
 pub fn dark_button_primary_bg() -> ui.Color { ui.Color.from_rgb(0xf3f3f3u32, 1.000000) }
 pub fn dark_button_primary_bg_hover() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.000000) }
 pub fn dark_button_primary_text() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
-pub fn dark_button_secondary_bg() -> ui.Color { ui.Color.from_rgb(0x242424u32, 1.000000) }
-pub fn dark_button_secondary_bg_hover() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
-pub fn dark_button_danger_bg() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 0.160784) }
-pub fn dark_button_danger_bg_hover() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 0.250980) }
-pub fn dark_button_danger_text() -> ui.Color { ui.Color.from_rgb(0xff7b72u32, 1.000000) }
-pub fn dark_switch_bg_off() -> ui.Color { ui.Color.from_rgb(0x8a8a8au32, 1.000000) }
-pub fn dark_field_bg() -> ui.Color { ui.Color.from_rgb(0x242424u32, 1.000000) }
-pub fn dark_field_bg_hover() -> ui.Color { ui.Color.from_rgb(0x2f2f2fu32, 1.000000) }
-pub fn dark_field_bg_focus() -> ui.Color { ui.Color.from_rgb(0x151515u32, 1.000000) }
 pub fn dark_chrome() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
 pub fn dark_pane() -> ui.Color { ui.Color.from_rgb(0x151515u32, 1.000000) }
 pub fn dark_edge() -> ui.Color { ui.Color.from_rgb(0x151515u32, 1.000000) }
@@ -163,39 +103,19 @@ pub fn dark_outline_packed() -> u32 { 0x2f2f2fu32 }
 
 pub fn palette_light() -> Palette {
     Palette {
-        background: light_background(),
         foreground: light_foreground(),
-        card: light_card(),
-        card_foreground: light_card_foreground(),
-        muted: light_muted(),
         muted_foreground: light_muted_foreground(),
-        border: light_border(),
-        input: light_input(),
         primary: light_primary(),
         primary_foreground: light_primary_foreground(),
-        accent: light_accent(),
-        accent_foreground: light_accent_foreground(),
         success: light_success(),
-        success_surface: light_success_surface(),
         warning: light_warning(),
-        warning_surface: light_warning_surface(),
         destructive: light_destructive(),
-        destructive_surface: light_destructive_surface(),
         info: light_info(),
         focus: light_focus(),
         overlay: light_overlay(),
         button_primary_bg: light_button_primary_bg(),
         button_primary_bg_hover: light_button_primary_bg_hover(),
         button_primary_text: light_button_primary_text(),
-        button_secondary_bg: light_button_secondary_bg(),
-        button_secondary_bg_hover: light_button_secondary_bg_hover(),
-        button_danger_bg: light_button_danger_bg(),
-        button_danger_bg_hover: light_button_danger_bg_hover(),
-        button_danger_text: light_button_danger_text(),
-        switch_bg_off: light_switch_bg_off(),
-        field_bg: light_field_bg(),
-        field_bg_hover: light_field_bg_hover(),
-        field_bg_focus: light_field_bg_focus(),
         chrome: light_chrome(),
         pane: light_pane(),
         edge: light_edge(),
@@ -218,39 +138,19 @@ pub fn palette_light() -> Palette {
 
 pub fn palette_dark() -> Palette {
     Palette {
-        background: dark_background(),
         foreground: dark_foreground(),
-        card: dark_card(),
-        card_foreground: dark_card_foreground(),
-        muted: dark_muted(),
         muted_foreground: dark_muted_foreground(),
-        border: dark_border(),
-        input: dark_input(),
         primary: dark_primary(),
         primary_foreground: dark_primary_foreground(),
-        accent: dark_accent(),
-        accent_foreground: dark_accent_foreground(),
         success: dark_success(),
-        success_surface: dark_success_surface(),
         warning: dark_warning(),
-        warning_surface: dark_warning_surface(),
         destructive: dark_destructive(),
-        destructive_surface: dark_destructive_surface(),
         info: dark_info(),
         focus: dark_focus(),
         overlay: dark_overlay(),
         button_primary_bg: dark_button_primary_bg(),
         button_primary_bg_hover: dark_button_primary_bg_hover(),
         button_primary_text: dark_button_primary_text(),
-        button_secondary_bg: dark_button_secondary_bg(),
-        button_secondary_bg_hover: dark_button_secondary_bg_hover(),
-        button_danger_bg: dark_button_danger_bg(),
-        button_danger_bg_hover: dark_button_danger_bg_hover(),
-        button_danger_text: dark_button_danger_text(),
-        switch_bg_off: dark_switch_bg_off(),
-        field_bg: dark_field_bg(),
-        field_bg_hover: dark_field_bg_hover(),
-        field_bg_focus: dark_field_bg_focus(),
         chrome: dark_chrome(),
         pane: dark_pane(),
         edge: dark_edge(),
