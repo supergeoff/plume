@@ -255,6 +255,7 @@ pub fn initialize_runtime(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, st
         .Err(_) => { s.detector_raw = 0u64 }
     }
 
+    load_retries_into(mut s)
     if s.helper != 0u64 {
         let pid = act_req(mut s, "ping", 0u64, "")
         let _ = helper_send(s.helper, req_ping(pid))
@@ -498,7 +499,7 @@ fn handle_action(mut s: AppState, name: str, mut cmds: ui.Cmds<Msg>) needs { std
         s.detail_tab = act_parse_u64(name[12..].clone(), 0u64)
     } else if name.starts_with("meeting:summary:") {
         let id = act_parse_u64(name[16..].clone(), 0u64)
-        start_summary(mut s, id, true)
+        let _ = start_summary(mut s, id, true)
     } else if name.starts_with("meeting:retranscribe:") {
         let id = act_parse_u64(name[21..].clone(), 0u64)
         retranscribe_meeting(mut s, id)
@@ -677,11 +678,14 @@ fn is_dict_retry_kind(kind: str) -> bool {
     kind == "dict_send" || kind == "dict_retranscribe" || kind == "dict_clean_resume"
 }
 
-fn remove_meeting_retries(mut s: AppState, id: u64) {
+fn remove_meeting_retries(mut s: AppState, id: u64) needs { std.sys.Fs } {
+    let db = s.db.clone()
     let kept: Vec<RetryItem> = []
     for item in s.retries {
         if item.id != id || is_dict_retry_kind(item.kind) {
             kept.push(item.clone())
+        } else if !db.is_empty() {
+            let _ = delete_retry_row(db, item.kind, item.id, item.part)
         }
     }
     s.retries = kept
@@ -758,7 +762,7 @@ fn commit_title(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
                 let updated = Meeting { title: t, ..m }
                 let _ = update_meeting(s.db, updated)
                 reload_meetings(mut s)
-                export_meeting(mut s, s.detail_id)
+                let _ = export_meeting(mut s, s.detail_id)
             }
         }
         .None => {}
@@ -781,7 +785,7 @@ fn rename_speaker_field(mut s: AppState, field: str, value: str) needs { std.sys
     let name = value.trim().clone()
     let _ = set_speaker_name(s.db, s.detail_id, part, label, name)
     reload_detail(mut s)
-    export_meeting(mut s, s.detail_id)
+    let _ = export_meeting(mut s, s.detail_id)
 }
 
 // --- Clés ---
@@ -942,12 +946,22 @@ fn on_test_text(mut s: AppState, line: str) needs { std.sys.Clock, std.sys.Fs } 
     nudge_pending(mut s, now_ms())
 }
 
-fn nudge_pending(mut s: AppState, now: u64) {
+fn nudge_pending(mut s: AppState, now: u64) needs { std.sys.Fs } {
     for i in 0..s.retries.len() {
         let kind = s.retries[i].kind.clone()
         if kind == "dict_send" || kind == "meeting_send" || kind == "meeting_poll" || kind == "summary" {
             if s.retries[i].at_ms > now {
                 s.retries[i].at_ms = now
+                if !s.db.is_empty() {
+                    let item = RetryItem {
+                        kind: s.retries[i].kind.clone()
+                        id: s.retries[i].id
+                        part: s.retries[i].part
+                        at_ms: s.retries[i].at_ms
+                        attempt: s.retries[i].attempt
+                    }
+                    let _ = save_retry(s.db, item)
+                }
             }
         }
     }
@@ -1535,21 +1549,33 @@ fn finalize_interrupted_meeting(mut s: AppState, id: u64, nowm: u64) needs { std
 
 // --- File d'attente des essais ---
 
-pub fn add_retry(mut s: AppState, kind: str, id: u64, part: u64, at_ms: u64, attempt: u64) {
+pub fn add_retry(mut s: AppState, kind: str, id: u64, part: u64, at_ms: u64, attempt: u64) needs { std.sys.Fs } {
+    let found = false
     for i in 0..s.retries.len() {
         if s.retries[i].kind == kind && s.retries[i].id == id && s.retries[i].part == part {
             s.retries[i].at_ms = at_ms
             s.retries[i].attempt = attempt
-            return
+            found = true
         }
     }
-    s.retries.push(RetryItem {
-        kind: kind.clone()
-        id: id
-        part: part
-        at_ms: at_ms
-        attempt: attempt
-    })
+    if !found {
+        s.retries.push(RetryItem {
+            kind: kind.clone()
+            id: id
+            part: part
+            at_ms: at_ms
+            attempt: attempt
+        })
+    }
+    if !s.db.is_empty() {
+        let _ = save_retry(s.db, RetryItem {
+            kind: kind.clone()
+            id: id
+            part: part
+            at_ms: at_ms
+            attempt: attempt
+        })
+    }
 }
 
 pub fn has_retry(s: AppState, kind: str, id: u64, part: u64) -> bool {
@@ -1561,7 +1587,7 @@ pub fn has_retry(s: AppState, kind: str, id: u64, part: u64) -> bool {
     false
 }
 
-pub fn drop_retry(mut s: AppState, kind: str, id: u64, part: u64) {
+pub fn drop_retry(mut s: AppState, kind: str, id: u64, part: u64) needs { std.sys.Fs } {
     let kept: Vec<RetryItem> = []
     for item in s.retries {
         let same = item.kind == kind && item.id == id && item.part == part
@@ -1570,55 +1596,71 @@ pub fn drop_retry(mut s: AppState, kind: str, id: u64, part: u64) {
         }
     }
     s.retries = kept
+    if !s.db.is_empty() {
+        let _ = delete_retry_row(s.db, kind, id, part)
+    }
+}
+
+pub fn load_retries_into(mut s: AppState) needs { std.sys.Fs } {
+    s.retries = load_retries(s.db)
 }
 
 fn process_retries(mut s: AppState, now: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
     let due: Vec<RetryItem> = []
-    let kept: Vec<RetryItem> = []
     for i in 0..s.retries.len() {
         if s.retries[i].at_ms <= now {
             due.push(s.retries[i].clone())
-        } else {
-            kept.push(s.retries[i].clone())
         }
     }
-    if due.len() == 0u64 {
-        return
-    }
-    s.retries = kept
     for item in due {
-        run_retry(mut s, item, now)
+        let consumed = run_retry(mut s, item, now)
+        if !consumed {
+            if has_retry(s, item.kind, item.id, item.part) {
+                add_retry(mut s, item.kind, item.id, item.part, now + 5000u64, item.attempt)
+            }
+        }
     }
 }
 
-fn run_retry(mut s: AppState, item: RetryItem, now: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+fn run_retry(mut s: AppState, item: RetryItem, now: u64) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
     let kind = item.kind.clone()
     if kind == "dict_send" {
-        send_dictation_audio(mut s, item.id, item.attempt, now, false, false)
+        return send_dictation_audio(mut s, item.id, item.attempt, now, false, false)
     } else if kind == "dict_retranscribe" {
-        send_dictation_audio(mut s, item.id, item.attempt, now, true, false)
+        return send_dictation_audio(mut s, item.id, item.attempt, now, true, false)
     } else if kind == "dict_clean_resume" {
+        if s.helper == 0u64 {
+            return false
+        }
         match get_dictation(s.db, item.id) {
             .Some(d) => {
                 if !d.raw_text.trim().is_empty() && !d.clean_ok {
                     start_dictation_cleanup(mut s, item.id, d.raw_text.clone(), 0u64, false)
                 }
+                drop_retry(mut s, "dict_clean_resume", item.id, 0u64)
+                return true
             }
-            .None => {}
+            .None => { return false }
         }
     } else if kind == "meeting_send" {
-        send_meeting_part(mut s, item.id, item.part, item.attempt, now)
+        return send_meeting_part(mut s, item.id, item.part, item.attempt, now)
     } else if kind == "meeting_poll" {
-        poll_meeting_part(mut s, item.id, item.part, item.attempt, now)
+        return poll_meeting_part(mut s, item.id, item.part, item.attempt, now)
     } else if kind == "meeting_resume" {
-        resume_meeting(mut s, item.id, now)
+        return resume_meeting(mut s, item.id, now)
     } else if kind == "meeting_finalize" {
-        finalize_meeting(mut s, item.id)
+        if finalize_meeting(mut s, item.id) {
+            drop_retry(mut s, "meeting_finalize", item.id, 0u64)
+            return true
+        }
+        return false
     } else if kind == "summary" {
-        start_summary(mut s, item.id, false)
+        return start_summary(mut s, item.id, false)
     } else if kind == "export" {
-        export_meeting(mut s, item.id)
+        return export_meeting(mut s, item.id)
     }
+    drop_retry(mut s, item.kind, item.id, item.part)
+    true
 }
 
 // --- Purge de l'audio ---
@@ -1962,32 +2004,36 @@ fn on_dict_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line
     pill_update(mut s, 0.0f32, elapsed, s.dict_pill_text)
     native_status_set_state(2i32)
     act_fire_sound(mut s, "stop")
-    send_dictation_audio(mut s, id, 0u64, now_ms(), false, true)
+    let _ = send_dictation_audio(mut s, id, 0u64, now_ms(), false, true)
 }
 
-fn send_dictation_audio(mut s: AppState, id: u64, attempt: u64, now: u64, fresh: bool, immediate: bool) needs { Native, std.sys.Clock, std.sys.Fs } {
+fn send_dictation_audio(mut s: AppState, id: u64, attempt: u64, now: u64, fresh: bool, immediate: bool) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
     if s.helper == 0u64 {
-        return
+        return false
     }
+    let kind = if fresh { "dict_retranscribe" } else { "dict_send" }
     let url = match core.validate_server_url(s.settings.audio_url.trim()) {
         .Ok(u) => u
         .Err(_) => {
             dict_fail(mut s, id, "Adresse du serveur audio invalide.")
-            return
+            drop_retry(mut s, kind, id, 0u64)
+            return true
         }
     }
     match get_dictation(s.db, id) {
-        .None => { return }
+        .None => { return false }
         .Some(d) => {
             let pcm = act_read_bytes(session_file(d.audio_dir, "mic.pcm"))
             if pcm.len() < 64u64 {
                 dict_fail(mut s, id, "Audio introuvable.")
-                return
+                drop_retry(mut s, kind, id, 0u64)
+                return true
             }
             let enc = try { core.encode_flac_16k(pcm.view_of())? } catch { core.AudioError { .. } => Vec.new<u8>() }
             if enc.len() == 0u64 {
                 dict_fail(mut s, id, "Encodage audio impossible.")
-                return
+                drop_retry(mut s, kind, id, 0u64)
+                return true
             }
             let now_s = now / 1000u64
             let flac = if fresh {
@@ -1999,7 +2045,8 @@ fn send_dictation_audio(mut s: AppState, id: u64, attempt: u64, now: u64, fresh:
             let upload = session_file(d.audio_dir, "upload.flac")
             if !act_write_bytes(upload, flac.view_of()) {
                 dict_fail(mut s, id, "Écriture du fichier audio impossible.")
-                return
+                drop_retry(mut s, kind, id, 0u64)
+                return true
             }
             let model = if s.settings.audio_model.trim().is_empty() { "dictee" } else { s.settings.audio_model.trim().clone() }
             let parts: Vec<MultipartPart> = []
@@ -2011,9 +2058,11 @@ fn send_dictation_audio(mut s: AppState, id: u64, attempt: u64, now: u64, fresh:
             let rid = act_req(mut s, "dict_transcribe", id, extra)
             let headers = audio_headers(s)
             let line = req_http_multipart(rid, "POST", core.transcriptions_url(url), headers.view_of(), core.multipart_boundary(rid), parts.view_of(), 180u64)
+            drop_retry(mut s, kind, id, 0u64)
             let _ = helper_send(s.helper, line)
             let _ = update_dictation(s.db, Dictation { status: "transcribing", error: "", ..d })
             reload_dictations(mut s)
+            true
         }
     }
 }
@@ -2382,7 +2431,7 @@ fn transcribe_saved_dictation(mut s: AppState, id: u64) needs { Native, std.sys.
                 ..d
             })
             reload_dictations(mut s)
-            send_dictation_audio(mut s, id, now_ms(), now_ms(), false, false)
+            let _ = send_dictation_audio(mut s, id, now_ms(), now_ms(), false, false)
         }
         .None => {}
     }
@@ -2405,7 +2454,7 @@ fn retranscribe_dictation(mut s: AppState, id: u64) needs { Native, std.sys.Cloc
                 ..d
             })
             reload_dictations(mut s)
-            send_dictation_audio(mut s, id, now_ms(), now_ms(), true, false)
+            let _ = send_dictation_audio(mut s, id, now_ms(), now_ms(), true, false)
         }
         .None => {}
     }
@@ -2595,11 +2644,14 @@ fn halt_meeting(mut s: AppState, id: u64, label: str) needs { std.sys.Clock, std
     set_status(mut s, label, 0u64)
 }
 
-fn drop_meeting_retries(mut s: AppState, id: u64) {
+fn drop_meeting_retries(mut s: AppState, id: u64) needs { std.sys.Fs } {
+    let db = s.db.clone()
     let kept: Vec<RetryItem> = []
     for item in s.retries {
         if item.id != id || is_dict_retry_kind(item.kind) {
             kept.push(item.clone())
+        } else if !db.is_empty() {
+            let _ = delete_retry_row(db, item.kind, item.id, item.part)
         }
     }
     s.retries = kept
@@ -2682,27 +2734,30 @@ fn prepare_meeting_parts(mut s: AppState, m: Meeting, now: u64) -> bool needs { 
     true
 }
 
-fn resume_meeting(mut s: AppState, id: u64, now: u64) needs { Native, std.sys.Clock, std.sys.Fs } {
+fn resume_meeting(mut s: AppState, id: u64, now: u64) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
     let m = match get_meeting(s.db, id) {
         .Some(x) => x
-        .None => { return }
+        .None => { return false }
     }
     if m.audio_dir.is_empty() || !m.halted.is_empty() {
-        return
+        drop_retry(mut s, "meeting_resume", id, 0u64)
+        return true
     }
     if has_pending_for(s, id) {
-        return
+        return false
     }
     let parts = list_parts(s.db, id)
     if parts.len() == 0u64 {
         if !prepare_meeting_parts(mut s, m, now) {
-            return
+            drop_retry(mut s, "meeting_resume", id, 0u64)
+            return true
         }
     }
     let all_parts = list_parts(s.db, id)
     if all_parts.len() == 0u64 {
-        finalize_meeting(mut s, id)
-        return
+        let _ = finalize_meeting(mut s, id)
+        drop_retry(mut s, "meeting_resume", id, 0u64)
+        return true
     }
     let next_part = 0u64
     let all_done = true
@@ -2715,35 +2770,40 @@ fn resume_meeting(mut s: AppState, id: u64, now: u64) needs { Native, std.sys.Cl
         }
     }
     if all_done {
-        finalize_meeting(mut s, id)
-        return
+        let _ = finalize_meeting(mut s, id)
+        drop_retry(mut s, "meeting_resume", id, 0u64)
+        return true
     }
     let attempt = match get_meeting(s.db, id) {
         .Some(m2) => m2.attempt
         .None => 0u64
     }
-    send_meeting_part(mut s, id, next_part, attempt, now)
+    if send_meeting_part(mut s, id, next_part, attempt, now) {
+        drop_retry(mut s, "meeting_resume", id, 0u64)
+        return true
+    }
+    false
 }
 
-fn send_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: u64) needs { std.sys.Clock, std.sys.Fs } {
+fn send_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
     if s.helper == 0u64 {
-        return
+        return false
     }
     let m = match get_meeting(s.db, id) {
         .Some(x) => x
-        .None => { return }
+        .None => { return false }
     }
     let url = match core.validate_server_url(s.settings.audio_url.trim()) {
         .Ok(u) => u
         .Err(_) => {
             halt_meeting(mut s, id, "Adresse du serveur audio invalide.")
-            return
+            return true
         }
     }
     let raw = act_read_bytes(session_file(m.audio_dir, "part-${part_no}.flac"))
     if raw.len() == 0u64 {
         halt_meeting(mut s, id, "Fichier audio de la partie introuvable.")
-        return
+        return true
     }
     let now_s = now / 1000u64
     let nonce = core.nonce_for_attempt(id, attempt * 10000u64 + part_no, now_s)
@@ -2751,7 +2811,7 @@ fn send_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: 
     let upload = session_file(m.audio_dir, "upload.flac")
     if !act_write_bytes(upload, with_nonce.view_of()) {
         halt_meeting(mut s, id, "Écriture du fichier audio impossible.")
-        return
+        return true
     }
     let model = if s.settings.meeting_model.trim().is_empty() { "dictee-diarize" } else { s.settings.meeting_model.trim().clone() }
     let background = match server_kind(s.settings) {
@@ -2767,6 +2827,7 @@ fn send_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: 
     let rid = act_req(mut s, "meeting_send", id, extra)
     let headers = audio_headers(s)
     let line = req_http_multipart(rid, "POST", core.transcriptions_url(url), headers.view_of(), core.multipart_boundary(rid), parts.view_of(), 300u64)
+    drop_retry(mut s, "meeting_send", id, part_no)
     let _ = helper_send(s.helper, line)
     for p in list_parts(s.db, id) {
         if p.part == part_no {
@@ -2788,6 +2849,7 @@ fn send_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: 
     }
     let _ = update_meeting(s.db, upd)
     reload_meetings(mut s)
+    true
 }
 
 fn mark_part(mut s: AppState, id: u64, part_no: u64, status: str, progress: u64, task_id: str, error: str) needs { std.sys.Fs } {
@@ -2910,30 +2972,33 @@ fn on_meeting_send(mut s: AppState, pending: PendingReq, ok: bool, line: str) ne
     }
 }
 
-fn poll_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: u64) needs { std.sys.Clock, std.sys.Fs } {
+fn poll_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
     if s.helper == 0u64 {
-        return
+        return false
     }
     let url = match core.validate_server_url(s.settings.audio_url.trim()) {
         .Ok(u) => u
         .Err(_) => {
             halt_meeting(mut s, id, "Adresse du serveur audio invalide.")
-            return
+            return true
         }
     }
     let task_id = match get_meeting(s.db, id) {
         .Some(m) => m.task_id.clone()
-        .None => { return }
+        .None => { return false }
     }
     if task_id.is_empty() {
         add_retry(mut s, "meeting_send", id, part_no, now, attempt)
-        return
+        drop_retry(mut s, "meeting_poll", id, part_no)
+        return true
     }
     let extra = "${part_no}:${attempt}"
     let rid = act_req(mut s, "meeting_poll", id, extra)
     let headers = audio_headers(s)
     let line = req_http(rid, "GET", core.task_url(url, task_id, "diarized_json"), headers.view_of(), "", 60u64)
+    drop_retry(mut s, "meeting_poll", id, part_no)
     let _ = helper_send(s.helper, line)
+    true
 }
 
 fn on_meeting_poll(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { std.sys.Clock, std.sys.Fs } {
@@ -3132,7 +3197,7 @@ fn apply_meeting_result(mut s: AppState, id: u64, part_no: u64, body: str, now: 
     }
     reload_meetings(mut s)
     if all_done {
-        finalize_meeting(mut s, id)
+        let _ = finalize_meeting(mut s, id)
     } else {
         add_retry(mut s, "meeting_resume", id, 0u64, now_ms() + 200u64, 0u64)
     }
@@ -3141,13 +3206,17 @@ fn apply_meeting_result(mut s: AppState, id: u64, part_no: u64, body: str, now: 
     }
 }
 
-fn finalize_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs } {
+fn finalize_meeting(mut s: AppState, id: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    match get_meeting(s.db, id) {
+        .Some(_) => {}
+        .None => { return false }
+    }
     let parts = list_parts(s.db, id)
     let all_done = parts.len() > 0u64
     for p in parts {
         if p.status != "done" {
             let _ = p.part
-            return
+            return false
         }
     }
     if all_done {
@@ -3162,11 +3231,11 @@ fn finalize_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs 
         }
     }
     reload_meetings(mut s)
-    export_meeting(mut s, id)
+    let _ = export_meeting(mut s, id)
     match get_meeting(s.db, id) {
         .Some(m2) => {
             if s.settings.summarize_auto && m2.summary.is_empty() && m2.summary_error.is_empty() && !m2.summary_pending {
-                start_summary(mut s, id, false)
+                let _ = start_summary(mut s, id, false)
             }
         }
         .None => {}
@@ -3174,17 +3243,19 @@ fn finalize_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs 
     if s.screen is Screen.MeetingDetail && s.detail_id == id {
         reload_detail(mut s)
     }
+    true
 }
 
-fn start_summary(mut s: AppState, id: u64, manual: bool) needs { std.sys.Clock, std.sys.Fs } {
+fn start_summary(mut s: AppState, id: u64, manual: bool) -> bool needs { std.sys.Clock, std.sys.Fs } {
     let _ = manual
     let m = match get_meeting(s.db, id) {
         .Some(x) => x
-        .None => { return }
+        .None => { return false }
     }
     if !m.transcribed {
         set_status(mut s, "La réunion n'est pas encore transcrite.", 2u64)
-        return
+        drop_retry(mut s, "summary", id, 0u64)
+        return true
     }
     let model = s.settings.summary_model.trim().clone()
     if model.is_empty() {
@@ -3194,7 +3265,8 @@ fn start_summary(mut s: AppState, id: u64, manual: bool) needs { std.sys.Clock, 
         if s.screen is Screen.MeetingDetail && s.detail_id == id {
             reload_detail(mut s)
         }
-        return
+        drop_retry(mut s, "summary", id, 0u64)
+        return true
     }
     let url = match core.validate_server_url(s.settings.text_url.trim()) {
         .Ok(u) => u
@@ -3202,7 +3274,8 @@ fn start_summary(mut s: AppState, id: u64, manual: bool) needs { std.sys.Clock, 
             let upd = Meeting { summary_error: "Adresse du serveur de texte manquante ou invalide.", summary_pending: false, ..m }
             let _ = update_meeting(s.db, upd)
             reload_meetings(mut s)
-            return
+            drop_retry(mut s, "summary", id, 0u64)
+            return true
         }
     }
     let tagged: Vec<core.TaggedPart> = []
@@ -3217,7 +3290,8 @@ fn start_summary(mut s: AppState, id: u64, manual: bool) needs { std.sys.Clock, 
         let upd = Meeting { summary_error: "Aucune transcription à résumer.", summary_pending: false, ..m }
         let _ = update_meeting(s.db, upd)
         reload_meetings(mut s)
-        return
+        drop_retry(mut s, "summary", id, 0u64)
+        return true
     }
     let system = summary_system_prompt_for(s.settings.summary_prompt)
     let user = core.summary_user_prompt(tagged_text)
@@ -3226,15 +3300,17 @@ fn start_summary(mut s: AppState, id: u64, manual: bool) needs { std.sys.Clock, 
     let _ = update_meeting(s.db, upd)
     reload_meetings(mut s)
     if s.helper == 0u64 {
-        return
+        return false
     }
     let rid = act_req(mut s, "meeting_summary", id, "")
     let headers = text_headers(s)
     let line = req_http(rid, "POST", core.chat_completions_url(url), headers.view_of(), body, 180u64)
+    drop_retry(mut s, "summary", id, 0u64)
     let _ = helper_send(s.helper, line)
     if s.screen is Screen.MeetingDetail && s.detail_id == id {
         reload_detail(mut s)
     }
+    true
 }
 
 fn on_meeting_summary(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { std.sys.Clock, std.sys.Fs } {
@@ -3282,7 +3358,7 @@ fn on_meeting_summary(mut s: AppState, pending: PendingReq, ok: bool, line: str)
     }
     reload_meetings(mut s)
     if success {
-        export_meeting(mut s, id)
+        let _ = export_meeting(mut s, id)
     }
     if s.screen is Screen.MeetingDetail && s.detail_id == id {
         reload_detail(mut s)
@@ -3479,21 +3555,23 @@ fn write_export_file(target: str, content: str, last_fp: str) -> ExportOutcome n
     }
 }
 
-fn export_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs } {
+fn export_meeting(mut s: AppState, id: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
     let dir = s.settings.export_dir.trim().clone()
     if dir.is_empty() {
-        return
+        drop_retry(mut s, "export", id, 0u64)
+        return true
     }
     let m = match get_meeting(s.db, id) {
         .Some(x) => x
-        .None => { return }
+        .None => { return false }
     }
     if !m.transcribed {
-        return
+        drop_retry(mut s, "export", id, 0u64)
+        return true
     }
     if !act_exists(dir) {
         add_retry(mut s, "export", id, 0u64, now_ms() + 5000u64, 0u64)
-        return
+        return true
     }
     let off = offset_minutes()
     let short = meeting_short_title(m)
@@ -3521,13 +3599,14 @@ fn export_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs } 
         std.path.join(dir, "${base}.vtt")
     }
     if !core.is_export_path_allowed(target_md) || !core.is_export_path_allowed(target_vtt) {
-        return
+        drop_retry(mut s, "export", id, 0u64)
+        return true
     }
     let md_out = write_export_file(target_md, md_content, m.export_md_fp.clone())
     let vtt_out = write_export_file(target_vtt, vtt_content, m.export_vtt_fp.clone())
     if !md_out.ok || !vtt_out.ok {
         add_retry(mut s, "export", id, 0u64, now_ms() + 3000u64, 0u64)
-        return
+        return true
     }
     let upd = Meeting {
         export_md: md_out.path
@@ -3539,16 +3618,18 @@ fn export_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs } 
     }
     let _ = update_meeting(s.db, upd)
     reload_meetings(mut s)
+    drop_retry(mut s, "export", id, 0u64)
     if s.screen is Screen.MeetingDetail && s.detail_id == id {
         reload_detail(mut s)
     }
+    true
 }
 
 fn export_all_transcribed(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     for i in 0..s.meetings.len() {
         let m = s.meetings[i]
         if m.transcribed {
-            export_meeting(mut s, m.id)
+            let _ = export_meeting(mut s, m.id)
         }
     }
 }
