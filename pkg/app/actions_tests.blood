@@ -1800,6 +1800,14 @@ test "actions niveaux routes par session" {
         assert s.dict_elapsed_ms == 300u64
         assert s.dict_level > 0.3f32 && s.dict_level < 0.5f32
         assert s.rec_elapsed_ms == 1200u64
+        handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"session_id\":\"m9\",\"elapsed_ms\":888,\"mic_level\":0.9,\"system_level\":0.9}")
+        assert s.rec_elapsed_ms == 1200u64
+        assert s.dict_elapsed_ms == 300u64
+        assert s.rec_level < 0.6f32 && s.dict_level < 0.5f32
+        handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"session_id\":\"d9\",\"elapsed_ms\":777,\"mic_level\":0.9,\"system_level\":0.9}")
+        assert s.rec_elapsed_ms == 1200u64
+        assert s.dict_elapsed_ms == 300u64
+        assert s.rec_level < 0.6f32 && s.dict_level < 0.5f32
         handle_helper_event(mut s, "record_levels", "{\"event\":\"record_levels\",\"elapsed_ms\":999,\"mic_level\":0.1,\"system_level\":0.1}")
         assert s.dict_elapsed_ms == 300u64
         assert s.rec_elapsed_ms == 1200u64
@@ -1904,6 +1912,15 @@ test "actions interruption veille clot la reunion" {
         assert m2.halted == "Enregistrement interrompu par la mise en veille."
         assert s.recovery_id == mid
         assert !has_retry(s, "meeting_resume", mid2, 0u64)
+        s.status_line = "Suite."
+        s.status_tone = 0u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"m${mid2}\",\"reason\":\"sleep\",\"elapsed_ms\":9000,\"mic_bytes\":0,\"system_bytes\":0}")
+        assert s.status_line == "Suite." && s.status_tone == 0u64
+        assert s.rec_elapsed_ms == 1000u64
+        let m2b = get_meeting(s.db, mid2) ?? Meeting {}
+        assert m2b.duration_ms == 1000u64
+        assert s.recovery_id == mid
+        assert s.retries.len() == 0u64
         helper_stop(s.helper)
     }
 }
@@ -1939,6 +1956,144 @@ test "actions interruption veille clot la dictee" {
         let lines = app_test_drain_lines(s.helper, 150u64)
         let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
         assert ps.contains("\"enabled\":false")
+        assert act_read_bytes(session_file(ddir, "mic.pcm")).len() == 128u64
+        assert s.retries.len() == 1u64
+        s.retries.clear()
+        s.retries.push(RetryItem { kind: "dict_send", id: did, part: 0u64, at_ms: 777u64, attempt: 0u64 })
+        s.status_line = "Suite."
+        s.status_tone = 0u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"d${did}\",\"reason\":\"sleep\",\"elapsed_ms\":9000,\"mic_bytes\":128,\"system_bytes\":0}")
+        assert s.status_line == "Suite." && s.status_tone == 0u64
+        assert s.retries.len() == 1u64
+        assert app_test_retry_at(s, "dict_send", did, 0u64) == 777u64
+        let d2 = get_dictation(s.db, did) ?? Dictation {}
+        assert d2.status == "pending" && d2.duration_ms == 2000u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions interruption inconnue ignoree pendant une reunion" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-interrupt-d-unknown")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let done = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done" })
+        let mid = insert_meeting(s.db, Meeting { title: "Réunion", created_at: 1000u64, status: "recording" })
+        s.dict_id = done
+        s.dict_phase = 0u64
+        s.dict_session = ""
+        s.dict_elapsed_ms = 77u64
+        s.rec_active = true
+        s.rec_meeting_id = mid
+        s.rec_session = "m${mid}"
+        s.rec_elapsed_ms = 4200u64
+        s.prevent_sleep_on = true
+        s.recovery_id = 0u64
+        s.status_line = "Réunion en cours."
+        s.status_tone = 1u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"d999\",\"reason\":\"sleep\",\"elapsed_ms\":9000,\"mic_bytes\":128,\"system_bytes\":0}")
+        assert s.dict_phase == 0u64 && s.dict_session.is_empty() && s.dict_id == done
+        assert s.dict_elapsed_ms == 77u64
+        assert s.rec_active && s.rec_meeting_id == mid && s.rec_session == "m${mid}"
+        assert s.rec_elapsed_ms == 4200u64
+        assert s.prevent_sleep_on
+        assert s.recovery_id == 0u64
+        assert s.status_line == "Réunion en cours." && s.status_tone == 1u64
+        assert (get_dictation(s.db, done) ?? Dictation {}).status == "done"
+        assert !has_retry(s, "dict_send", done, 0u64)
+        assert s.retries.len() == 0u64
+        assert (get_meeting(s.db, mid) ?? Meeting {}).status == "recording"
+        let lines = app_test_drain_lines(s.helper, 80u64)
+        assert app_test_count_lines(lines, "\"cmd\":\"prevent_sleep\"") == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions interruption inconnue ignoree pendant une dictee" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-interrupt-m-unknown")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.dict_session = "d${did}"
+        s.dict_elapsed_ms = 300u64
+        s.rec_active = false
+        s.rec_meeting_id = 0u64
+        s.rec_session = ""
+        s.rec_elapsed_ms = 4200u64
+        s.prevent_sleep_on = true
+        s.recovery_id = 0u64
+        s.status_line = "Dictée en cours."
+        s.status_tone = 1u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"m5\",\"reason\":\"sleep\",\"elapsed_ms\":9000,\"mic_bytes\":0,\"system_bytes\":0}")
+        assert s.dict_phase == 1u64 && s.dict_session == "d${did}"
+        assert s.dict_elapsed_ms == 300u64
+        assert s.rec_elapsed_ms == 4200u64
+        assert !s.rec_active && s.rec_meeting_id == 0u64 && s.rec_session.is_empty()
+        assert s.recovery_id == 0u64
+        assert s.status_line == "Dictée en cours." && s.status_tone == 1u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"m999\",\"reason\":\"sleep\",\"elapsed_ms\":8000,\"mic_bytes\":0,\"system_bytes\":0}")
+        assert s.dict_phase == 1u64 && s.dict_session == "d${did}"
+        assert s.dict_elapsed_ms == 300u64
+        assert s.rec_elapsed_ms == 4200u64
+        assert s.recovery_id == 0u64
+        assert s.status_line == "Dictée en cours." && s.status_tone == 1u64
+        assert s.prevent_sleep_on
+        assert (get_dictation(s.db, did) ?? Dictation {}).status == "recording"
+        assert s.retries.len() == 0u64
+        let lines = app_test_drain_lines(s.helper, 80u64)
+        assert app_test_count_lines(lines, "\"cmd\":\"prevent_sleep\"") == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions interruption dictee laisse la reunion active" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-interrupt-dict-meet")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let mid = insert_meeting(s.db, Meeting { title: "Réunion", created_at: 1000u64, status: "recording" })
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        let ddir = dictation_audio_dir(s.data_dir, did)
+        assert act_ensure_dir(ddir)
+        let mic = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(ddir, "mic.pcm"), mic.view_of())
+        let d0 = get_dictation(s.db, did) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: ddir.clone(), ..d0 })
+        s.rec_active = true
+        s.rec_meeting_id = mid
+        s.rec_session = "m${mid}"
+        s.rec_elapsed_ms = 4200u64
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.dict_session = "d${did}"
+        s.prevent_sleep_on = true
+        s.recovery_id = 0u64
+        handle_helper_event(mut s, "record_interrupted", "{\"event\":\"record_interrupted\",\"session_id\":\"d${did}\",\"reason\":\"sleep\",\"elapsed_ms\":2000,\"mic_bytes\":128,\"system_bytes\":0}")
+        assert s.dict_phase == 0u64
+        assert s.dict_session.is_empty()
+        let d = get_dictation(s.db, did) ?? Dictation {}
+        assert d.status == "pending"
+        assert d.audio_dir == ddir
+        assert has_retry(s, "dict_send", did, 0u64)
+        assert app_test_retry_at(s, "dict_send", did, 0u64) > 0u64
+        assert act_read_bytes(session_file(ddir, "mic.pcm")).len() == 128u64
+        assert s.rec_active && s.rec_meeting_id == mid && s.rec_session == "m${mid}"
+        assert s.rec_elapsed_ms == 4200u64
+        assert s.prevent_sleep_on
+        assert s.recovery_id == 0u64
+        assert (get_meeting(s.db, mid) ?? Meeting {}).status == "recording"
+        assert s.status_line == "Enregistrement interrompu par la mise en veille."
+        let lines = app_test_drain_lines(s.helper, 80u64)
+        assert app_test_count_lines(lines, "\"cmd\":\"prevent_sleep\"") == 0u64
         helper_stop(s.helper)
     }
 }
@@ -2044,6 +2199,54 @@ test "actions arret relache la prevention de veille" {
         assert ps.contains("\"enabled\":false")
         assert s.rec_session.is_empty()
         helper_stop(s.helper)
+    }
+}
+
+test "actions arret dictee relache la prevention de veille" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sleep-dict-stop")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        let ddir = dictation_audio_dir(s.data_dir, did)
+        assert act_ensure_dir(ddir)
+        let pcm = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(ddir, "mic.pcm"), pcm.view_of())
+        let d0 = get_dictation(s.db, did) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: ddir.clone(), ..d0 })
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.dict_session = "d${did}"
+        s.prevent_sleep_on = true
+        on_dict_stop(mut s, PendingReq { id: 31u64, kind: "dict_stop", ref_id: did }, true, "", "{\"id\":31,\"ok\":true,\"elapsed_ms\":1000,\"mic_bytes\":128}")
+        assert s.dict_phase == 2u64
+        assert s.dict_session.is_empty()
+        assert !s.prevent_sleep_on
+        let lines = app_test_drain_lines(s.helper, 150u64)
+        assert app_test_count_lines(lines, "\"cmd\":\"prevent_sleep\"") == 1u64
+        let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
+        assert ps.contains("\"enabled\":false")
+        helper_stop(s.helper)
+        let s2 = app_test_state(td.path())
+        let did2 = insert_dictation(s2.db, Dictation { created_at: 2000u64, status: "recording" })
+        s2.helper = test_echo_helper()
+        assert s2.helper != 0u64
+        s2.dict_id = did2
+        s2.dict_phase = 1u64
+        s2.dict_session = "d${did2}"
+        s2.prevent_sleep_on = true
+        on_dict_stop_cancel(mut s2, PendingReq { id: 32u64, kind: "dict_stop_cancel", ref_id: did2 }, true, "{\"id\":32,\"ok\":true,\"elapsed_ms\":1000,\"mic_bytes\":128}")
+        assert s2.dict_phase == 0u64
+        assert s2.dict_session.is_empty()
+        assert !s2.prevent_sleep_on
+        let lines2 = app_test_drain_lines(s2.helper, 150u64)
+        assert app_test_count_lines(lines2, "\"cmd\":\"prevent_sleep\"") == 1u64
+        let ps2 = app_test_line_with(lines2, "\"cmd\":\"prevent_sleep\"")
+        assert ps2.contains("\"enabled\":false")
+        helper_stop(s2.helper)
     }
 }
 

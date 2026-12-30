@@ -1192,16 +1192,16 @@ fn handle_helper_event(mut s: AppState, event: str, line: str) needs { std.sys.C
         let to_dict = if session.is_empty() {
             dict_live && !rec_live
         } else {
-            (session == s.dict_session) || (s.dict_session.is_empty() && session.starts_with("d"))
+            (session == s.dict_session && dict_live) || (s.dict_session.is_empty() && session.starts_with("d") && dict_live)
         }
         let to_rec = if session.is_empty() {
             rec_live && !dict_live
         } else {
-            (session == s.rec_session) || (s.rec_session.is_empty() && session.starts_with("m"))
+            (session == s.rec_session && rec_live) || (s.rec_session.is_empty() && session.starts_with("m") && rec_live)
         }
         if to_dict {
             on_dict_interrupted(mut s, line)
-        } else if to_rec {
+        } else if to_rec && s.rec_meeting_id != 0u64 {
             on_meet_interrupted(mut s, s.rec_meeting_id, line)
         }
     } else if event == "escape" {
