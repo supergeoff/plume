@@ -16,6 +16,7 @@ void audio_record_start_handle(const JVal *req);
 void audio_record_stop_handle(const JVal *req);
 void audio_detect_start_handle(const JVal *req);
 void audio_detect_stop_handle(const JVal *req);
+void audio_engine_shutdown(const char *reason);
 void ui_permissions_status_handle(const JVal *req);
 void ui_permissions_request_handle(const JVal *req);
 void ui_open_settings_handle(const JVal *req);
@@ -281,6 +282,7 @@ int main(void) {
         }
     }
     buf_free(&buf);
+    audio_engine_shutdown("exit");
     hotkey_shutdown();
     ExitProcess(0);
     return 0;
