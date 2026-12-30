@@ -2841,3 +2841,237 @@ test "actions parties echouent si la base refuse les parties" {
     }
 }
 
+test "actions notices detection ajoute et dedoublonne par kind" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-add")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert s.detect_notices.len() == 1u64
+        assert !add_detect_notice(mut s, "d2", "Teams", "teams", 200u64)
+        assert s.detect_notices.len() == 1u64
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        assert s.detect_notices.len() == 2u64
+        assert has_detect_notice_kind(s, "teams")
+        assert has_detect_notice_kind(s, "zoom")
+        assert !has_detect_notice_kind(s, "webex")
+    }
+}
+
+test "actions notices detection recherche par identifiant" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-find")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        let found = find_detect_notice(s, "d1") ?? DetectNotice {}
+        assert found.ident == "d1"
+        assert found.app == "Teams"
+        assert found.kind == "teams"
+        assert found.at_ms == 100u64
+        assert find_detect_notice(s, "absent") is .None
+    }
+}
+
+test "actions notices detection retire par identifiant et kind" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-remove")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        let removed = remove_detect_notice(mut s, "d1") ?? DetectNotice {}
+        assert removed.ident == "d1"
+        assert removed.kind == "teams"
+        assert s.detect_notices.len() == 1u64
+        assert remove_detect_notice(mut s, "d1") is .None
+        assert add_detect_notice(mut s, "d3", "Teams", "teams", 300u64)
+        remove_detect_notices_for_kind(mut s, "teams")
+        assert s.detect_notices.len() == 1u64
+        assert has_detect_notice_kind(s, "zoom")
+        assert !has_detect_notice_kind(s, "teams")
+        clear_detect_notices(mut s)
+        assert s.detect_notices.len() == 0u64
+    }
+}
+
+test "actions notices detection fin de session retire la notice" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-ended")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        match std.hot.try_box_new<core.Detector>(core.Detector.new(0u64)) {
+            .Ok(raw) => { s.detector_raw = raw }
+            .Err(_) => {}
+        }
+        assert s.detector_raw != 0u64
+        s.detect_listening = true
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        let apps: Vec<core.DetectedApp> = [core.classify_app("com.microsoft.teams", "Microsoft Teams")]
+        s.detect_apps = apps
+        run_detect_poll(mut s, 1000u64)
+        assert has_detect_notice_kind(s, "teams")
+        s.detect_apps = []
+        run_detect_poll(mut s, 4001u64)
+        assert !has_detect_notice_kind(s, "teams")
+        assert s.detect_notices.len() == 0u64
+        let _ = std.hot.try_box_drop<core.Detector>(s.detector_raw)
+    }
+}
+
+test "actions notices detection action record efface les autres" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-record")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        let _ = handle_native_action(mut s, "notif:absent:record")
+        assert s.detect_notices.len() == 2u64
+        assert !s.rec_starting && s.rec_meeting_id == 0u64
+        let _ = handle_native_action(mut s, "notif:d1:record")
+        assert s.detect_notices.len() == 0u64
+        assert s.rec_starting
+        assert s.rec_meeting_id > 0u64
+        let m = get_meeting(s.db, s.rec_meeting_id) ?? Meeting {}
+        assert m.app_name == "Teams"
+        helper_stop(s.helper)
+    }
+}
+
+test "actions notices detection action never mute et sauvegarde" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-never")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        let _ = handle_native_action(mut s, "notif:d2:never")
+        assert s.detect_notices.len() == 1u64
+        assert has_detect_notice_kind(s, "teams")
+        assert !has_detect_notice_kind(s, "zoom")
+        assert s.settings.detect_muted == "zoom"
+        assert load_settings(s.db).detect_muted == "zoom"
+    }
+}
+
+test "actions notices detection action ignore garde les autres" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-ignore")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        let _ = handle_native_action(mut s, "notif:d2:ignore")
+        assert s.detect_notices.len() == 1u64
+        assert has_detect_notice_kind(s, "teams")
+        assert !has_detect_notice_kind(s, "zoom")
+    }
+}
+
+test "actions detection desactivation envoie stop et vide" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-detect-off")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        s.detect_listening = true
+        let apps: Vec<core.DetectedApp> = [core.classify_app("com.microsoft.teams", "Microsoft Teams")]
+        s.detect_apps = apps
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        act_set_detect(mut s, false)
+        assert !s.detect_listening
+        assert s.detect_apps.len() == 0u64
+        assert s.detect_notices.len() == 0u64
+        let line = app_test_helper_line(s.helper)
+        assert line.contains("\"cmd\":\"detect.stop\"")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions detection ignore mic_processes apres desactivation" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-detect-late")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.detect_listening = false
+        handle_helper_event(mut s, "mic_processes", "{\"apps\":[{\"bundle_id\":\"com.microsoft.teams\",\"name\":\"Microsoft Teams\",\"pid\":12}]}")
+        assert s.detect_apps.len() == 0u64
+    }
+}
+
+test "actions notices detection bloque pendant enregistrement" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-block")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.rec_active = true
+        notify_meeting_detected(mut s, core.classify_app("com.microsoft.teams", "Microsoft Teams"), 100u64)
+        assert s.detect_notices.len() == 0u64
+        s.rec_active = false
+        s.rec_starting = true
+        notify_meeting_detected(mut s, core.classify_app("com.microsoft.teams", "Microsoft Teams"), 100u64)
+        assert s.detect_notices.len() == 0u64
+        s.rec_starting = false
+        s.dict_phase = 1u64
+        notify_meeting_detected(mut s, core.classify_app("com.microsoft.teams", "Microsoft Teams"), 100u64)
+        assert s.detect_notices.len() == 0u64
+    }
+}
+
+test "actions notices detection accepte plusieurs applications" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-multi")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        notify_meeting_detected(mut s, core.classify_app("com.microsoft.teams", "Microsoft Teams"), 100u64)
+        notify_meeting_detected(mut s, core.classify_app("us.zoom.xos", "zoom.us"), 200u64)
+        assert s.detect_notices.len() == 2u64
+        assert has_detect_notice_kind(s, "teams")
+        assert has_detect_notice_kind(s, "zoom")
+        let first = find_detect_notice(s, "d2") ?? DetectNotice {}
+        assert first.kind == "teams"
+        let second = find_detect_notice(s, "d3") ?? DetectNotice {}
+        assert second.kind == "zoom"
+    }
+}
+
+test "actions dictee demarree efface les notices de detection" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-dict")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        start_dictation(mut s)
+        assert s.dict_phase == 1u64
+        assert s.detect_notices.len() == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions reunion acceptee efface les notices de detection" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-notice-meet")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        assert add_detect_notice(mut s, "d1", "Teams", "teams", 100u64)
+        assert add_detect_notice(mut s, "d2", "Zoom", "zoom", 200u64)
+        start_meeting(mut s, "Teams")
+        let req = app_test_last_pending(s, "meet_start")
+        on_meet_start(mut s, req, true, "", "")
+        assert s.rec_active
+        assert s.detect_notices.len() == 0u64
+        helper_stop(s.helper)
+    }
+}
+

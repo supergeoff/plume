@@ -205,20 +205,25 @@ fn parse_muted(value: str) -> Vec<str> {
     out
 }
 
-priv fn act_set_detect(mut s: AppState, enabled: bool) {
-    if s.helper == 0u64 {
-        s.detect_listening = false
-        return
-    }
-    if enabled && !s.detect_listening {
-        let rid = act_req(mut s, "detect_start", 0u64, "")
-        let _ = helper_send(s.helper, req_detect_start(rid))
-        s.detect_listening = true
-    } else if !enabled && s.detect_listening {
-        let rid = act_req(mut s, "detect_stop", 0u64, "")
-        let _ = helper_send(s.helper, req_detect_stop(rid))
+fn act_set_detect(mut s: AppState, enabled: bool) needs { Native } {
+    if enabled {
+        if s.helper == 0u64 {
+            s.detect_listening = false
+            return
+        }
+        if !s.detect_listening {
+            let rid = act_req(mut s, "detect_start", 0u64, "")
+            let _ = helper_send(s.helper, req_detect_start(rid))
+            s.detect_listening = true
+        }
+    } else {
+        if s.helper != 0u64 && s.detect_listening {
+            let rid = act_req(mut s, "detect_stop", 0u64, "")
+            let _ = helper_send(s.helper, req_detect_stop(rid))
+        }
         s.detect_listening = false
         s.detect_apps = []
+        clear_detect_notices(mut s)
     }
 }
 
@@ -1222,10 +1227,11 @@ fn handle_helper_event(mut s: AppState, event: str, line: str) needs { std.sys.C
         let phase = resp_str(line, "phase")
         handle_hotkey(mut s, slot, phase == "pressed")
     } else if event == "mic_processes" {
-        s.detect_apps = parse_mic_processes(line)
-        if s.detect_listening {
-            run_detect_poll(mut s, now_ms())
+        if !s.detect_listening {
+            return
         }
+        s.detect_apps = parse_mic_processes(line)
+        run_detect_poll(mut s, now_ms())
     }
 }
 
@@ -1257,7 +1263,7 @@ fn parse_mic_processes(line: str) -> Vec<core.DetectedApp> {
     out
 }
 
-fn handle_hotkey(mut s: AppState, slot: str, pressed: bool) needs { std.sys.Clock, std.sys.Fs } {
+fn handle_hotkey(mut s: AppState, slot: str, pressed: bool) needs { std.sys.Clock, std.sys.Fs, Native } {
     if s.hotkey_capture {
         return
     }
@@ -1445,42 +1451,51 @@ fn handle_notification_action(mut s: AppState, body: str) needs { std.sys.Clock,
     }
     let ident = body[0..last.to_u64()].clone()
     let verb = body[last.to_u64() + 1u64..].clone()
-    if ident.is_empty() || ident != s.detect_ident {
+    if ident.is_empty() {
         return
     }
+    let notice = match find_detect_notice(s, ident) {
+        .Some(n) => { n }
+        .None => { return }
+    }
     native_notifications_clear(ident)
-    s.detect_ident = ""
+    let _ = remove_detect_notice(mut s, ident)
     if verb == "record" {
-        let app = s.detect_app.clone()
+        let app = notice.app.clone()
+        clear_detect_notices(mut s)
         if !s.rec_active && !s.rec_starting {
             start_meeting(mut s, app)
         }
     } else if verb == "ignore" {
+        let kind = notice.kind.clone()
         if s.detector_raw != 0u64 {
             match std.hot.try_box_take<core.Detector>(s.detector_raw) {
                 .Some(det) => {
-                    let nd = core.ignore_current(det, s.detect_kind)
+                    let nd = core.ignore_current(det, kind)
                     let _ = std.hot.try_box_put<core.Detector>(s.detector_raw, nd)
                 }
                 .None => {}
             }
         }
     } else if verb == "never" {
-        let kind = s.detect_kind.clone()
-        if !kind.is_empty() && s.detector_raw != 0u64 {
-            match std.hot.try_box_take<core.Detector>(s.detector_raw) {
-                .Some(det) => {
-                    let nd = core.mute_app(det, kind)
-                    let _ = std.hot.try_box_put<core.Detector>(s.detector_raw, nd)
+        let kind = notice.kind.clone()
+        if !kind.is_empty() {
+            if s.detector_raw != 0u64 {
+                match std.hot.try_box_take<core.Detector>(s.detector_raw) {
+                    .Some(det) => {
+                        let nd = core.mute_app(det, kind)
+                        let _ = std.hot.try_box_put<core.Detector>(s.detector_raw, nd)
+                    }
+                    .None => {}
                 }
-                .None => {}
             }
             let mut_list = parse_muted(s.settings.detect_muted)
             if !mut_list.contains(kind) {
-                mut_list.push(kind)
+                mut_list.push(kind.clone())
             }
             s.settings.detect_muted = std.text.join(mut_list, ",")
             act_save_settings(mut s)
+            remove_detect_notices_for_kind(mut s, kind)
         }
     } else if verb == "click" {
         act_show_plume(mut s)
@@ -1489,8 +1504,93 @@ fn handle_notification_action(mut s: AppState, body: str) needs { std.sys.Clock,
 
 // --- Détection ---
 
-fn run_detect_poll(mut s: AppState, now: u64) needs { std.sys.Clock, std.sys.Fs, Native } {
-    if s.detector_raw == 0u64 {
+pub fn has_detect_notice_kind(s: AppState, kind: str) -> bool {
+    for i in 0..s.detect_notices.len() {
+        if s.detect_notices[i].kind == kind {
+            return true
+        }
+    }
+    false
+}
+
+pub fn find_detect_notice(s: AppState, ident: str) -> Option<DetectNotice> {
+    for i in 0..s.detect_notices.len() {
+        let n = s.detect_notices[i]
+        if n.ident == ident {
+            return .Some(DetectNotice {
+                ident: n.ident.clone()
+                app: n.app.clone()
+                kind: n.kind.clone()
+                at_ms: n.at_ms
+            })
+        }
+    }
+    .None
+}
+
+pub fn add_detect_notice(mut s: AppState, ident: str, app: str, kind: str, at_ms: u64) -> bool {
+    if has_detect_notice_kind(s, kind) {
+        return false
+    }
+    s.detect_notices.push(DetectNotice {
+        ident: ident.clone()
+        app: app.clone()
+        kind: kind.clone()
+        at_ms: at_ms
+    })
+    true
+}
+
+pub fn remove_detect_notice(mut s: AppState, ident: str) -> Option<DetectNotice> {
+    let found: Option<DetectNotice> = .None
+    let kept: Vec<DetectNotice> = []
+    for i in 0..s.detect_notices.len() {
+        let n = s.detect_notices[i]
+        if n.ident == ident && found is .None {
+            found = .Some(DetectNotice {
+                ident: n.ident.clone()
+                app: n.app.clone()
+                kind: n.kind.clone()
+                at_ms: n.at_ms
+            })
+        } else {
+            kept.push(DetectNotice {
+                ident: n.ident.clone()
+                app: n.app.clone()
+                kind: n.kind.clone()
+                at_ms: n.at_ms
+            })
+        }
+    }
+    s.detect_notices = kept
+    found
+}
+
+pub fn remove_detect_notices_for_kind(mut s: AppState, kind: str) {
+    let kept: Vec<DetectNotice> = []
+    for i in 0..s.detect_notices.len() {
+        let n = s.detect_notices[i]
+        if n.kind != kind {
+            kept.push(DetectNotice {
+                ident: n.ident.clone()
+                app: n.app.clone()
+                kind: n.kind.clone()
+                at_ms: n.at_ms
+            })
+        }
+    }
+    s.detect_notices = kept
+}
+
+pub fn clear_detect_notices(mut s: AppState) needs { Native } {
+    for i in 0..s.detect_notices.len() {
+        native_notifications_clear(s.detect_notices[i].ident)
+    }
+    s.detect_notices = []
+}
+
+fn run_detect_poll(mut s: AppState, now: u64) needs { Native } {
+    if !s.detect_listening || s.detector_raw == 0u64 {
         return
     }
     match std.hot.try_box_take<core.Detector>(s.detector_raw) {
@@ -1501,9 +1601,7 @@ fn run_detect_poll(mut s: AppState, now: u64) needs { std.sys.Clock, std.sys.Fs,
                 match act {
                     .Notify { app } => { notify_meeting_detected(mut s, app, now) }
                     .SessionEnded { kind } => {
-                        if s.detect_kind == kind {
-                            s.detect_kind = ""
-                        }
+                        remove_detect_notices_for_kind(mut s, kind)
                     }
                 }
             }
@@ -1512,17 +1610,15 @@ fn run_detect_poll(mut s: AppState, now: u64) needs { std.sys.Clock, std.sys.Fs,
     }
 }
 
-fn notify_meeting_detected(mut s: AppState, app: core.DetectedApp, now: u64) needs { std.sys.Clock, std.sys.Fs, Native } {
-    if s.rec_active || s.rec_starting || s.dict_phase == 1u64 || !s.detect_ident.is_empty() {
+fn notify_meeting_detected(mut s: AppState, app: core.DetectedApp, now: u64) needs { Native } {
+    if s.rec_active || s.rec_starting || s.dict_phase == 1u64 {
         return
     }
     s.next_id += 1u64
     let ident = "d${s.next_id}"
-    s.detect_ident = ident.clone()
-    s.detect_app = app.label.clone()
-    s.detect_kind = app.kind.clone()
-    s.detect_body = "Enregistrer cette réunion ?"
-    s.detect_at_ms = now
+    if !add_detect_notice(mut s, ident, app.label, app.kind, now) {
+        return
+    }
     native_notify_meeting(ident, core.notification_title(app.label), "Enregistrer cette réunion ?")
 }
 
@@ -2000,7 +2096,7 @@ pub fn update_prevent_sleep(mut s: AppState) {
 
 // --- Dictée ---
 
-fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
+fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, Native } {
     if s.dict_phase == 1u64 || s.dict_phase == 2u64 || s.helper == 0u64 {
         return
     }
@@ -2011,6 +2107,7 @@ fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
             return
         }
     }
+    clear_detect_notices(mut s)
     capture_clip_target(mut s, "dict")
     let now = now_ms()
     let now_s = now / 1000u64
@@ -2766,6 +2863,7 @@ fn on_meet_start(mut s: AppState, pending: PendingReq, ok: bool, error: str, lin
         halt_meeting(mut s, id, msg)
         return
     }
+    clear_detect_notices(mut s)
     s.rec_starting = false
     s.rec_active = true
     s.rec_stopping = false

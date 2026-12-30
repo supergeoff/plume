@@ -37,6 +37,13 @@ pub struct SearchBlob {
     pub text: str = ""
 }
 
+pub struct DetectNotice {
+    pub ident: str = ""
+    pub app: str = ""
+    pub kind: str = ""
+    pub at_ms: u64 = 0u64
+}
+
 pub struct AppState {
     pub data_dir: str = ""
     pub db: str = ""
@@ -133,11 +140,7 @@ pub struct AppState {
 
     // Détection
     pub detect_armed: bool = false
-    pub detect_ident: str = ""
-    pub detect_app: str = ""
-    pub detect_kind: str = ""
-    pub detect_body: str = ""
-    pub detect_at_ms: u64 = 0u64
+    pub detect_notices: Vec<DetectNotice> = []
 
     // Suppression en attente de confirmation
     pub confirm_kind: str = ""
