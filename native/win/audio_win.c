@@ -2931,9 +2931,53 @@ static int app_entry_cmp(const void *a, const void *b) {
     return 0;
 }
 
-static void collect_sessions_on_endpoint(IMMDevice *dev, DWORD own_pid, AppEntry **items,
-                                         size_t *len, size_t *cap) {
+static size_t plume_tree_pids(DWORD *pids, size_t max) {
+    size_t count = 0;
+    DWORD cur = GetCurrentProcessId();
+    pids[count++] = cur;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return count;
+    for (int gen = 0; gen < 8 && count < max; gen++) {
+        PROCESSENTRY32W pe;
+        memset(&pe, 0, sizeof(pe));
+        pe.dwSize = sizeof(pe);
+        DWORD parent = 0;
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (pe.th32ProcessID == cur) {
+                    parent = pe.th32ParentProcessID;
+                    break;
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        if (parent == 0 || parent == cur) break;
+        bool seen = false;
+        for (size_t i = 0; i < count; i++) {
+            if (pids[i] == parent) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) break;
+        pids[count++] = parent;
+        cur = parent;
+    }
+    CloseHandle(snap);
+    return count;
+}
+
+static bool pid_in_tree(DWORD pid, const DWORD *tree, size_t tree_len) {
+    for (size_t i = 0; i < tree_len; i++) {
+        if (tree[i] == pid) return true;
+    }
+    return false;
+}
+
+static void collect_sessions_on_endpoint(IMMDevice *dev, AppEntry **items, size_t *len,
+                                         size_t *cap) {
     if (dev == NULL) return;
+    DWORD tree[9];
+    size_t tree_len = plume_tree_pids(tree, sizeof(tree) / sizeof(tree[0]));
     IAudioSessionManager2 *mgr = NULL;
     if (dev->lpVtbl->Activate(dev, &kIidIAudioSessionManager2, CLSCTX_ALL, NULL,
                               (void **)&mgr) != S_OK || mgr == NULL) {
@@ -2959,8 +3003,9 @@ static void collect_sessions_on_endpoint(IMMDevice *dev, DWORD own_pid, AppEntry
                 DWORD pid = 0;
                 if (ctrl2->lpVtbl->GetState(ctrl2, &state) == S_OK &&
                     state == AudioSessionStateActive &&
+                    ctrl2->lpVtbl->IsSystemSoundsSession(ctrl2) != S_OK &&
                     ctrl2->lpVtbl->GetProcessId(ctrl2, &pid) == S_OK && pid != 0 &&
-                    pid != own_pid) {
+                    !pid_in_tree(pid, tree, tree_len)) {
                     bool exists = false;
                     for (size_t k = 0; k < *len; k++) {
                         if ((*items)[k].pid == pid) {
@@ -2978,7 +3023,10 @@ static void collect_sessions_on_endpoint(IMMDevice *dev, DWORD own_pid, AppEntry
                             if (QueryFullProcessImageNameW(proc, 0, path, &sz)) {
                                 const wchar_t *base = wcsrchr(path, L'\\');
                                 base = base != NULL ? base + 1 : path;
-                                bundle = wide_to_utf8(base);
+                                wchar_t lower[MAX_PATH * 2];
+                                wcscpy_s(lower, sizeof(lower) / sizeof(lower[0]), base);
+                                CharLowerBuffW(lower, (DWORD)wcslen(lower));
+                                bundle = wide_to_utf8(lower);
                                 wchar_t stem[MAX_PATH * 2];
                                 wcscpy_s(stem, sizeof(stem) / sizeof(stem[0]), base);
                                 wchar_t *dot = wcsrchr(stem, L'.');
@@ -3026,25 +3074,21 @@ static char *list_audio_apps_json(void) {
     AppEntry *items = NULL;
     size_t len = 0;
     size_t cap = 0;
-    DWORD own_pid = GetCurrentProcessId();
     IMMDeviceEnumerator *en = create_enumerator();
     if (en != NULL) {
-        IMMDevice *def_render = default_endpoint(en, eRender);
         IMMDevice *def_capture = default_endpoint(en, eCapture);
-        collect_sessions_on_endpoint(def_render, own_pid, &items, &len, &cap);
-        collect_sessions_on_endpoint(def_capture, own_pid, &items, &len, &cap);
-        if (def_render != NULL) def_render->lpVtbl->Release(def_render);
+        collect_sessions_on_endpoint(def_capture, &items, &len, &cap);
         if (def_capture != NULL) def_capture->lpVtbl->Release(def_capture);
-        // Parcourt aussi les autres points de sortie actifs (haut-parleurs, casque).
+        // Parcourt aussi les autres points de capture actifs (micros, cartes).
         IMMDeviceCollection *coll = NULL;
-        if (en->lpVtbl->EnumAudioEndpoints(en, eRender, DEVICE_STATE_ACTIVE, &coll) == S_OK &&
+        if (en->lpVtbl->EnumAudioEndpoints(en, eCapture, DEVICE_STATE_ACTIVE, &coll) == S_OK &&
             coll != NULL) {
             UINT count = 0;
             coll->lpVtbl->GetCount(coll, &count);
             for (UINT i = 0; i < count; i++) {
                 IMMDevice *dev = NULL;
                 if (coll->lpVtbl->Item(coll, i, &dev) == S_OK && dev != NULL) {
-                    collect_sessions_on_endpoint(dev, own_pid, &items, &len, &cap);
+                    collect_sessions_on_endpoint(dev, &items, &len, &cap);
                     dev->lpVtbl->Release(dev);
                 }
             }
@@ -3083,7 +3127,6 @@ static bool g_detect_init = false;
 static bool g_detect_running = false;
 static HANDLE g_detect_thread = NULL;
 static HANDLE g_detect_stop = NULL;
-static char *g_detect_last_json = NULL;
 
 static void detect_ensure(void) {
     if (!g_detect_init) {
@@ -3093,28 +3136,18 @@ static void detect_ensure(void) {
 }
 
 static DWORD WINAPI detect_thread(LPVOID param) {
-    (void)param;
+    HANDLE stop = (HANDLE)param;
     bool com_ok = com_init_thread();
     for (;;) {
         char *apps = list_audio_apps_json();
-        bool changed = false;
-        EnterCriticalSection(&g_detect_lock);
-        if (g_detect_last_json == NULL || strcmp(g_detect_last_json, apps) != 0) {
-            free(g_detect_last_json);
-            g_detect_last_json = str_dup_plume(apps);
-            changed = true;
-        }
-        LeaveCriticalSection(&g_detect_lock);
-        if (changed) {
-            Buf fields;
-            buf_init(&fields);
-            buf_append_str(&fields, ",\"apps\":");
-            buf_append_str(&fields, apps != NULL ? apps : "[]");
-            emit_event("mic_processes", fields.data != NULL ? fields.data : "");
-            buf_free(&fields);
-        }
+        Buf fields;
+        buf_init(&fields);
+        buf_append_str(&fields, ",\"apps\":");
+        buf_append_str(&fields, apps != NULL ? apps : "[]");
+        emit_event("mic_processes", fields.data != NULL ? fields.data : "");
+        buf_free(&fields);
         free(apps);
-        if (WaitForSingleObject(g_detect_stop, 500u) == WAIT_OBJECT_0) {
+        if (WaitForSingleObject(stop, 500u) == WAIT_OBJECT_0) {
             break;
         }
     }
@@ -3130,11 +3163,23 @@ void audio_detect_start_handle(const JVal *req) {
         respond_ok(req, "");
         return;
     }
+    HANDLE stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (stop == NULL) {
+        LeaveCriticalSection(&g_detect_lock);
+        respond_error(req, "io", "Impossible de créer l'événement de détection.");
+        return;
+    }
     g_detect_running = true;
-    free(g_detect_last_json);
-    g_detect_last_json = NULL;
-    g_detect_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-    g_detect_thread = CreateThread(NULL, 0, detect_thread, NULL, 0, NULL);
+    g_detect_stop = stop;
+    g_detect_thread = CreateThread(NULL, 0, detect_thread, stop, 0, NULL);
+    if (g_detect_thread == NULL) {
+        g_detect_running = false;
+        g_detect_stop = NULL;
+        LeaveCriticalSection(&g_detect_lock);
+        CloseHandle(stop);
+        respond_error(req, "io", "Impossible de démarrer la détection.");
+        return;
+    }
     LeaveCriticalSection(&g_detect_lock);
     respond_ok(req, "");
 }
@@ -3147,8 +3192,6 @@ void audio_detect_stop_handle(const JVal *req) {
     g_detect_thread = NULL;
     g_detect_stop = NULL;
     g_detect_running = false;
-    free(g_detect_last_json);
-    g_detect_last_json = NULL;
     LeaveCriticalSection(&g_detect_lock);
     if (stop != NULL) SetEvent(stop);
     if (thread != NULL) {

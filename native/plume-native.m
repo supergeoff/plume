@@ -20,6 +20,7 @@
 #import <unistd.h>
 #import <fcntl.h>
 #import <sys/stat.h>
+#import <sys/sysctl.h>
 #import <time.h>
 #import <math.h>
 #import <stdatomic.h>
@@ -2378,6 +2379,32 @@ static PlumeAudioEngine *gAudioEngine;
 
 #pragma mark - Détection des applications qui utilisent le micro
 
+static size_t collectExcludedPids(pid_t *pids, size_t max) {
+    size_t count = 0;
+    pid_t me = getpid();
+    pids[count++] = me;
+    pid_t cur = me;
+    for (int gen = 0; gen < 8 && count < max; gen++) {
+        struct kinfo_proc info;
+        size_t size = sizeof(info);
+        int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, cur};
+        if (sysctl(mib, 4, &info, &size, NULL, 0) != 0 || size == 0) break;
+        pid_t parent = info.kp_eproc.e_ppid;
+        if (parent <= 0 || parent == cur) break;
+        bool seen = false;
+        for (size_t i = 0; i < count; i++) {
+            if (pids[i] == parent) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) break;
+        pids[count++] = parent;
+        cur = parent;
+    }
+    return count;
+}
+
 static NSArray<NSDictionary *> *listMicProcesses(void) {
     AudioObjectPropertyAddress addr = {kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
     UInt32 size = 0;
@@ -2389,7 +2416,8 @@ static NSArray<NSDictionary *> *listMicProcesses(void) {
     if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, objs) == noErr) {
         UInt32 got = size / sizeof(AudioObjectID);
         if (got > n) got = n;
-        pid_t me = getpid();
+        pid_t excluded[9];
+        size_t excludedCount = collectExcludedPids(excluded, sizeof(excluded) / sizeof(excluded[0]));
         for (UInt32 i = 0; i < got; i++) {
             AudioObjectID obj = objs[i];
             UInt32 running = 0;
@@ -2400,7 +2428,15 @@ static NSArray<NSDictionary *> *listMicProcesses(void) {
             UInt32 psize = sizeof(pid);
             AudioObjectPropertyAddress aPid = {kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
             if (AudioObjectGetPropertyData(obj, &aPid, 0, NULL, &psize, &pid) != noErr) continue;
-            if (pid == me || pid <= 0) continue;
+            if (pid <= 0) continue;
+            bool excludedPid = false;
+            for (size_t k = 0; k < excludedCount; k++) {
+                if (excluded[k] == pid) {
+                    excludedPid = true;
+                    break;
+                }
+            }
+            if (excludedPid) continue;
             CFStringRef bid = NULL;
             UInt32 bsize = sizeof(bid);
             AudioObjectPropertyAddress aBid = {kAudioProcessPropertyBundleID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
@@ -2432,7 +2468,6 @@ static NSArray<NSDictionary *> *listMicProcesses(void) {
 
 static dispatch_queue_t gDetectQueue;
 static dispatch_source_t gDetectTimer;
-static NSArray *gLastMicApps;
 
 static void handleDetectStart(id rid) {
     if (gDetectTimer) {
@@ -2440,25 +2475,17 @@ static void handleDetectStart(id rid) {
         return;
     }
     if (!gDetectQueue) gDetectQueue = dispatch_queue_create("plume.detect", DISPATCH_QUEUE_SERIAL);
-    gLastMicApps = nil;
     gDetectTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gDetectQueue);
     dispatch_source_set_timer(gDetectTimer, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), 500 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
     dispatch_source_set_event_handler(gDetectTimer, ^{
-        NSArray *apps = listMicProcesses();
-        if (!gLastMicApps || ![gLastMicApps isEqualToArray:apps]) {
-            gLastMicApps = apps;
-            emitEvent(@"mic_processes", @{@"apps": apps});
-        }
+        if (!gDetectTimer) return;
+        emitEvent(@"mic_processes", @{@"apps": listMicProcesses()});
     });
     dispatch_resume(gDetectTimer);
     respondFields(rid, @{});
     dispatch_async(gDetectQueue, ^{
         if (!gDetectTimer) return;
-        NSArray *apps = listMicProcesses();
-        if (!gLastMicApps || ![gLastMicApps isEqualToArray:apps]) {
-            gLastMicApps = apps;
-            emitEvent(@"mic_processes", @{@"apps": apps});
-        }
+        emitEvent(@"mic_processes", @{@"apps": listMicProcesses()});
     });
 }
 
@@ -2467,7 +2494,6 @@ static void handleDetectStop(id rid) {
         dispatch_source_cancel(gDetectTimer);
         gDetectTimer = nil;
     }
-    gLastMicApps = nil;
     respondFields(rid, @{});
 }
 
