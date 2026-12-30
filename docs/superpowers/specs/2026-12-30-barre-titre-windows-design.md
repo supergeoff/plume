@@ -2,7 +2,7 @@
 
 Maquette : `docs/maquettes/17-fenetre-windows.html` (ajouter `#clair` ou `#sombre` à l'adresse), avec les
 captures `17-fenetre-windows.png` et `17-fenetre-windows-sombre.png`. L'écran Réunions sert d'exemple, et
-la correction vaut pour toutes les pages. Base de travail : `feat/ui-v3-finesse`.
+la correction vaut pour toutes les pages. Base de travail : `main`, version 3.0.0 ou suivante.
 
 ## Le problème
 
