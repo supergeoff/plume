@@ -1006,7 +1006,7 @@ fn handle_helper_response(mut s: AppState, pending: PendingReq, ok: bool, error:
         on_paste(mut s, pending, ok, line)
     } else if kind == "clip_set" {
         on_clip_set(mut s, pending, ok, line)
-    } else if kind == "target_capture" {
+    } else if kind == "target_capture" || kind == "paste_target" {
         on_target_capture(mut s, pending, ok, line)
     } else if kind == "meet_start" {
         on_meet_start(mut s, pending, ok, error, line)
@@ -2138,8 +2138,13 @@ fn capture_clip_target(mut s: AppState, dest: str) {
     let _ = helper_send(s.helper, req_target_capture(rid))
 }
 
-fn on_target_capture(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { std.sys.Clock } {
-    let _ = pending
+priv fn send_paste_request(mut s: AppState, id: u64, text: str, immediate: bool, use_target: bool) {
+    let rid = act_req(mut s, "paste", id, if immediate { "1" } else { "0" })
+    let line = if use_target && !s.clip_target.is_empty() { req_paste_text_target(rid, text, s.clip_target, true) } else { req_paste_text(rid, text) }
+    let _ = helper_send(s.helper, line)
+}
+
+fn on_target_capture(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { std.sys.Clock, std.sys.Fs } {
     let raw = if ok { resp_raw_value(line, "target") } else { "" }
     if raw.starts_with("{") {
         s.clip_target = raw
@@ -2147,6 +2152,11 @@ fn on_target_capture(mut s: AppState, pending: PendingReq, ok: bool, line: str) 
     } else {
         s.clip_target = ""
         s.clip_target_at_ms = 0u64
+    }
+    if pending.kind == "paste_target" {
+        let text = dictation_text(s, pending.ref_id)
+        let use_target = !s.clip_target.is_empty()
+        send_paste_request(mut s, pending.ref_id, text, pending.extra == "1", use_target)
     }
 }
 
@@ -2158,9 +2168,14 @@ fn request_paste(mut s: AppState, id: u64, text: str, immediate: bool) needs { N
     }
     let now = now_ms()
     let fresh_target = !s.clip_target.is_empty() && s.clip_target_at_ms > 0u64 && now >= s.clip_target_at_ms && now - s.clip_target_at_ms <= 1_800_000u64
-    let rid = act_req(mut s, "paste", id, if immediate { "1" } else { "0" })
-    let line = if fresh_target { req_paste_text_target(rid, text, s.clip_target, true) } else { req_paste_text(rid, text) }
-    let _ = helper_send(s.helper, line)
+    if fresh_target {
+        send_paste_request(mut s, id, text, immediate, true)
+    } else {
+        s.clip_target = ""
+        s.clip_target_at_ms = 0u64
+        let rid = act_req(mut s, "paste_target", id, if immediate { "1" } else { "0" })
+        let _ = helper_send(s.helper, req_target_capture(rid))
+    }
     if immediate {
         s.dict_phase = 3u64
         s.dict_pill_text = "Collage…"

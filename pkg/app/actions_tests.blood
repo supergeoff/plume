@@ -46,6 +46,16 @@ priv fn app_test_helper_line(raw: u64) -> str needs { std.sys.Clock } {
     if lines.len() == 0u64 { "" } else { lines[0].clone() }
 }
 
+priv fn app_test_count_pending(s: AppState, kind: str) -> u64 {
+    let count = 0u64
+    for i in 0..s.pending.len() {
+        if s.pending[i].kind == kind {
+            count += 1u64
+        }
+    }
+    count
+}
+
 test "actions chemins et nombres" {
     assert act_base_name("/a/b/c.txt") == "c.txt"
     assert act_base_name("C:\\dossiers\\reunion.flac") == "reunion.flac"
@@ -602,16 +612,18 @@ test "actions collage capture la cible brute du helper" {
         on_target_capture(mut s, req, true, "{\"id\":8,\"ok\":true,\"target\":{\"platform\":\"mac\",\"pid\":3,\"name\":\"Exemple\"}}")
         assert s.clip_target == "{\"platform\":\"mac\",\"pid\":3,\"name\":\"Exemple\"}"
         assert s.clip_target_at_ms > 0u64
+        assert !app_test_has_pending(s, "paste")
         on_target_capture(mut s, req, false, "{\"id\":8,\"ok\":false,\"error\":\"no_target\"}")
         assert s.clip_target == ""
         on_target_capture(mut s, req, true, "{\"id\":8,\"ok\":true,\"target\":\"chaine\"}")
         assert s.clip_target == ""
+        assert !app_test_has_pending(s, "paste")
     }
 }
 
-test "actions collage requete de collage avec cible recente ou omise" {
+test "actions collage cible fraiche envoie directement la requete ciblee" {
     provide { std.sys.Host, Native } {
-        let td = std.test.TempDir.with_prefix("plume-paste-request")?
+        let td = std.test.TempDir.with_prefix("plume-paste-fresh")?
         defer td.close_quiet()
         let s = app_test_state(td.path())
         s.helper = test_echo_helper()
@@ -619,28 +631,100 @@ test "actions collage requete de collage avec cible recente ou omise" {
         s.clip_target = "{\"platform\":\"mac\",\"pid\":3}"
         s.clip_target_at_ms = now_ms()
         request_paste(mut s, 1u64, "Texte factice.", true)
-        let p1 = app_test_last_pending(s, "paste")
-        assert p1.id > 0u64
-        let sent1 = app_test_helper_line(s.helper)
-        assert sent1 == req_paste_text_target(p1.id, "Texte factice.", "{\"platform\":\"mac\",\"pid\":3}", true)
-        s.clip_target = ""
-        s.clip_target_at_ms = 0u64
-        request_paste(mut s, 1u64, "Texte factice.", false)
-        let p2 = app_test_last_pending(s, "paste")
-        assert p2.id > p1.id
-        let sent2 = app_test_helper_line(s.helper)
-        assert sent2 == req_paste_text(p2.id, "Texte factice.")
-        assert !sent2.contains("\"target\"")
-        assert !sent2.contains("\"restore\"")
+        assert app_test_count_pending(s, "target_capture") == 0u64
+        assert app_test_count_pending(s, "paste_target") == 0u64
+        let p = app_test_last_pending(s, "paste")
+        assert p.id > 0u64
+        assert p.extra == "1"
+        assert s.dict_phase == 3u64
+        assert s.dict_pill_text == "Collage…"
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_paste_text_target(p.id, "Texte factice.", "{\"platform\":\"mac\",\"pid\":3}", true)
+        helper_stop(s.helper)
+    }
+}
+
+test "actions collage cible vide capture puis colle avec cible" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-paste-capture-ok")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        request_paste(mut s, did, "Texte factice.", true)
+        assert app_test_count_pending(s, "paste") == 0u64
+        let target = app_test_last_pending(s, "paste_target")
+        assert target.ref_id == did
+        assert target.extra == "1"
+        assert s.dict_phase == 3u64
+        assert s.dict_pill_text == "Collage…"
+        let sent_capture = app_test_helper_line(s.helper)
+        assert sent_capture == req_target_capture(target.id)
+        on_target_capture(mut s, target, true, "{\"id\":9,\"ok\":true,\"target\":{\"platform\":\"mac\",\"pid\":3}}")
+        assert s.clip_target == "{\"platform\":\"mac\",\"pid\":3}"
+        assert s.clip_target_at_ms > 0u64
+        assert app_test_count_pending(s, "paste_target") == 1u64
+        let paste = app_test_last_pending(s, "paste")
+        assert paste.ref_id == did
+        assert paste.extra == "1"
+        let sent_paste = app_test_helper_line(s.helper)
+        assert sent_paste == req_paste_text_target(paste.id, "Texte factice.", "{\"platform\":\"mac\",\"pid\":3}", true)
+        helper_stop(s.helper)
+    }
+}
+
+test "actions collage cible vide capture en echec colle sans cible" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-paste-capture-fail")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        request_paste(mut s, did, "Texte factice.", true)
+        let target = app_test_last_pending(s, "paste_target")
+        let _ = app_test_helper_line(s.helper)
+        on_target_capture(mut s, target, false, "{\"id\":9,\"ok\":false,\"error\":\"no_target\"}")
+        assert s.clip_target == ""
+        assert app_test_count_pending(s, "paste_target") == 1u64
+        let paste = app_test_last_pending(s, "paste")
+        assert paste.ref_id == did
+        assert paste.extra == "1"
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_paste_text(paste.id, "Texte factice.")
+        assert !sent.contains("\"target\"")
+        assert !sent.contains("\"restore\"")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions collage cible perimee relance la capture puis colle" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-paste-stale")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "done", raw_text: "Texte factice." })
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
         s.clip_target = "{\"platform\":\"mac\",\"pid\":3}"
         let now = now_ms()
         s.clip_target_at_ms = if now > 1_800_001u64 { now - 1_800_001u64 } else { 0u64 }
-        request_paste(mut s, 1u64, "Texte factice.", true)
-        let p3 = app_test_last_pending(s, "paste")
-        assert p3.id > p2.id
-        let sent3 = app_test_helper_line(s.helper)
-        assert sent3 == req_paste_text(p3.id, "Texte factice.")
-        assert !sent3.contains("\"target\"")
+        request_paste(mut s, did, "Texte factice.", false)
+        assert s.clip_target == ""
+        assert app_test_count_pending(s, "paste") == 0u64
+        let target = app_test_last_pending(s, "paste_target")
+        assert target.ref_id == did
+        assert target.extra == "0"
+        let sent_capture = app_test_helper_line(s.helper)
+        assert sent_capture == req_target_capture(target.id)
+        on_target_capture(mut s, target, true, "{\"id\":9,\"ok\":true,\"target\":{\"platform\":\"mac\",\"pid\":7}}")
+        assert s.clip_target == "{\"platform\":\"mac\",\"pid\":7}"
+        let paste = app_test_last_pending(s, "paste")
+        assert paste.ref_id == did
+        assert paste.extra == "0"
+        let sent_paste = app_test_helper_line(s.helper)
+        assert sent_paste == req_paste_text_target(paste.id, "Texte factice.", "{\"platform\":\"mac\",\"pid\":7}", true)
         helper_stop(s.helper)
     }
 }
