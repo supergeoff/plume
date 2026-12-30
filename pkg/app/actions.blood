@@ -1123,10 +1123,15 @@ fn handle_helper_event(mut s: AppState, event: str, line: str) needs { std.sys.C
             set_status(mut s, message, 2u64)
         }
     } else if event == "escape" {
-        if core.escape_stops(s.dict_phase == 1u64) {
+        let pressed = resp_bool(line, "pressed")
+        let repeat = resp_bool(line, "repeat")
+        if pressed && !repeat && core.escape_stops(s.dict_phase == 1u64) {
             cancel_dictation(mut s)
         }
     } else if event == "hotkey" {
+        if resp_bool(line, "repeat") {
+            return
+        }
         let slot = resp_str(line, "slot")
         let phase = resp_str(line, "phase")
         handle_hotkey(mut s, slot, phase == "pressed")

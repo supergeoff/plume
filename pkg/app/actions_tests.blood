@@ -162,6 +162,101 @@ test "actions raccourci ignore pendant la capture" {
     }
 }
 
+test "actions Echap appui annule la dictee" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-escape-cancel")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "escape", "{\"pressed\":true,\"repeat\":false}")
+        assert s.dict_phase == 2u64
+        assert app_test_has_pending(s, "dict_stop_cancel")
+        assert !app_test_has_pending(s, "dict_stop")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions Echap relachement sans effet" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-escape-release")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "escape", "{\"pressed\":false,\"repeat\":false}")
+        assert s.dict_phase == 1u64
+        assert !app_test_has_pending(s, "dict_stop_cancel")
+        assert !app_test_has_pending(s, "dict_stop")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions Echap repetition ignoree" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-escape-repeat")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "recording" })
+        s.dict_id = did
+        s.dict_phase = 1u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "escape", "{\"pressed\":true,\"repeat\":true}")
+        assert s.dict_phase == 1u64
+        assert !app_test_has_pending(s, "dict_stop_cancel")
+        helper_stop(s.helper)
+    }
+}
+
+test "actions raccourci repetition ignoree en toggle" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hotkey-repeat-toggle")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.settings.shortcut_mode = 0u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\",\"repeat\":false}")
+        assert s.dict_phase == 1u64
+        assert app_test_count_pending(s, "dict_start") == 1u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\",\"repeat\":true}")
+        assert s.dict_phase == 1u64
+        assert app_test_count_pending(s, "dict_start") == 1u64
+        assert app_test_count_pending(s, "dict_stop") == 0u64
+        helper_stop(s.helper)
+    }
+}
+
+test "actions raccourci repetition ignoree en push-to-talk" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hotkey-repeat-ptt")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.settings.shortcut_mode = 1u64
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\",\"repeat\":true}")
+        assert s.dict_phase == 0u64
+        assert app_test_count_pending(s, "dict_start") == 0u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"pressed\",\"repeat\":false}")
+        assert s.dict_phase == 1u64
+        assert app_test_count_pending(s, "dict_start") == 1u64
+        handle_helper_event(mut s, "hotkey", "{\"slot\":\"dictation\",\"phase\":\"released\",\"repeat\":false}")
+        assert s.dict_phase == 2u64
+        assert app_test_count_pending(s, "dict_stop") == 1u64
+        helper_stop(s.helper)
+    }
+}
+
 test "actions file des essais ajout maj retrait" {
     let s = AppState {}
     add_retry(mut s, "dict_send", 4u64, 0u64, 1000u64, 0u64)
