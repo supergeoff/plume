@@ -965,6 +965,7 @@ pub fn modal<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, width: f32, theme: u
 pub fn nav_item<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, active: bool, theme: ui.tokens.Theme, move msg: Msg) {
     let p = pal(theme)
     let fg = if active { p.foreground } else { p.muted_foreground }
+    let id = v.scope_id().child(key)
     let st = v.style(ui.Style {
         bg: .Some(if active { p.nav_selected } else { ui.Color.clear() })
         hover_bg: .Some(if active { p.nav_selected } else { ui.Color.clear() })
@@ -973,6 +974,7 @@ pub fn nav_item<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, labe
         hover_color: .Some(p.foreground)
         radius: 8.0
         pad: ui.Insets.xy(10.0, 0.0)
+        focus_for: id
     })
     v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
         v.icon("ico", symbol, ui.Size.new(16.0, 16.0), ui.IconSpec { pt_size: 16.0, tint: ui.IconTint.StyleInk })
