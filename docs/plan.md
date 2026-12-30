@@ -1,6 +1,6 @@
 # Plan et preuves
 
-Version de Blood épinglée : `0.0.26` (`workspace.blood`). Une branche par palier, fusionnée dans `main` quand
+Version de Blood épinglée : `0.0.28` (`workspace.blood`). Une branche par palier, fusionnée dans `main` quand
 `./scripts/verify.sh` passe.
 
 ## Critères d'acceptation

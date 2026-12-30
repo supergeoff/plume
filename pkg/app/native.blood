@@ -146,7 +146,7 @@ pub fn native_notifications_clear(ident: str) needs { Native } {
 
 /// Dépile la prochaine action UI dans `out`, terminée par NUL et tronquée si `out` est trop
 /// petit. Rend la longueur UTF-8 complète de l'action, ou -1 si la file est vide.
-pub fn native_poll_action(mut out: [u8]) -> i64 needs { Native } {
+priv fn native_poll_action(mut out: [u8]) -> i64 needs { Native } {
     if !(std.os.target() is .MacOs) && !(std.os.target() is .Windows) { return -1i64 }
     Native.poll_action(mut out)
 }
@@ -224,7 +224,7 @@ pub fn native_capture_hotkey(enabled: bool) needs { Native } {
 }
 
 /// Dépose `dock:quit` dans la file d'actions pour que l'application quitte proprement.
-pub fn native_quit() needs { Native } {
+priv fn native_quit() needs { Native } {
     if !(std.os.target() is .MacOs) && !(std.os.target() is .Windows) { return }
     Native.quit()
 }
@@ -236,7 +236,7 @@ pub fn native_sync_icon() needs { Native } {
 }
 
 /// Version du module natif (`0.1.0`).
-pub fn native_version() -> str needs { Native } {
+priv fn native_version() -> str needs { Native } {
     if !(std.os.target() is .MacOs) && !(std.os.target() is .Windows) { return "0.1.0" }
     let version_c: std.ffi.CStr = Native.version()
     version_c.to_str() ?? "0.1.0"

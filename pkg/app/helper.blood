@@ -525,7 +525,7 @@ test "helper dialogue avec un faux processus" {
 }
 
 /// Programme de test qui renvoie ses entrées telles quelles (utilisé par les tests du helper).
-pub fn test_echo_helper() -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+priv fn test_echo_helper() -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     if std.os.target() is .Windows {
         let args: Vec<str> = ["/V", ""]
         return helper_start_with("C:\\Windows\\System32\\find.exe", args)
@@ -534,7 +534,7 @@ pub fn test_echo_helper() -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.St
 }
 
 /// Écrit un fichier texte de façon atomique (remplace le contenu).
-pub fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+priv fn write_text_file(path: str, text: str) -> bool needs { std.sys.Fs } {
     let bytes = std.bytes.of_str(text)
     match (try std.sys.Fs.write_atomic(path, bytes.view_of())) {
         .Ok { .. } => true

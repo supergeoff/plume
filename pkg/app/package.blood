@@ -8,7 +8,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood, caps: [] }
         Dep { name: "ui", source: .Blood, caps: [], allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, caps: [], allow_ffi: true }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio, .Random] }
     ]
     ffi: .Some { value: Ffi {
         symbols: ["plume_app_*"]
@@ -20,7 +20,7 @@ Package {
         windows: Link {
             c_sources: ["win/app_native_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
-            libs: ["user32", "gdi32", "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "shlwapi"]
+            libs: ["user32", "gdi32", "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "shlwapi", "uxtheme", "comctl32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     } }

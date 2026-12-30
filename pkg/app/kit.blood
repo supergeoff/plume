@@ -211,7 +211,7 @@ pub fn button_icon<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, l
         hover_color: .Some(hover_fg)
     })
     v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: BUTTON_HEIGHT }, align: .Center, justify: .Center, gap: 6.0 }, |mut v| {
-        v.icon("ico", symbol, ui.Size.new(14.0, 14.0), ui.IconSpec { pt_size: 14.0, tint: ui.IconTint.StyleInk })
+        v.icon_styled("ico", symbol, ui.Size.new(14.0, 14.0), ui.IconSpec { pt_size: 14.0, tint: ui.IconTint.StyleInk }, text_st)
         v.text("label", label, text_st)
     })
     v.on_click(move msg)
@@ -429,8 +429,13 @@ pub fn icon_button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, l
         radius: 6.0
         focus_for: id
     })
+    let icon_st = v.style(ui.Style {
+        color: .Some(p.muted_foreground)
+        hover_color: .Some(p.foreground)
+        pressed_color: .Some(p.foreground)
+    })
     v.row(key, ui.Box { style: st, w: .Fixed { pt: ICON_BUTTON_SIZE }, h: .Fixed { pt: ICON_BUTTON_SIZE }, align: .Center, justify: .Center }, |mut v| {
-        v.icon("ico", symbol, ui.Size.new(16.0, 16.0), ui.IconSpec { pt_size: 16.0, tint: ui.IconTint.StyleInk })
+        v.icon_styled("ico", symbol, ui.Size.new(16.0, 16.0), ui.IconSpec { pt_size: 16.0, tint: ui.IconTint.StyleInk }, icon_st)
     })
     v.on_click(move msg)
     v.describe_click_label(label)
@@ -980,11 +985,15 @@ pub fn nav_item<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, labe
         pad: ui.Insets.xy(10.0, 0.0)
         focus_for: id
     })
+    let icon_st = v.style(ui.Style {
+        color: .Some(fg)
+        hover_color: .Some(p.foreground)
+    })
     v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
         if symbol_needs_trace(symbol) {
             symbol_trace(mut v, "ico", symbol, 16.0, fg)
         } else {
-            v.icon("ico", symbol, ui.Size.new(16.0, 16.0), ui.IconSpec { pt_size: 16.0, tint: ui.IconTint.StyleInk })
+            v.icon_styled("ico", symbol, ui.Size.new(16.0, 16.0), ui.IconSpec { pt_size: 16.0, tint: ui.IconTint.StyleInk }, icon_st)
         }
         let text_st = v.style(ui.Style {
             font: row_font()

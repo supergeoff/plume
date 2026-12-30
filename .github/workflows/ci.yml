@@ -18,11 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Installer Blood 0.0.26
+      - name: Installer Blood 0.0.28
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          "$HOME/.blood/toolchains/v0.0.26/blood" --version
+          "$HOME/.blood/toolchains/v0.0.28/blood" --version
 
       - name: Vérifier (check, lint, tests, build release, helper, faux serveur, gouttelettes, clés)
         run: ./scripts/verify.sh
@@ -54,13 +54,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Installer Blood 0.0.26
+      - name: Installer Blood 0.0.28
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $zip = Join-Path $env:RUNNER_TEMP "blood-0.0.26-windows-x86_64.zip"
-          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-windows-x86_64.zip" -OutFile $zip
-          $dir = Join-Path $env:RUNNER_TEMP "blood-0.0.26"
+          $zip = Join-Path $env:RUNNER_TEMP "blood-0.0.28-windows-x86_64.zip"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip" -OutFile $zip
+          $dir = Join-Path $env:RUNNER_TEMP "blood-0.0.28"
           Expand-Archive -Path $zip -DestinationPath $dir -Force
           $exe = Get-ChildItem -Path $dir -Recurse -Filter "blood.exe" | Select-Object -First 1
           if ($null -eq $exe) { throw "blood.exe introuvable dans l'archive" }

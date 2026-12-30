@@ -28,6 +28,7 @@
 #include <commctrl.h>
 #include <objbase.h>
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,7 @@
 #define TRAY_ICON_ID 1u
 #define TIMER_TRAY_TEMP 1u
 #define TIMER_PIN 2u
+#define PIN_SUBCLASS_ID 1u
 
 #define CMD_DICTATE 2001
 #define CMD_TOGGLE_MEETING 2002
@@ -169,6 +171,7 @@ static HHOOK g_keyboard_hook = NULL;
 static BOOL g_pin_pending = FALSE;
 static int g_pin_width = 0;
 static int g_pin_height = 0;
+static HWND g_pin_subclass_hwnd = NULL;
 
 static ITaskbarList3 *g_taskbar = NULL;
 
@@ -542,6 +545,55 @@ static void plume_update_taskbar_overlay(void) {
 
 // --- Taille fixe de la fenêtre principale ---
 
+static LRESULT CALLBACK plume_pin_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+                                                UINT_PTR id, DWORD_PTR ref) {
+    (void)id;
+    (void)ref;
+    if (msg == WM_NCHITTEST) {
+        LRESULT hit = DefSubclassProc(hwnd, msg, wparam, lparam);
+        switch (hit) {
+            case HTLEFT:
+            case HTRIGHT:
+            case HTTOP:
+            case HTTOPLEFT:
+            case HTTOPRIGHT:
+            case HTBOTTOM:
+            case HTBOTTOMLEFT:
+            case HTBOTTOMRIGHT:
+                return HTBORDER;
+            case HTSYSMENU:
+                return HTCAPTION;
+            default:
+                return hit;
+        }
+    }
+    if (msg == WM_SYSCOMMAND && (wparam & 0xFFF0u) == SC_SIZE) {
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, plume_pin_subclass_proc, PIN_SUBCLASS_ID);
+        if (g_pin_subclass_hwnd == hwnd) {
+            g_pin_subclass_hwnd = NULL;
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
+}
+
+// SetWindowSubclass doit être appelé depuis le fil qui possède la fenêtre.
+static void plume_install_pin_subclass(HWND main) {
+    if (main == NULL || g_pin_subclass_hwnd == main) {
+        return;
+    }
+    DWORD pid = 0;
+    DWORD owner = GetWindowThreadProcessId(main, &pid);
+    if (owner != GetCurrentThreadId()) {
+        return;
+    }
+    if (SetWindowSubclass(main, plume_pin_subclass_proc, PIN_SUBCLASS_ID, 0)) {
+        g_pin_subclass_hwnd = main;
+    }
+}
+
 static BOOL plume_apply_pin(void) {
     if (!g_pin_pending || g_pin_width <= 0 || g_pin_height <= 0) {
         return TRUE;
@@ -550,6 +602,7 @@ static BOOL plume_apply_pin(void) {
     if (main == NULL) {
         return FALSE;
     }
+    plume_install_pin_subclass(main);
     UINT dpi = 96;
     typedef UINT(WINAPI *GetDpiForWindowFn)(HWND);
     static GetDpiForWindowFn get_dpi = NULL;
@@ -571,7 +624,7 @@ static BOOL plume_apply_pin(void) {
     LONG dw = (LONG)((double)g_pin_width * scale + 0.5);
     LONG dh = (LONG)((double)g_pin_height * scale + 0.5);
     LONG_PTR style = GetWindowLongPtrW(main, GWL_STYLE);
-    LONG_PTR new_style = style & ~(LONG_PTR)(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    LONG_PTR new_style = style & ~(LONG_PTR)WS_MAXIMIZEBOX;
     if (new_style != style) {
         SetWindowLongPtrW(main, GWL_STYLE, new_style);
     }
@@ -1132,6 +1185,10 @@ void plume_app_pin_main_window(int width, int height) {
     }
     plume_locks();
     plume_ensure_tray();
+    HWND main = plume_find_main_window();
+    if (main != NULL) {
+        plume_install_pin_subclass(main);
+    }
     g_pin_width = width;
     g_pin_height = height;
     g_pin_pending = TRUE;
@@ -1158,6 +1215,7 @@ void plume_app_set_chrome(unsigned int chrome, unsigned int outline, int dark) {
     if (main == NULL) {
         return;
     }
+    plume_install_pin_subclass(main);
     BOOL immersive = dark != 0 ? TRUE : FALSE;
     COLORREF chrome_ref = RGB((chrome >> 16) & 255u, (chrome >> 8) & 255u, chrome & 255u);
     COLORREF outline_ref = RGB((outline >> 16) & 255u, (outline >> 8) & 255u, outline & 255u);
@@ -1165,6 +1223,10 @@ void plume_app_set_chrome(unsigned int chrome, unsigned int outline, int dark) {
     (void)DwmSetWindowAttribute(main, DWMWA_CAPTION_COLOR, &chrome_ref, sizeof(chrome_ref));
     (void)DwmSetWindowAttribute(main, DWMWA_BORDER_COLOR, &outline_ref, sizeof(outline_ref));
     (void)DwmSetWindowAttribute(main, DWMWA_TEXT_COLOR, &chrome_ref, sizeof(chrome_ref));
+    WTA_OPTIONS opts = {0};
+    opts.dwFlags = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON;
+    opts.dwMask = opts.dwFlags;
+    (void)SetWindowThemeAttribute(main, WTA_NONCLIENT, &opts, sizeof(opts));
 }
 
 void plume_app_open_path(const char *path_utf8) {

@@ -1693,7 +1693,7 @@ pub fn add_retry(mut s: AppState, kind: str, id: u64, part: u64, at_ms: u64, att
     })
 }
 
-pub fn has_retry(s: AppState, kind: str, id: u64, part: u64) -> bool {
+priv fn has_retry(s: AppState, kind: str, id: u64, part: u64) -> bool {
     for i in 0..s.retries.len() {
         if s.retries[i].kind == kind && s.retries[i].id == id && s.retries[i].part == part {
             return true
@@ -1702,7 +1702,7 @@ pub fn has_retry(s: AppState, kind: str, id: u64, part: u64) -> bool {
     false
 }
 
-pub fn drop_retry(mut s: AppState, kind: str, id: u64, part: u64) {
+priv fn drop_retry(mut s: AppState, kind: str, id: u64, part: u64) {
     let kept: Vec<RetryItem> = []
     for item in s.retries {
         let same = item.kind == kind && item.id == id && item.part == part

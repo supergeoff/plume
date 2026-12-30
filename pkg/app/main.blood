@@ -93,6 +93,10 @@ pub fn main() -> u8 {
         r.set_idle_wait_ms(50u64)
         register_fonts(mut r)
         let opened = false
+        let defer_show = is_windows() && st.window_visible
+        if defer_show {
+            st.window_visible = false
+        }
         let running = true
         while running {
             running = r.next(
@@ -104,6 +108,9 @@ pub fn main() -> u8 {
             if !opened && r.is_open(ui.app.MAIN) {
                 native_pin_main_window(1040i32, 660i32)
                 apply_native_chrome(st.dark)
+                if defer_show {
+                    st.window_visible = true
+                }
                 opened = true
             }
         }
