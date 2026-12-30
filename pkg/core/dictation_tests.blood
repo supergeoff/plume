@@ -52,6 +52,19 @@ test "dictation restauration presse-papiers seulement si inchange" {
     assert !cleanup_used_raw(true, true, "propre")
 }
 
+test "hotkey libelles erreur de raccourci" {
+    assert hotkey_error_label("hotkey_taken") == "Ce raccourci est déjà utilisé par le système."
+    assert hotkey_error_label("hotkey_conflict") == "Ce raccourci est déjà utilisé par l'autre fonction."
+    assert hotkey_error_label("hotkey_failed") == "Ce raccourci n'est pas pris en charge."
+    assert hotkey_error_label("accessibility") == "Autorise l'accessibilité pour utiliser le raccourci global."
+    assert hotkey_error_label("").len() > 0u64
+}
+
+test "hotkey titre de capture de raccourci" {
+    assert hotkey_capture_title("dictation") == "Raccourci de la dictée"
+    assert hotkey_capture_title("meeting") == "Raccourci des réunions"
+}
+
 test "dictation raccourcis mac et libelles" {
     assert KEY_SPACE == 49u32
     assert KEY_R == 15u32
