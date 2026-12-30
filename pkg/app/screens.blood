@@ -895,6 +895,11 @@ fn draw_settings_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme)
                     icon_button(mut v, "change-hotkey", "pencil", "Changer le raccourci", th, action_msg("hotkey:capture:meeting"))
                 })
             })
+            list_divider(mut v, "d-mic-only", th)
+            list_row(mut v, "r-mic-only", th, |mut v| {
+                setting_texts(mut v, "Micro seulement", "N'enregistre que le micro, sans le son du système.", th)
+                switch_control(mut v, "sw", s.settings.meeting_mic_only, th, action_msg("setting:toggle:meeting_mic_only"))
+            })
             list_divider(mut v, "d1", th)
             list_row(mut v, "r-detect", th, |mut v| {
                 setting_texts(mut v, "Détecter les réunions", "Une notification propose d'enregistrer. Rien ne démarre seul.", th)

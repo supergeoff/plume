@@ -592,6 +592,9 @@ fn toggle_setting(mut s: AppState, key: str) needs { std.sys.Clock, std.sys.Fs, 
     } else if key == "summarize" {
         s.settings.summarize_auto = !s.settings.summarize_auto
         act_save_settings(mut s)
+    } else if key == "meeting_mic_only" {
+        s.settings.meeting_mic_only = !s.settings.meeting_mic_only
+        act_save_settings(mut s)
     } else if key == "launch" {
         let want = !s.settings.launch_at_login
         let rc = native_set_launch_at_login(want)
@@ -2541,13 +2544,14 @@ fn start_meeting(mut s: AppState, app_name: str) needs { std.sys.Clock, std.sys.
     let off = offset_minutes()
     let label = if app_name.trim().is_empty() { "Réunion" } else { app_name.trim().clone() }
     let title = core.meeting_title(label, now_s, off)
+    let sys_on = meeting_system_enabled(s.settings)
     let id = insert_meeting(s.db, Meeting {
         title: title
         app_name: label
         kind: "meeting"
         created_at: now_s
         status: "recording"
-        has_system: true
+        has_system: sys_on
     })
     let dir = meeting_audio_dir(s.data_dir, id)
     act_make_dirs(dir)
@@ -2570,7 +2574,7 @@ fn start_meeting(mut s: AppState, app_name: str) needs { std.sys.Clock, std.sys.
     s.rec_mic_warned = false
     s.rec_sys_warned = false
     let rid = act_req(mut s, "meet_start", id, "")
-    let _ = helper_send(s.helper, req_record_start(rid, dir, true, true, s.settings.mic_uid))
+    let _ = helper_send(s.helper, req_record_start(rid, dir, true, sys_on, s.settings.mic_uid))
     reload_meetings(mut s)
     set_status(mut s, "Démarrage de l'enregistrement…", 2u64)
 }

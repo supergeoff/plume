@@ -1397,6 +1397,76 @@ test "store plages de parties aller-retour" {
     }
 }
 
+test "parametres micro seul par defaut" {
+    provide { std.sys.Host } {
+        assert !default_settings().meeting_mic_only
+        let td = std.test.TempDir.with_prefix("plume-mic-only-def")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        assert !load_settings(path).meeting_mic_only
+        assert meeting_system_enabled(default_settings())
+    }
+}
+
+test "parametres micro seul persiste en base" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-mic-only-save")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        assert save_settings(path, Settings { meeting_mic_only: true })
+        assert load_settings(path).meeting_mic_only
+        assert get_setting(path, "meeting_mic_only") == .Some("1")
+        assert !meeting_system_enabled(load_settings(path))
+        assert save_settings(path, Settings { meeting_mic_only: false })
+        assert !load_settings(path).meeting_mic_only
+        assert get_setting(path, "meeting_mic_only") == .Some("0")
+        assert meeting_system_enabled(load_settings(path))
+    }
+}
+
+test "actions bascule micro seul et sauvegarde les reglages" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-mic-only-toggle")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let cmds = ui.Cmds.new<Msg>()
+        assert !s.settings.meeting_mic_only
+        handle_action(mut s, "setting:toggle:meeting_mic_only", mut cmds)
+        assert s.settings.meeting_mic_only
+        assert load_settings(s.db).meeting_mic_only
+        handle_action(mut s, "setting:toggle:meeting_mic_only", mut cmds)
+        assert !s.settings.meeting_mic_only
+        assert !load_settings(s.db).meeting_mic_only
+    }
+}
+
+test "actions demarre reunion micro seul sans piste systeme" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-mic-only-meet")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.settings.meeting_mic_only = true
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        assert !meeting_system_enabled(s.settings)
+        start_meeting(mut s, "Teams")
+        let id = s.rec_meeting_id
+        assert id > 0u64
+        let m = get_meeting(s.db, id) ?? Meeting {}
+        assert !m.has_system
+        let req = app_test_last_pending(s, "meet_start")
+        assert req.id > 0u64
+        let dir = meeting_audio_dir(s.data_dir, id)
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_record_start(req.id, dir, true, false, s.settings.mic_uid)
+        assert sent.contains("\"system_enabled\":false")
+        helper_stop(s.helper)
+    }
+}
+
 test "store init migre une base existante" {
     provide { std.sys.Host } {
         let td = std.test.TempDir.with_prefix("plume-store-migrate")?
