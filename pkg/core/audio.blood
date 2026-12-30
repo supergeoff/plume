@@ -155,6 +155,32 @@ pub fn find_split_sample(pcm16_le: [u8], max_samples: u64, search_samples: u64, 
     std.num.min(best_idx, total)
 }
 
+pub fn effective_chunk_limits(server_kind: core.ServerKind, max_seconds: u64, max_mb: u64) -> (u64, u64) {
+    if server_kind is .OpenAiCompatible {
+        let seconds = std.num.max(max_seconds, 60u64)
+        let mb = if max_mb > 0u64 { max_mb } else { 300u64 }
+        (seconds, mb)
+    } else {
+        (7200u64, 300u64)
+    }
+}
+
+pub fn max_samples_for_bytes(max_mb: u64) -> u64 {
+    let samples = if max_mb > 35184372088831u64 {
+        18446744073709551615u64
+    } else {
+        max_mb * 524288u64
+    }
+    samples - samples / 100u64
+}
+
+pub fn fits_payload(encoded_bytes: u64, max_mb: u64) -> bool {
+    if max_mb > 17592186044415u64 {
+        return true
+    }
+    encoded_bytes <= max_mb * 1048576u64
+}
+
 pub fn chunk_plan(total_samples: u64, max_seconds: u64, sample_rate: u64, pcm16_le: [u8], search_seconds: u64) -> Vec<(u64, u64)> {
     let plan: Vec<(u64, u64)> = []
     if total_samples == 0u64 {

@@ -124,6 +124,29 @@ test "audio chunk_plan decoupe une reunion longue dans les silences" {
     assert short_plan.len() == 1u64 && short_plan[0].0 == 0u64 && short_plan[0].1 == 4u64
 }
 
+test "audio limites de decoupage effectives" {
+    let openai = effective_chunk_limits(ServerKind.OpenAiCompatible, 3600u64, 100u64)
+    assert openai.0 == 3600u64 && openai.1 == 100u64
+    let floors = effective_chunk_limits(ServerKind.OpenAiCompatible, 30u64, 0u64)
+    assert floors.0 == 60u64 && floors.1 == 300u64
+    let dictee = effective_chunk_limits(ServerKind.Dictee, 100u64, 10u64)
+    assert dictee.0 == 7200u64 && dictee.1 == 300u64
+}
+
+test "audio max_samples_for_bytes garde une marge et sature" {
+    assert max_samples_for_bytes(300u64) == 155713536u64
+    assert max_samples_for_bytes(1u64) >= 500000u64
+    assert max_samples_for_bytes(18446744073709551615u64) > 0u64
+}
+
+test "audio fits_payload compare la taille encodee a la limite" {
+    assert fits_payload(1048576u64, 1u64)
+    assert !fits_payload(1048577u64, 1u64)
+    assert fits_payload(0u64, 0u64)
+    assert !fits_payload(1u64, 0u64)
+    assert fits_payload(1048576u64, 18446744073709551615u64)
+}
+
 test "audio encode_flac_16k produit un flac verifiable" {
     let vals = Vec.with_capacity<i32>(1000)
     for i in 0..1000u64 {
