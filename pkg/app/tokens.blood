@@ -330,7 +330,12 @@ pub const STYLE_LABEL_LINE: f32 = 17.0
 pub const STYLE_LABEL_WEIGHT: u64 = 500u64
 pub const STYLE_LABEL_SPACING: f32 = 0.0
 
+pub const FACE_REGULAR: u8 = ui.FACE_USER
+pub const FACE_MEDIUM: u8 = ui.FACE_USER + 1u8
+pub const FACE_SEMIBOLD: u8 = ui.FACE_USER + 2u8
+pub const FACE_BOLD: u8 = ui.FACE_USER + 2u8
+
 pub fn weight_face(weight: u64) -> u8 {
-    if weight >= 700u64 { ui.FACE_BOLD } else if weight >= 600u64 { ui.FACE_SEMIBOLD } else if weight >= 500u64 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    if weight >= 700u64 { FACE_BOLD } else if weight >= 600u64 { FACE_SEMIBOLD } else if weight >= 500u64 { FACE_MEDIUM } else { FACE_REGULAR }
 }
 

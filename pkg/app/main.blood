@@ -47,10 +47,10 @@ fn register_font(
 }
 
 fn register_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, Native } {
-    register_font(mut r, ui.FACE_REGULAR, "Figtree-Regular.ttf")
-    register_font(mut r, ui.FACE_MEDIUM, "Figtree-Medium.ttf")
-    register_font(mut r, ui.FACE_SEMIBOLD, "Figtree-SemiBold.ttf")
-    register_font(mut r, ui.FACE_BOLD, "Figtree-SemiBold.ttf")
+    register_font(mut r, tokens.FACE_REGULAR, "Figtree-Regular.ttf")
+    register_font(mut r, tokens.FACE_MEDIUM, "Figtree-Medium.ttf")
+    register_font(mut r, tokens.FACE_SEMIBOLD, "Figtree-SemiBold.ttf")
+    register_font(mut r, tokens.FACE_BOLD, "Figtree-SemiBold.ttf")
 }
 
 fn shell_plume(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
