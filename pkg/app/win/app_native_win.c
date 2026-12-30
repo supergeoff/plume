@@ -42,10 +42,19 @@
 #define WM_PLUME_TASKBAR (WM_APP + 2)
 #define WM_PLUME_PIN (WM_APP + 3)
 #define WM_PLUME_CAPTURE (WM_APP + 4)
+#define WM_PLUME_TOAST (WM_APP + 5)
+#define WM_PLUME_TOAST_CLOSE (WM_APP + 6)
 
 #define TRAY_ICON_ID 1u
 #define TIMER_TRAY_TEMP 1u
 #define TIMER_PIN 2u
+#define TIMER_TOAST 1u
+
+#define TOAST_CMD_RECORD 1
+#define TOAST_CMD_IGNORE 2
+#define TOAST_CMD_NEVER 3
+#define TOAST_STATIC_TITLE 101
+#define TOAST_STATIC_BODY 102
 
 #define CMD_DICTATE 2001
 #define CMD_TOGGLE_MEETING 2002
@@ -365,6 +374,438 @@ static void plume_show_balloon(const char *ident, const char *title, const char 
     }
 }
 
+// --- Notifications de réunion avec boutons ---
+
+static const wchar_t *kToastClass = L"PlumeToastWnd";
+
+typedef struct Toast {
+    char *ident;
+    wchar_t *title;
+    wchar_t *body;
+    HWND hwnd;
+    int width;
+    int height;
+    HFONT title_font;
+    HFONT text_font;
+    int closing;
+    struct Toast *next;
+} Toast;
+
+typedef struct ToastMsg {
+    int kind; // 0 afficher, 1 retirer
+    char *ident;
+    char *title;
+    char *body;
+} ToastMsg;
+
+static Toast *g_toasts = NULL;
+static HBRUSH g_toast_brush = NULL;
+static BOOL g_toast_class_registered = FALSE;
+
+static char *plume_dup_str(const char *s) {
+    if (s == NULL) {
+        s = "";
+    }
+    size_t len = strlen(s);
+    char *out = (char *)malloc(len + 1u);
+    if (out != NULL) {
+        memcpy(out, s, len + 1u);
+    }
+    return out;
+}
+
+static void plume_toast_msg_free(ToastMsg *m) {
+    if (m == NULL) {
+        return;
+    }
+    free(m->ident);
+    free(m->title);
+    free(m->body);
+    free(m);
+}
+
+static HBRUSH plume_toast_brush(void) {
+    if (g_toast_brush == NULL) {
+        g_toast_brush = CreateSolidBrush(RGB(20, 20, 23));
+    }
+    return g_toast_brush;
+}
+
+static UINT plume_toast_dpi(HWND hwnd) {
+    UINT dpi = 96;
+    typedef UINT(WINAPI *GetDpiForWindowFn)(HWND);
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32 != NULL && hwnd != NULL) {
+        GetDpiForWindowFn get_dpi = (GetDpiForWindowFn)(void *)GetProcAddress(user32, "GetDpiForWindow");
+        if (get_dpi != NULL) {
+            UINT value = get_dpi(hwnd);
+            if (value >= 72 && value <= 480) {
+                return value;
+            }
+        }
+    }
+    HDC dc = GetDC(NULL);
+    if (dc != NULL) {
+        int px = GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(NULL, dc);
+        if (px >= 72 && px <= 480) {
+            dpi = (UINT)px;
+        }
+    }
+    return dpi;
+}
+
+static void plume_toast_reposition(void) {
+    RECT work;
+    memset(&work, 0, sizeof(work));
+    work.right = GetSystemMetrics(SM_CXSCREEN);
+    work.bottom = GetSystemMetrics(SM_CYSCREEN);
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    UINT dpi = 96;
+    HDC screen = GetDC(NULL);
+    if (screen != NULL) {
+        int px = GetDeviceCaps(screen, LOGPIXELSX);
+        ReleaseDC(NULL, screen);
+        if (px >= 72 && px <= 480) {
+            dpi = (UINT)px;
+        }
+    }
+    int margin = MulDiv(16, (int)dpi, 96);
+    int gap = MulDiv(8, (int)dpi, 96);
+    int index = 0;
+    for (Toast *t = g_toasts; t != NULL; t = t->next) {
+        int x = (int)work.right - margin - t->width;
+        int y = (int)work.bottom - margin - t->height - index * (t->height + gap);
+        if (y < (int)work.top + margin) {
+            y = (int)work.top + margin;
+        }
+        SetWindowPos(t->hwnd, HWND_TOPMOST, x, y, t->width, t->height,
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        index++;
+    }
+}
+
+static void plume_toast_finish(Toast *t, const char *verb) {
+    if (t == NULL || t->closing) {
+        return;
+    }
+    t->closing = 1;
+    KillTimer(t->hwnd, TIMER_TOAST);
+    if (verb != NULL) {
+        size_t need = strlen(t->ident) + strlen(verb) + 16u;
+        char *action = (char *)malloc(need);
+        if (action != NULL) {
+            snprintf(action, need, "notif:%s:%s", t->ident, verb);
+            plume_push_action(action);
+            free(action);
+        }
+    }
+    PostMessageW(t->hwnd, WM_PLUME_TOAST_CLOSE, 0, 0);
+}
+
+static LRESULT CALLBACK plume_toast_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    Toast *t = (Toast *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_MOUSEACTIVATE:
+            return MA_NOACTIVATE;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            if (dc != NULL) {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                HBRUSH bg = plume_toast_brush();
+                if (bg != NULL) {
+                    FillRect(dc, &rc, bg);
+                }
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN: {
+            HDC dc = (HDC)wparam;
+            HWND child = (HWND)lparam;
+            if (dc != NULL) {
+                SetBkMode(dc, TRANSPARENT);
+                SetBkColor(dc, RGB(20, 20, 23));
+                int id = child != NULL ? GetDlgCtrlID(child) : 0;
+                SetTextColor(dc, id == TOAST_STATIC_BODY ? RGB(175, 175, 178) : RGB(242, 242, 242));
+            }
+            HBRUSH bg = plume_toast_brush();
+            return bg != NULL ? (LRESULT)bg : (LRESULT)GetStockObject(BLACK_BRUSH);
+        }
+        case WM_DRAWITEM: {
+            DRAWITEMSTRUCT *dis = (DRAWITEMSTRUCT *)lparam;
+            if (dis != NULL && dis->CtlType == ODT_BUTTON && t != NULL) {
+                int pressed = (dis->itemState & ODS_SELECTED) != 0;
+                HBRUSH br = CreateSolidBrush(pressed ? RGB(86, 86, 94) : RGB(48, 48, 54));
+                if (br != NULL) {
+                    FillRect(dis->hDC, &dis->rcItem, br);
+                    DeleteObject(br);
+                }
+                HGDIOBJ old = SelectObject(dis->hDC, t->text_font != NULL ? (HGDIOBJ)t->text_font : GetStockObject(DEFAULT_GUI_FONT));
+                SetBkMode(dis->hDC, TRANSPARENT);
+                SetTextColor(dis->hDC, RGB(242, 242, 242));
+                const wchar_t *label = L"";
+                if (dis->CtlID == TOAST_CMD_RECORD) {
+                    label = L"Enregistrer";
+                } else if (dis->CtlID == TOAST_CMD_IGNORE) {
+                    label = L"Ignorer";
+                } else if (dis->CtlID == TOAST_CMD_NEVER) {
+                    label = L"Ne plus demander";
+                }
+                DrawTextW(dis->hDC, label, -1, &dis->rcItem,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(dis->hDC, old);
+            }
+            return TRUE;
+        }
+        case WM_COMMAND: {
+            UINT id = LOWORD(wparam);
+            if (t != NULL) {
+                if (id == TOAST_CMD_RECORD) {
+                    plume_toast_finish(t, "record");
+                } else if (id == TOAST_CMD_IGNORE) {
+                    plume_toast_finish(t, "ignore");
+                } else if (id == TOAST_CMD_NEVER) {
+                    plume_toast_finish(t, "never");
+                } else if (id == TOAST_STATIC_TITLE || id == TOAST_STATIC_BODY) {
+                    plume_toast_finish(t, "click");
+                }
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP:
+            if (t != NULL) {
+                plume_toast_finish(t, "click");
+            }
+            return 0;
+        case WM_TIMER:
+            if (t != NULL && wparam == TIMER_TOAST) {
+                plume_toast_finish(t, NULL);
+            }
+            return 0;
+        case WM_PLUME_TOAST_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_NCDESTROY: {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if (t != NULL) {
+                KillTimer(hwnd, TIMER_TOAST);
+                Toast **pp = &g_toasts;
+                while (*pp != NULL) {
+                    if (*pp == t) {
+                        *pp = t->next;
+                        break;
+                    }
+                    pp = &(*pp)->next;
+                }
+                if (t->title_font != NULL) {
+                    DeleteObject(t->title_font);
+                }
+                if (t->text_font != NULL) {
+                    DeleteObject(t->text_font);
+                }
+                free(t->ident);
+                free(t->title);
+                free(t->body);
+                free(t);
+                plume_toast_reposition();
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+}
+
+static Toast *plume_toast_create(const char *ident, const char *title, const char *body) {
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    if (!g_toast_class_registered) {
+        WNDCLASSEXW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = plume_toast_proc;
+        wc.hInstance = inst;
+        wc.lpszClassName = kToastClass;
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        if (RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+            g_toast_class_registered = TRUE;
+        }
+        if (!g_toast_class_registered) {
+            return NULL;
+        }
+    }
+    Toast *t = (Toast *)calloc(1u, sizeof(Toast));
+    if (t == NULL) {
+        return NULL;
+    }
+    t->ident = plume_dup_str(ident);
+    t->title = plume_utf8_to_wide(title != NULL && title[0] != '\0' ? title : "Plume");
+    t->body = plume_utf8_to_wide(body != NULL ? body : "");
+    if (t->ident == NULL || t->title == NULL || t->body == NULL) {
+        free(t->ident);
+        free(t->title);
+        free(t->body);
+        free(t);
+        return NULL;
+    }
+    HWND hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                                kToastClass, L"Plume", WS_POPUP | WS_BORDER, 0, 0, 360, 140,
+                                NULL, NULL, inst, NULL);
+    if (hwnd == NULL) {
+        free(t->ident);
+        free(t->title);
+        free(t->body);
+        free(t);
+        return NULL;
+    }
+    t->hwnd = hwnd;
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)t);
+    Toast **pp = &g_toasts;
+    while (*pp != NULL) {
+        pp = &(*pp)->next;
+    }
+    *pp = t;
+
+    UINT dpi = plume_toast_dpi(hwnd);
+    t->width = MulDiv(360, (int)dpi, 96);
+    t->height = MulDiv(140, (int)dpi, 96);
+    t->title_font = CreateFontW(-MulDiv(16, (int)dpi, 96), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    t->text_font = CreateFontW(-MulDiv(13, (int)dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                               DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    if (t->title_font == NULL || t->text_font == NULL) {
+        DestroyWindow(hwnd);
+        return NULL;
+    }
+
+    int m = MulDiv(14, (int)dpi, 96);
+    int title_h = MulDiv(22, (int)dpi, 96);
+    int body_h = MulDiv(42, (int)dpi, 96);
+    int btn_h = MulDiv(30, (int)dpi, 96);
+    int gap = MulDiv(8, (int)dpi, 96);
+    int bw_record = MulDiv(96, (int)dpi, 96);
+    int bw_ignore = MulDiv(76, (int)dpi, 96);
+    int bw_never = MulDiv(140, (int)dpi, 96);
+    int btn_w = t->width - 2 * m;
+    int total = bw_record + bw_ignore + bw_never + 2 * gap;
+    if (total > btn_w) {
+        int excess = total - btn_w;
+        if (bw_never > excess + 40) {
+            bw_never -= excess;
+        } else {
+            bw_record = (bw_record * btn_w) / total;
+            bw_ignore = (bw_ignore * btn_w) / total;
+            bw_never = btn_w - bw_record - bw_ignore - 2 * gap;
+        }
+        total = bw_record + bw_ignore + bw_never + 2 * gap;
+    }
+    int btn_x = t->width - m - total;
+    int btn_y = t->height - m - btn_h;
+    int field_w = t->width - 2 * m;
+
+    HWND title_ctrl = CreateWindowExW(0, L"STATIC", t->title,
+                                      WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_NOTIFY,
+                                      m, m, field_w, title_h, hwnd,
+                                      (HMENU)(INT_PTR)TOAST_STATIC_TITLE, inst, NULL);
+    HWND body_ctrl = CreateWindowExW(0, L"STATIC", t->body,
+                                     WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_NOTIFY,
+                                     m, m + title_h + 2, field_w, body_h, hwnd,
+                                     (HMENU)(INT_PTR)TOAST_STATIC_BODY, inst, NULL);
+    HWND record_ctrl = CreateWindowExW(0, L"BUTTON", L"Enregistrer", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                       btn_x, btn_y, bw_record, btn_h, hwnd,
+                                       (HMENU)(INT_PTR)TOAST_CMD_RECORD, inst, NULL);
+    HWND ignore_ctrl = CreateWindowExW(0, L"BUTTON", L"Ignorer", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                       btn_x + bw_record + gap, btn_y, bw_ignore, btn_h, hwnd,
+                                       (HMENU)(INT_PTR)TOAST_CMD_IGNORE, inst, NULL);
+    HWND never_ctrl = CreateWindowExW(0, L"BUTTON", L"Ne plus demander", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                      btn_x + bw_record + bw_ignore + 2 * gap, btn_y, bw_never, btn_h, hwnd,
+                                      (HMENU)(INT_PTR)TOAST_CMD_NEVER, inst, NULL);
+    if (title_ctrl == NULL || body_ctrl == NULL || record_ctrl == NULL || ignore_ctrl == NULL ||
+        never_ctrl == NULL) {
+        DestroyWindow(hwnd);
+        return NULL;
+    }
+    SendMessageW(title_ctrl, WM_SETFONT, (WPARAM)t->title_font, TRUE);
+    SendMessageW(body_ctrl, WM_SETFONT, (WPARAM)t->text_font, TRUE);
+    SendMessageW(record_ctrl, WM_SETFONT, (WPARAM)t->text_font, TRUE);
+    SendMessageW(ignore_ctrl, WM_SETFONT, (WPARAM)t->text_font, TRUE);
+    SendMessageW(never_ctrl, WM_SETFONT, (WPARAM)t->text_font, TRUE);
+
+    SetTimer(hwnd, TIMER_TOAST, 10000, NULL);
+    plume_toast_reposition();
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    UpdateWindow(hwnd);
+    return t;
+}
+
+static void plume_toast_destroy_ident(const char *ident) {
+    if (ident == NULL) {
+        return;
+    }
+    for (Toast *t = g_toasts; t != NULL; t = t->next) {
+        if (strcmp(t->ident, ident) == 0) {
+            DestroyWindow(t->hwnd);
+            return;
+        }
+    }
+}
+
+static void plume_toast_handle_message(ToastMsg *m) {
+    if (m == NULL) {
+        return;
+    }
+    const char *ident = m->ident != NULL ? m->ident : "";
+    if (m->kind == 0) {
+        plume_toast_destroy_ident(ident);
+        Toast *t = plume_toast_create(ident, m->title, m->body);
+        if (t == NULL) {
+            plume_show_balloon(ident, m->title, m->body);
+        }
+    } else if (m->kind == 1) {
+        plume_toast_destroy_ident(ident);
+    }
+    plume_toast_msg_free(m);
+}
+
+static void plume_toast_destroy_all(void) {
+    while (g_toasts != NULL) {
+        DestroyWindow(g_toasts->hwnd);
+    }
+}
+
+static BOOL plume_toast_post(int kind, const char *ident, const char *title, const char *body) {
+    if (g_tray_hwnd == NULL) {
+        return FALSE;
+    }
+    ToastMsg *m = (ToastMsg *)calloc(1u, sizeof(ToastMsg));
+    if (m == NULL) {
+        return FALSE;
+    }
+    m->kind = kind;
+    m->ident = plume_dup_str(ident);
+    m->title = plume_dup_str(title != NULL ? title : "Plume");
+    m->body = plume_dup_str(body != NULL ? body : "");
+    if (m->ident == NULL || m->title == NULL || m->body == NULL) {
+        plume_toast_msg_free(m);
+        return FALSE;
+    }
+    if (!PostMessageW(g_tray_hwnd, WM_PLUME_TOAST, 0, (LPARAM)m)) {
+        plume_toast_msg_free(m);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static void plume_show_menu(void) {
     BOOL recording = FALSE;
     char duration[64] = "";
@@ -654,6 +1095,9 @@ static LRESULT CALLBACK plume_tray_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 SetTimer(hwnd, TIMER_PIN, 60, NULL);
             }
             return 0;
+        case WM_PLUME_TOAST:
+            plume_toast_handle_message((ToastMsg *)lparam);
+            return 0;
         case WM_PLUME_CAPTURE: {
             if (wparam != 0) {
                 if (g_keyboard_hook == NULL) {
@@ -731,6 +1175,7 @@ static DWORD WINAPI plume_tray_thread(LPVOID param) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    plume_toast_destroy_all();
     if (g_taskbar != NULL) {
         g_taskbar->lpVtbl->Release(g_taskbar);
         g_taskbar = NULL;
@@ -899,7 +1344,14 @@ void plume_app_notifications_request(void) {
 }
 
 void plume_app_notify_meeting(const char *ident, const char *title, const char *body) {
-    plume_show_balloon(ident, title, body);
+    if (ident == NULL || ident[0] == '\0') {
+        return;
+    }
+    plume_locks();
+    plume_ensure_tray();
+    if (!plume_toast_post(0, ident, title, body)) {
+        plume_show_balloon(ident, title, body);
+    }
 }
 
 void plume_app_notify(const char *ident, const char *title, const char *body) {
@@ -907,7 +1359,13 @@ void plume_app_notify(const char *ident, const char *title, const char *body) {
 }
 
 void plume_app_notifications_clear(const char *ident) {
-    (void)ident;
+    if (ident == NULL || ident[0] == '\0') {
+        return;
+    }
+    if (g_tray_hwnd == NULL) {
+        return;
+    }
+    (void)plume_toast_post(1, ident, NULL, NULL);
 }
 
 int64_t plume_app_poll_action(char *out, uint64_t cap) {

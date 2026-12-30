@@ -149,6 +149,40 @@ premier lancement et non à l'installation. Un refus laisse l'état 1 et ne bloq
 fonctions. `native_notifications_status()` ne rend que l'état mémorisé ; `native_init()` et
 `native_notifications_refresh()` lancent la lecture asynchrone.
 
+### Notifications Windows
+
+Sous Windows, `plume_app_notify_meeting` crée une fenêtre popup native sans activation dans le
+processus principal (`pkg/app/win/app_native_win.c`), sur le fil de la barre des tâches qui pompe
+les messages. La classe `PlumeToastWnd` est enregistrée une seule fois ; la fenêtre utilise
+`WS_POPUP | WS_BORDER` et `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`, sans
+`SetForegroundWindow` ni `SW_SHOW` (seulement `SW_SHOWNOACTIVATE`). Elle mesure environ 360 × 140
+à l'échelle DPI (`GetDpiForWindow` quand il est disponible, sinon `LOGPIXELSX` de `GetDeviceCaps`)
+et se place en bas à droite de la zone de travail rendue par
+`SystemParametersInfo(SPI_GETWORKAREA, ...)`, les fenêtres simultanées s'empilant vers le haut.
+Le fond est sombre, le texte clair et la police Segoe UI.
+
+Elle porte deux contrôles `STATIC` (titre et corps) et trois boutons `BUTTON` « Enregistrer »
+(ID 1), « Ignorer » (ID 2) et « Ne plus demander » (ID 3). `WM_COMMAND` sur ces identifiants, le
+clic sur le titre ou le corps (`SS_NOTIFY`) et `WM_LBUTTONUP` poussent respectivement
+`notif:<ident>:record`, `notif:<ident>:ignore`, `notif:<ident>:never` ou `notif:<ident>:click`,
+puis détruisent la fenêtre. Une minuterie de 10 secondes (`WM_TIMER`) la ferme sans action. Une
+table associe chaque identifiant à sa fenêtre : un nouvel appel avec le même identifiant détruit
+l'ancienne fenêtre avant d'en créer une, et `plume_app_notifications_clear(ident)` détruit la
+fenêtre correspondante. Si `CreateWindowExW` échoue, l'appel retombe sur l'info-bulle
+`plume_show_balloon(ident, title, body)` ; `plume_app_notify` garde l'info-bulle actuelle.
+
+Tests manuels Windows à faire sur une machine Windows (non exécutés sur macOS) : déclencher une
+détection de réunion et vérifier la popup en bas à droite sans vol de focus, avec le titre, le
+corps et les trois boutons lisibles ; cliquer « Enregistrer », « Ignorer » puis « Ne plus
+demander » et vérifier l'action `notif:<ident>:...` correspondante et la fermeture de la popup ;
+cliquer sur le texte et vérifier `notif:<ident>:click` ; laisser la popup ouverte 10 secondes et
+vérifier sa fermeture sans action ; appeler deux fois `notify_meeting` avec le même identifiant et
+vérifier le remplacement, puis avec deux identifiants différents et vérifier l'empilement et
+`notifications_clear` ; vérifier le repli en info-bulle quand la création de fenêtre échoue. La
+compilation Windows réelle de `pkg/app/win/app_native_win.c` n'a pas été lancée sur macOS : seuls
+une analyse syntaxique C17 avec des en-têtes factices et un contrôle des symboles ont été faits,
+donc `./scripts/verify-windows.ps1` et ces tests restent à exécuter sur Windows.
+
 Le lancement à l'ouverture de session utilise `SMAppService.mainAppService` et demande une
 application signée dans un bundle `.app`. macOS peut placer le service en attente de confirmation
 dans les Réglages Système, ce que rend l'état 2. L'accessibilité sert au collage : l'application
