@@ -1,5 +1,4 @@
-// ui_win.c : raccourcis globaux, Échap, pastille, veille, sons, autorisations et panneaux
-// de réglages Windows.
+// ui_win.c : pastille, veille, sons, autorisations et panneaux de réglages Windows.
 #include "common.h"
 
 #include <shellapi.h>

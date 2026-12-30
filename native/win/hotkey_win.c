@@ -159,25 +159,23 @@ static LRESULT CALLBACK keyboard_hook_proc(int ncode, WPARAM wparam, LPARAM lpar
 
     ensure_lock();
     EnterCriticalSection(&g_lock);
-    if (k->vkCode == VK_ESCAPE && mods == 0 && !alt_down) {
-        if (g_esc_enabled || g_esc_consumed) {
-            if (keydown) {
-                if (!g_esc_consumed) {
-                    g_esc_consumed = true;
-                    emit_escape = true;
-                    escape_pressed = true;
-                }
-                consume = true;
-            } else if (g_esc_consumed) {
-                g_esc_consumed = false;
-                // Le relâchement reste consommé, mais aucun événement si le moniteur est inactif.
-                if (g_esc_enabled) {
-                    emit_escape = true;
-                    escape_pressed = false;
-                }
-                consume = true;
-            }
+    if (k->vkCode == VK_ESCAPE && !keydown && g_esc_consumed) {
+        g_esc_consumed = false;
+        // Le relâchement reste consommé même si un modificateur est apparu entre-temps,
+        // mais aucun événement si le moniteur est inactif.
+        if (g_esc_enabled) {
+            emit_escape = true;
+            escape_pressed = false;
         }
+        consume = true;
+    } else if (k->vkCode == VK_ESCAPE && keydown && mods == 0 && !alt_down &&
+               (g_esc_enabled || g_esc_consumed)) {
+        if (!g_esc_consumed) {
+            g_esc_consumed = true;
+            emit_escape = true;
+            escape_pressed = true;
+        }
+        consume = true;
     }
     if (!consume && !altgr) {
         uint32_t carbon = carbon_from_scan(k->scanCode, extended);
