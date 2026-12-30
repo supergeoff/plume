@@ -1448,9 +1448,7 @@ static void stopPlumeTapIfIdle(void) {
     if (!needed) stopPlumeTapNow();
 }
 
-static CGEventRef plumeTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef ev, void *refcon) {
-    (void)proxy;
-    (void)refcon;
+static CGEventRef plumeTapHandleEvent(CGEventType type, CGEventRef ev) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         [gTapLock lock];
         CFMachPortRef tap = gTap;
@@ -1515,7 +1513,9 @@ static CGEventRef plumeTapCallback(CGEventTapProxy proxy, CGEventType type, CGEv
     } else {
         if (keycode == 53 && gEscapePressed) {
             gEscapePressed = false;
-            emitEscapeUp = YES;
+            // Le relâchement reste consommé pour l'appui déjà consommé, mais aucun événement
+            // n'est émis si le moniteur a été désactivé entre-temps.
+            emitEscapeUp = gEscapeMonitor;
             consume = YES;
         } else {
             for (int i = 0; i < 2; i++) {
@@ -1539,6 +1539,14 @@ static CGEventRef plumeTapCallback(CGEventTapProxy proxy, CGEventType type, CGEv
         emitEvent(@"hotkey", @{@"slot": slot, @"phase": hotkeyPressed ? @"pressed" : @"released", @"repeat": @NO});
     }
     return consume ? NULL : ev;
+}
+
+static CGEventRef plumeTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef ev, void *refcon) {
+    (void)proxy;
+    (void)refcon;
+    @autoreleasepool {
+        return plumeTapHandleEvent(type, ev);
+    }
 }
 
 static void plumeTapThreadMain(void) {
