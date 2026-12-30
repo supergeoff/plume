@@ -155,12 +155,12 @@ pub fn retention(s: Settings) -> core.Retention {
     core.retention_from_days(s.retention_days)
 }
 
-pub fn clean_prompt_effective(s: Settings) -> str {
+priv fn clean_prompt_effective(s: Settings) -> str {
     let p = s.clean_prompt.trim()
     if p.is_empty() { core.default_clean_prompt() } else { s.clean_prompt }
 }
 
-pub fn summary_prompt_effective(s: Settings) -> str {
+priv fn summary_prompt_effective(s: Settings) -> str {
     let p = s.summary_prompt.trim()
     if p.is_empty() { core.default_summary_prompt() } else { s.summary_prompt }
 }
