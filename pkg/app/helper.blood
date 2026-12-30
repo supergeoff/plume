@@ -208,6 +208,16 @@ pub fn req_escape_monitor(id: u64, enabled: bool) -> str {
     "${req_head(id, "escape.monitor")},\"enabled\":${if enabled { "true" } else { "false" }}}"
 }
 
+pub fn req_target_capture(id: u64) -> str {
+    "${req_head(id, "target.capture")}}"
+}
+
+pub fn req_paste_text_target(id: u64, text: str, target: str, restore: bool) -> str {
+    let t = target.trim()
+    let target_part = if t.is_empty() { "" } else { ",\"target\":${t}" }
+    "${req_head(id, "paste.text")},\"text\":${jstr(text)}${target_part},\"restore\":${if restore { "true" } else { "false" }}}"
+}
+
 pub fn req_paste_text(id: u64, text: str) -> str {
     "${req_head(id, "paste.text")},\"text\":${jstr(text)}}"
 }
@@ -309,6 +319,98 @@ pub fn resp_bool(line: str, key: str) -> bool {
         }
         .None => false
     }
+}
+
+fn is_json_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+/// Valeur JSON brute d'une clé de premier niveau (`""` si absente ou JSON invalide).
+pub fn resp_raw_value(line: str, key: str) -> str {
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(line)?) } catch { std.json.Bad { .. } => .None }
+    let valid = match parsed {
+        .Some(_) => true
+        .None => false
+    }
+    if !valid { return "" }
+    let n = line.len()
+    let i = 0u64
+    while i < n && is_json_ws(line.byte(i)) { i += 1u64 }
+    if i >= n || line.byte(i) != 123u8 { return "" }
+    i += 1u64
+    while i < n {
+        while i < n && (is_json_ws(line.byte(i)) || line.byte(i) == 44u8) { i += 1u64 }
+        if i >= n || line.byte(i) == 125u8 { return "" }
+        if line.byte(i) != 34u8 { return "" }
+        i += 1u64
+        let key_start = i
+        let key_closed = false
+        while i < n && !key_closed {
+            let b = line.byte(i)
+            if b == 92u8 {
+                i += 2u64
+            } else if b == 34u8 {
+                key_closed = true
+            } else {
+                i += 1u64
+            }
+        }
+        if !key_closed || i > n { return "" }
+        let raw_key = line[key_start..i]
+        i += 1u64
+        while i < n && is_json_ws(line.byte(i)) { i += 1u64 }
+        if i >= n || line.byte(i) != 58u8 { return "" }
+        i += 1u64
+        while i < n && is_json_ws(line.byte(i)) { i += 1u64 }
+        if i >= n { return "" }
+        let val_start = i
+        let first = line.byte(i)
+        if first == 123u8 || first == 91u8 {
+            let depth = 0u64
+            let in_str = false
+            let done = false
+            while i < n && !done {
+                let b = line.byte(i)
+                if in_str {
+                    if b == 92u8 {
+                        i += 1u64
+                    } else if b == 34u8 {
+                        in_str = false
+                    }
+                } else if b == 34u8 {
+                    in_str = true
+                } else if b == 123u8 || b == 91u8 {
+                    depth += 1u64
+                } else if b == 125u8 || b == 93u8 {
+                    depth -= 1u64
+                    if depth == 0u64 { done = true }
+                }
+                i += 1u64
+            }
+            if !done { return "" }
+            if raw_key == key { return line[val_start..i].clone() }
+        } else if first == 34u8 {
+            i += 1u64
+            let done = false
+            while i < n && !done {
+                let b = line.byte(i)
+                if b == 92u8 {
+                    i += 1u64
+                } else if b == 34u8 {
+                    done = true
+                }
+                i += 1u64
+            }
+            if !done { return "" }
+            if raw_key == key { return line[val_start..i].clone() }
+        } else {
+            while i < n && !is_json_ws(line.byte(i)) && line.byte(i) != 44u8 && line.byte(i) != 125u8 && line.byte(i) != 93u8 {
+                i += 1u64
+            }
+            if raw_key == key { return line[val_start..i].clone() }
+        }
+    }
+    ""
 }
 
 // --- Cycle de vie du processus helper ---
@@ -460,6 +562,22 @@ test "helper base64 et requêtes JSON" {
     let pill = req_pill_update(9u64, 1.5f32, 4200u64, "Enregistrement")
     assert pill.contains("\"level\":1")
     assert pill.contains("\"duration_ms\":4200")
+    assert req_target_capture(8u64) == "{\"id\":8,\"cmd\":\"target.capture\"}"
+    let pt = req_paste_text_target(9u64, "Bonjour", "{\"platform\":\"mac\",\"pid\":3}", true)
+    assert pt.contains("\"target\":{\"platform\":\"mac\",\"pid\":3}")
+    assert pt.contains("\"restore\":true")
+    let pt_false = req_paste_text_target(9u64, "Bonjour", "{\"platform\":\"mac\",\"pid\":3}", false)
+    assert pt_false.contains("\"restore\":false")
+    let pt_empty = req_paste_text_target(9u64, "Bonjour", "", true)
+    assert !pt_empty.contains("\"target\"")
+    assert pt_empty.contains("\"restore\"")
+    assert req_paste_text(10u64, "x") == "{\"id\":10,\"cmd\":\"paste.text\",\"text\":\"x\"}"
+    assert resp_raw_value("{\"ok\":true,\"target\":{\"platform\":\"mac\",\"pid\":3}}", "target") == "{\"platform\":\"mac\",\"pid\":3}"
+    assert resp_raw_value("{\"ok\":true}", "target") == ""
+    assert resp_raw_value("{\"ok\":true,\"note\":\"a b\"}", "note") == "\"a b\""
+    assert resp_raw_value("{\"n\":3}", "n") == "3"
+    assert resp_raw_value("{\"a\":{\"target\":1}}", "target") == ""
+    assert resp_raw_value("{\"target\":", "target") == ""
 }
 
 test "helper parse_resp et extraction" {
