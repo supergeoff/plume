@@ -417,25 +417,54 @@ test "actions essai non consomme reprogramme sans etre perdu" {
         let td = std.test.TempDir.with_prefix("plume-retries-keep")?
         defer td.close_quiet()
         let s = app_test_state(td.path())
-        add_retry(mut s, "meeting_send", 5u64, 1u64, 1000u64, 0u64)
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion à envoyer"
+            created_at: 1000u64
+            status: "recorded"
+        })
+        add_retry(mut s, "meeting_send", mid, 1u64, 1000u64, 0u64)
         process_retries(mut s, 1000u64)
-        assert has_retry(s, "meeting_send", 5u64, 1u64)
+        assert has_retry(s, "meeting_send", mid, 1u64)
         assert s.retries[0].at_ms == 6000u64
         let rows = load_retries(s.db)
         assert rows.len() == 1u64 && rows[0].at_ms == 6000u64
 
-        add_retry(mut s, "meeting_resume", 99u64, 0u64, 1000u64, 0u64)
-        let item = RetryItem { kind: "meeting_resume", id: 99u64, part: 0u64, at_ms: 1000u64, attempt: 0u64 }
+        let resume_id = insert_meeting(s.db, Meeting {
+            title: "Réunion à reprendre"
+            created_at: 1000u64
+            status: "transcribing"
+            audio_dir: std.path.join(s.data_dir, "resume")
+        })
+        assert upsert_part(s.db, PartRow { meeting_id: resume_id, part: 1u64, status: "pending" })
+        add_retry(mut s, "meeting_resume", resume_id, 0u64, 1000u64, 0u64)
+        let item = RetryItem { kind: "meeting_resume", id: resume_id, part: 0u64, at_ms: 1000u64, attempt: 0u64 }
         assert !run_retry(mut s, item, 1000u64)
         process_retries(mut s, 1000u64)
-        assert has_retry(s, "meeting_resume", 99u64, 0u64)
+        assert has_retry(s, "meeting_resume", resume_id, 0u64)
         let at = 0u64
         for i in 0..s.retries.len() {
-            if s.retries[i].kind == "meeting_resume" && s.retries[i].id == 99u64 {
+            if s.retries[i].kind == "meeting_resume" && s.retries[i].id == resume_id {
                 at = s.retries[i].at_ms
             }
         }
         assert at == 6000u64
+    }
+}
+
+test "actions essai orphelin abandonne sans reprogrammation" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-retries-orphan")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        add_retry(mut s, "dict_send", 777u64, 0u64, 1000u64, 0u64)
+        add_retry(mut s, "meeting_resume", 778u64, 0u64, 1000u64, 0u64)
+        add_retry(mut s, "summary", 779u64, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert !has_retry(s, "dict_send", 777u64, 0u64)
+        assert !has_retry(s, "meeting_resume", 778u64, 0u64)
+        assert !has_retry(s, "summary", 779u64, 0u64)
+        assert s.retries.len() == 0u64
+        assert load_retries(s.db).len() == 0u64
     }
 }
 

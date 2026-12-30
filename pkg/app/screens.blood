@@ -101,6 +101,10 @@ fn crumb_bar(mut v: ui.View<Msg>, title: str, th: ui.tokens.Theme, body: |mut ui
     })
 }
 
+fn status_tone_of(tone: u64) -> Tone {
+    if tone == 1u64 { Tone.Ok } else if tone == 2u64 { Tone.Danger } else { Tone.Neutral }
+}
+
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) needs { std.sys.Clock } {
     let th = theme_of(s.dark)
     let p = pal(th)
@@ -115,6 +119,11 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) needs { std.sys.Clock } {
                 text_line(mut v, "title", title_label, ui.Font.sized(tokens.TYPE_CONTROL_SM_SIZE, ui.FACE_SEMIBOLD), p.foreground)
             })
             list_divider(mut v, "title-div", th)
+            if !s.status_line.is_empty() {
+                v.row("status-zone", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(tokens.SPACE_24, tokens.SPACE_8) }, |mut v| {
+                    notice(mut v, "status", s.status_line, status_tone_of(s.status_tone), th)
+                })
+            }
             v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
                 if s.screen is Screen.Onboarding {
                     draw_onboarding(s, mut v, th)
@@ -178,6 +187,9 @@ fn draw_hotkey_capture(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
         text_line(mut v, "htitle", core.hotkey_capture_title(slot), modal_title_font(), p.foreground)
         text_wrapped(mut v, "hdetail", hotkey_capture_detail(), small_font(), p.muted_foreground)
         text_line(mut v, "hcurrent", "Actuel : ${shortcut_label(current_key, current_mods)}", caption_font(), p.muted_foreground)
+        if !s.status_line.is_empty() {
+            notice(mut v, "hstatus", s.status_line, status_tone_of(s.status_tone), th)
+        }
         v.row("hactions", ui.Box { w: .Fill, justify: .End, gap: tokens.SPACE_10 }, |mut v| {
             button(mut v, "cancel", "Annuler", ButtonKind.Secondary, th, action_msg("hotkey:cancel"))
         })

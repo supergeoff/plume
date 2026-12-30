@@ -1832,6 +1832,21 @@ pub fn load_retries_into(mut s: AppState) needs { std.sys.Fs } {
     s.retries = load_retries(s.db)
 }
 
+fn retry_target_exists(s: AppState, kind: str, id: u64) -> bool needs { std.sys.Fs } {
+    if kind == "dict_send" || kind == "dict_retranscribe" || kind == "dict_clean_resume" {
+        return match get_dictation(s.db, id) {
+            .Some(_) => true
+            .None => false
+        }
+    } else if kind == "meeting_send" || kind == "meeting_poll" || kind == "meeting_resume" || kind == "meeting_finalize" || kind == "summary" || kind == "export" {
+        return match get_meeting(s.db, id) {
+            .Some(_) => true
+            .None => false
+        }
+    }
+    true
+}
+
 fn process_retries(mut s: AppState, now: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
     let due: Vec<RetryItem> = []
     for i in 0..s.retries.len() {
@@ -1843,6 +1858,10 @@ fn process_retries(mut s: AppState, now: u64) needs { std.sys.Clock, std.sys.Fs,
         let current = match retry_due_now(s, item.kind, item.id, item.part, now) {
             .Some(x) => x
             .None => { continue }
+        }
+        if !retry_target_exists(s, current.kind, current.id) {
+            drop_retry(mut s, current.kind, current.id, current.part)
+            continue
         }
         let attempt = current.attempt
         let consumed = run_retry(mut s, current, now)
