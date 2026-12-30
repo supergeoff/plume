@@ -1,0 +1,1008 @@
+/// Modèle n° 1 : dictées et micro.
+///
+/// Le modèle décrit deux dictées, une réunion, les micros que le helper tient ouverts et les
+/// réponses encore attendues. Il existe en deux versions, choisies par `DicDefauts` :
+///
+/// - aucun défaut : le comportement voulu, dont l'exploration prouve les règles ;
+/// - tous les défauts constatés : le code actuel, comparé au vrai `AppState` par `conform`.
+///
+/// Une preuve du comportement voulu ne dit donc rien du code tant qu'un défaut reste ouvert.
+///
+/// Laissés de côté : le son, le texte, le nettoyage du texte, la copie sans collage, la mise en
+/// veille, la suppression d'une dictée (modèle n° 3) et les durées, réduites à « pas encore » ou
+/// « expiré ».
+namespace app
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum DicEtape { Vide, Ecoute, Arret, Envoi, Attente, Collage, Finie, Echouee, Annulee, Perdue }
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum DicAudio { Aucun, Garde, Efface }
+
+/// Ce que Plume croit faire : repos, enregistrement, transcription ou message.
+@derive(Eq, Ord, Hash, Copy)
+priv enum DicVue { Repos, Ecoute, Transcription, Message }
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct Dic {
+    priv etape: DicEtape
+    /// La réponse de démarrage du micro n'est pas encore arrivée.
+    priv demarre: bool
+    /// Le helper tient vraiment ce micro ouvert.
+    priv micro: bool
+    /// Un appui de l'utilisateur est à l'origine de cette session.
+    priv geste: bool
+    priv audio: DicAudio
+    /// Le résultat n'est plus attendu tout de suite : il va dans l'historique, sans collage.
+    priv tard: bool
+    /// L'utilisateur a pressé Échap.
+    priv echap: bool
+    priv collages: u8
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct DicEtat {
+    priv d0: Dic
+    priv d1: Dic
+    priv vue: DicVue
+    /// La dictée que Plume suit au premier plan.
+    priv suivie: u8
+    /// Le helper intercepte la touche Échap.
+    priv garde_echap: bool
+    priv helper: bool
+    priv reunion: bool
+    priv reunion_micro: bool
+    /// Touche tenue, en mode « maintenir » seulement.
+    priv touche: bool
+    /// La pastille est à l'écran, et son message doit s'effacer tout seul.
+    priv pastille: bool
+    priv minuteur: bool
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum DicAct {
+    Appui, Relache, Echap, Expire, HelperArret, Redemarre, ReunionDebut, ReunionFin
+    MicroOk(u8), MicroRefus(u8), ArretOk(u8), TexteOk(u8), Refus(u8), Panne(u8), Essai(u8), CollageOk(u8)
+}
+
+@derive(Copy)
+priv struct DicDefauts {
+    /// Un refus en arrière-plan remet Plume au repos, même si une autre dictée enregistre.
+    priv refus_efface_vue: bool = false
+    /// Un texte arrivé tard remet Plume au repos de la même façon.
+    priv tardif_efface_vue: bool = false
+    /// La réponse de collage d'une dictée remplace l'état de la suivante.
+    priv collage_efface_vue: bool = false
+    /// La réponse d'arrêt d'une dictée sans micro remplace l'état de la suivante.
+    priv arret_efface_vue: bool = false
+    /// L'annulation n'est écrite qu'à la réponse d'arrêt : un redémarrage l'oublie.
+    priv annulation_oubliee: bool = false
+    /// L'arrêt du helper n'est pas remarqué.
+    priv arret_ignore: bool = false
+    /// La réponse de démarrage intercepte Échap même après le relâchement.
+    priv echap_rearme: bool = false
+    // Fautes inventées, absentes du code : elles éprouvent les règles que rien ne casse.
+    priv arret_sans_session: bool = false
+    priv reprise_ouvre_micro: bool = false
+    priv annulation_envoie: bool = false
+    priv annulation_efface_audio: bool = false
+    priv tardif_colle: bool = false
+    priv colle_deux_fois: bool = false
+}
+
+/// Les défauts constatés dans le code actuel.
+priv const DIC_CODE: DicDefauts = DicDefauts {
+    refus_efface_vue: true, tardif_efface_vue: true, collage_efface_vue: true, arret_efface_vue: true
+    annulation_oubliee: true, arret_ignore: true, echap_rearme: true
+}
+
+@derive(Copy)
+priv struct DicModele {
+    /// Mode « maintenir » au lieu de « appuyer puis appuyer ».
+    priv maintenir: bool = false
+    priv avec_reunion: bool = true
+    /// Nombre de dictées, une ou deux.
+    priv dictees: u8 = 2u8
+    /// Faux pour parcourir tous les états du code actuel sans s'arrêter à la première règle cassée.
+    priv regles: bool = true
+    priv defauts: DicDefauts = DicDefauts {}
+}
+
+priv const DIC_VIDE: Dic = Dic { etape: .Vide, demarre: false, micro: false, geste: false, audio: .Aucun, tard: false, echap: false, collages: 0u8 }
+
+priv fn dic_debut() -> DicEtat {
+    DicEtat { d0: DIC_VIDE, d1: DIC_VIDE, vue: .Repos, suivie: 0u8, garde_echap: false, helper: true, reunion: false, reunion_micro: false, touche: false, pastille: false, minuteur: false }
+}
+
+priv fn dic_lire(s: DicEtat, k: u8) -> Dic { if k == 0u8 { s.d0 } else { s.d1 } }
+
+priv fn dic_ecrire(s: DicEtat, k: u8, d: Dic) -> DicEtat {
+    if k == 0u8 { DicEtat { d0: d, ..s } } else { DicEtat { d1: d, ..s } }
+}
+
+/// La dictée `k` annonce une nouvelle vue. Seule la dictée suivie en a le droit, sauf défaut.
+priv fn dic_montrer(s: DicEtat, k: u8, vue: DicVue, force: bool) -> DicEtat {
+    if force || s.suivie == k { DicEtat { vue: vue, ..s } } else { s }
+}
+
+/// Un message de la dictée `k` s'affiche, et s'effacera plus tard.
+priv fn dic_message(s: DicEtat, k: u8, force: bool) -> DicEtat {
+    if force || s.suivie == k { DicEtat { vue: .Message, minuteur: true, ..s } } else { s }
+}
+
+priv fn dic_cacher(s: DicEtat) -> DicEtat { DicEtat { pastille: false, minuteur: false, ..s } }
+
+/// Fin d'une session de micro. Sans identifiant de session, le helper les arrêterait toutes.
+priv fn dic_fermer(m: DicModele, s: DicEtat, k: u8) -> DicEtat {
+    let n = dic_ecrire(s, k, Dic { micro: false, geste: false, ..dic_lire(s, k) })
+    if m.defauts.arret_sans_session { n.reunion_micro = false }
+    n
+}
+
+/// Ce que devient une dictée quand Plume repart de sa base : rien n'écoute, rien ne se colle.
+priv fn dic_reprendre(m: DicModele, d: Dic) -> Dic {
+    let n = Dic { demarre: false, micro: false, geste: false, ..d }
+    match d.etape {
+        .Ecoute | .Arret => {
+            if d.etape is .Arret && d.audio is .Aucun && !d.demarre {
+                // Le micro avait été refusé : l'échec est déjà écrit.
+                n.etape = .Echouee
+            } else if d.audio is .Aucun || (d.echap && !m.defauts.annulation_oubliee) {
+                n.etape = .Annulee
+            } else {
+                n.etape = .Attente
+                n.tard = true
+            }
+        }
+        .Envoi => { n.etape = .Attente; n.tard = true }
+        .Collage => { n.etape = .Finie }
+        _ => {}
+    }
+    n
+}
+
+priv fn dic_repartir(m: DicModele, s: DicEtat) -> DicEtat {
+    let n = DicEtat { d0: dic_reprendre(m, s.d0), d1: dic_reprendre(m, s.d1), ..dic_debut() }
+    if m.defauts.reprise_ouvre_micro && s.d0.micro && s.vue is .Ecoute {
+        n.d0 = Dic { etape: .Ecoute, micro: true, tard: false, ..n.d0 }
+        n.vue = .Ecoute
+    }
+    n
+}
+
+priv fn dic_appui(m: DicModele, s: DicEtat) -> Option<DicEtat> {
+    if m.maintenir && s.touche { return .None }
+    let n = DicEtat { touche: m.maintenir, ..s }
+    match s.vue {
+        .Transcription => { return if m.maintenir { .Some(n) } else { .None } }
+        .Ecoute => { return if m.maintenir { .Some(n) } else { .Some(dic_arreter(n, false)) } }
+        .Repos | .Message => {}
+    }
+    let k = if s.d0.etape is .Vide { 0u8 } else { 1u8 }
+    if k >= m.dictees || !(dic_lire(s, k).etape is .Vide) { return .None }
+    n = dic_ecrire(n, k, Dic { etape: .Ecoute, demarre: true, geste: true, ..DIC_VIDE })
+    n.vue = .Ecoute
+    n.suivie = k
+    .Some(n)
+}
+
+priv fn dic_arreter(s: DicEtat, echap: bool) -> DicEtat {
+    let n = dic_ecrire(s, s.suivie, Dic { etape: .Arret, echap: echap, ..dic_lire(s, s.suivie) })
+    n.vue = .Transcription
+    n.garde_echap = false
+    n
+}
+
+/// Réponses du helper et du serveur pour la dictée `k`.
+priv fn dic_reponse(m: DicModele, s: DicEtat, a: DicAct, k: u8) -> Option<DicEtat> {
+    let d = dic_lire(s, k)
+    let f = m.defauts
+    let n = s
+    match a {
+        .MicroOk(_) => {
+            if !s.helper || !d.demarre { return .None }
+            n = dic_ecrire(s, k, Dic { demarre: false, micro: true, audio: .Garde, ..d })
+            if f.echap_rearme || (s.vue is .Ecoute && s.suivie == k) { n.garde_echap = true }
+            n.pastille = true
+            n.minuteur = false
+        }
+        .MicroRefus(_) => {
+            if !s.helper || !d.demarre { return .None }
+            n = dic_ecrire(s, k, Dic { etape: if d.etape is .Arret { .Arret } else { .Echouee }, demarre: false, geste: false, ..d })
+            n = dic_cacher(dic_montrer(n, k, .Repos, false))
+            n.garde_echap = false
+        }
+        .ArretOk(_) => {
+            if !s.helper || !(d.etape is .Arret) || d.demarre { return .None }
+            n = dic_fermer(m, s, k)
+            let muet = d.audio is .Aucun
+            let suite = dic_lire(n, k)
+            if d.echap && !f.annulation_envoie {
+                suite.etape = .Annulee
+                if f.annulation_efface_audio { suite.audio = .Efface }
+            } else {
+                suite.etape = if muet { .Echouee } else { .Envoi }
+            }
+            n = dic_ecrire(n, k, suite)
+            n = dic_montrer(n, k, if suite.etape is .Envoi { .Transcription } else { .Repos }, f.arret_efface_vue)
+            if !(suite.etape is .Envoi) && (f.arret_efface_vue || s.suivie == k) { n = dic_cacher(n) }
+            if muet && (f.arret_efface_vue || s.suivie == k) { n.garde_echap = false }
+        }
+        .TexteOk(_) => {
+            if !s.helper || !(d.etape is .Envoi) { return .None }
+            if d.tard && !f.tardif_colle {
+                n = dic_ecrire(s, k, Dic { etape: .Finie, tard: false, ..d })
+                if f.tardif_efface_vue { n = dic_cacher(DicEtat { vue: .Repos, ..n }) }
+            } else {
+                n = dic_ecrire(s, k, Dic { etape: .Collage, collages: d.collages + 1u8, ..d })
+                n = dic_message(n, k, false)
+            }
+        }
+        .Refus(_) => {
+            if !s.helper || !(d.etape is .Envoi) { return .None }
+            n = dic_ecrire(s, k, Dic { etape: .Echouee, tard: false, ..d })
+            if !d.tard {
+                n = dic_message(n, k, false)
+                n.pastille = true
+                n.garde_echap = false
+            } else if f.refus_efface_vue {
+                n = dic_cacher(DicEtat { vue: .Repos, garde_echap: false, ..n })
+            }
+        }
+        .Panne(_) => {
+            if !s.helper || !(d.etape is .Envoi) { return .None }
+            n = dic_ecrire(s, k, Dic { etape: .Attente, tard: true, ..d })
+            if !d.tard { n = dic_message(n, k, false) }
+        }
+        .Essai(_) => {
+            if !s.helper || !(d.etape is .Attente) { return .None }
+            n = dic_ecrire(s, k, Dic { etape: .Envoi, ..d })
+        }
+        .CollageOk(_) => {
+            if !s.helper || !(d.etape is .Collage) { return .None }
+            if f.colle_deux_fois && d.collages < 2u8 {
+                n = dic_ecrire(s, k, Dic { collages: d.collages + 1u8, ..d })
+            } else {
+                n = dic_ecrire(s, k, Dic { etape: .Finie, ..d })
+            }
+            n = dic_message(n, k, f.collage_efface_vue)
+            if f.collage_efface_vue || s.suivie == k { n.pastille = true }
+        }
+        _ => { return .None }
+    }
+    .Some(n)
+}
+
+priv fn dic_pas(m: DicModele, s: DicEtat, a: DicAct) -> Option<DicEtat> {
+    let n = s
+    match a {
+        .Appui => { return dic_appui(m, s) }
+        .Relache => {
+            if !s.touche { return .None }
+            n.touche = false
+            if s.vue is .Ecoute { n = dic_arreter(n, false) }
+        }
+        .Echap => {
+            if !s.helper || !s.garde_echap || !(s.vue is .Ecoute) { return .None }
+            n = dic_arreter(s, true)
+        }
+        .Expire => {
+            if !(s.vue is .Message) || !s.pastille || !s.minuteur { return .None }
+            n = dic_cacher(DicEtat { vue: .Repos, ..s })
+        }
+        .HelperArret => {
+            if !s.helper { return .None }
+            if m.defauts.arret_ignore {
+                n.helper = false
+                n.garde_echap = false
+                n.reunion_micro = false
+                n.d0 = Dic { micro: false, geste: false, ..s.d0 }
+                n.d1 = Dic { micro: false, geste: false, ..s.d1 }
+            } else {
+                n = dic_repartir(m, s)
+            }
+        }
+        .Redemarre => { n = dic_repartir(m, s) }
+        .ReunionDebut => {
+            if !m.avec_reunion || !s.helper || s.reunion { return .None }
+            n.reunion = true
+            n.reunion_micro = true
+        }
+        .ReunionFin => {
+            if !s.helper || !s.reunion { return .None }
+            n.reunion = false
+            n.reunion_micro = false
+        }
+        .MicroOk(k) | .MicroRefus(k) | .ArretOk(k) | .TexteOk(k) | .Refus(k) | .Panne(k) | .Essai(k) | .CollageOk(k) => { return dic_reponse(m, s, a, k) }
+    }
+    .Some(n)
+}
+
+priv fn dic_casse(regle: str, quoi: str) -> verify.FailureId { verify.FailureId.invariant(regle, verify.FailureKind.Custom(quoi.clone())) }
+
+/// Règles propres à une dictée.
+priv fn dic_verifier(s: DicEtat, k: u8, mut casse: Vec<verify.FailureId>) {
+    let d = dic_lire(s, k)
+    let arret_demande = d.etape is .Arret
+    if d.micro && !arret_demande && !(s.vue is .Ecoute && s.suivie == k) { casse.push(dic_casse("1.1", "micro ouvert et oublié")) }
+    if d.micro && !d.geste { casse.push(dic_casse("1.2", "micro ouvert sans geste")) }
+    if d.echap && !(d.etape is .Arret | .Annulee) { casse.push(dic_casse("1.4", "dictée annulée puis envoyée")) }
+    if d.echap && d.audio is .Efface { casse.push(dic_casse("1.4", "audio annulé perdu")) }
+    if d.tard && d.etape is .Collage { casse.push(dic_casse("1.5", "texte tardif collé")) }
+    if d.collages > 1u8 { casse.push(dic_casse("1.5", "texte collé deux fois")) }
+}
+
+impl verify.Model<DicEtat, DicAct> for DicModele {
+    fn init(_m: Self, mut inits: Vec<DicEtat>) { inits.push(dic_debut()) }
+    fn actions(m: Self, s: DicEtat, mut out: Vec<DicAct>) {
+        let seules: [DicAct; 8] = [.Appui, .Relache, .Echap, .Expire, .HelperArret, .Redemarre, .ReunionDebut, .ReunionFin]
+        for i in 0..8 { if dic_pas(m, s, seules[i]) is .Some(_) { out.push(seules[i]) } }
+        for k in 0u8..m.dictees {
+            let reponses: [DicAct; 8] = [.MicroOk(k), .MicroRefus(k), .ArretOk(k), .TexteOk(k), .Refus(k), .Panne(k), .Essai(k), .CollageOk(k)]
+            for i in 0..8 { if dic_pas(m, s, reponses[i]) is .Some(_) { out.push(reponses[i]) } }
+        }
+    }
+    fn step(m: Self, s: DicEtat, a: DicAct) -> Option<DicEtat> { dic_pas(m, s, a) }
+    fn check(m: Self, s: DicEtat, mut broken: Vec<verify.FailureId>) {
+        if !m.regles { return }
+        dic_verifier(s, 0u8, mut broken)
+        dic_verifier(s, 1u8, mut broken)
+        if s.reunion_micro && !s.reunion { broken.push(dic_casse("1.1", "micro de réunion oublié")) }
+        if s.reunion && s.helper && !s.reunion_micro { broken.push(dic_casse("1.3", "réunion coupée par une dictée")) }
+        let d = dic_lire(s, s.suivie)
+        let suite = s.helper && (d.etape is .Arret || (d.etape is .Envoi && !d.tard))
+        if s.vue is .Transcription && !suite { broken.push(dic_casse("1.6", "transcription sans suite")) }
+        if s.garde_echap && !(s.vue is .Ecoute) { broken.push(dic_casse("1.7", "Échap intercepté hors enregistrement")) }
+    }
+}
+
+impl verify.Named<DicAct> for DicModele {
+    fn action_name(_m: Self, a: DicAct) -> str {
+        match a {
+            .Appui => "appui", .Relache => "relâchement", .Echap => "Échap", .Expire => "message expiré"
+            .HelperArret => "arrêt du helper", .Redemarre => "redémarrage"
+            .ReunionDebut => "réunion démarrée", .ReunionFin => "réunion arrêtée"
+            .MicroOk(k) => "micro ouvert ${k}", .MicroRefus(k) => "micro refusé ${k}", .ArretOk(k) => "micro fermé ${k}"
+            .TexteOk(k) => "texte reçu ${k}", .Refus(k) => "refus du serveur ${k}", .Panne(k) => "panne ${k}"
+            .Essai(k) => "nouvel essai ${k}", .CollageOk(k) => "collage fait ${k}"
+        }
+    }
+}
+
+priv fn dic_spec(m: DicModele) -> verify.Spec<DicModele, DicEtat, DicAct, verify.Exact<DicModele, DicEtat>> { verify.spec<DicModele, DicEtat, DicAct>(m) }
+
+priv fn dic_mutant(nom: str, m: DicModele, regle: str, quoi: str) -> verify.BreakVerdict {
+    let preuve = dic_spec(m).try_explore(.{ name: "dictees" }).verdict
+    verify.breaks(nom, preuve, op: .Some(regle.clone()), kind: .Some(verify.FailureKind.Custom(quoi.clone())))
+}
+
+/// Situations que le comportement voulu doit atteindre : sans elles, une règle tiendrait à vide.
+priv fn dic_situations(space: verify.Space<DicEtat, DicAct, verify.Exact<DicModele, DicEtat>>) -> verify.ReachTracker {
+    let vu = verify.ReachTracker.new()
+    for i in 0..space.states_len() {
+        if space.get_cloned(i) is .Some(s) {
+            vu.sometimes("une dictée enregistre pendant qu'une autre attend", s.d1.micro && s.d0.etape is .Attente)
+            vu.sometimes("une dictée enregistre pendant l'envoi tardif d'une autre", s.d1.micro && s.d0.etape is .Envoi)
+            vu.sometimes("une dictée enregistre pendant le collage d'une autre", s.d1.micro && s.d0.etape is .Collage)
+            vu.sometimes("dictée et réunion enregistrent ensemble", s.d0.micro && s.reunion_micro)
+            vu.sometimes("une dictée finit, la réunion continue", s.d0.etape is .Finie && s.reunion_micro)
+            vu.sometimes("dictée annulée, audio gardé", s.d0.etape is .Annulee && s.d0.echap && s.d0.audio is .Garde)
+            vu.sometimes("texte tardif rangé sans collage", s.d0.etape is .Finie && s.d0.collages == 0u8)
+            vu.sometimes("texte collé une fois", s.d0.etape is .Finie && s.d0.collages == 1u8)
+            vu.sometimes("arrêt demandé avant l'ouverture du micro", s.d0.etape is .Arret && s.d0.demarre)
+            vu.sometimes("nouvelle dictée avant la réponse d'arrêt de la précédente", s.d1.micro && s.d0.etape is .Arret)
+            vu.sometimes("Échap intercepté", s.garde_echap)
+        }
+    }
+    vu
+}
+
+test "modele dictees : le comportement voulu respecte les regles" {
+    provide { std.sys.Host } {
+        for maintenir in [false, true] {
+            let trouve = dic_spec(DicModele { maintenir }).try_explore(.{ name: "dictees" })
+            trouve.verdict.assert_proved()
+            dic_situations(trouve.space).assert_all()
+            std.sys.Stdio.eprintln("modele 1, maintenir=${maintenir} : ${trouve.space.states_len()} états, ${trouve.space.generated_edges()} transitions")
+        }
+    }
+}
+
+test "modele dictees : retrouve seul chaque defaut du code" {
+    let d = DicDefauts {}
+    verify.assert_all_break([
+        dic_mutant("refus en arrière-plan", DicModele { defauts: DicDefauts { refus_efface_vue: true, ..d } }, "1.1", "micro ouvert et oublié")
+        dic_mutant("refus en arrière-plan, maintenir", DicModele { maintenir: true, defauts: DicDefauts { refus_efface_vue: true, ..d } }, "1.1", "micro ouvert et oublié")
+        dic_mutant("texte tardif", DicModele { defauts: DicDefauts { tardif_efface_vue: true, ..d } }, "1.1", "micro ouvert et oublié")
+        dic_mutant("collage de la précédente", DicModele { defauts: DicDefauts { collage_efface_vue: true, ..d } }, "1.1", "micro ouvert et oublié")
+        dic_mutant("arrêt de la précédente", DicModele { defauts: DicDefauts { arret_efface_vue: true, ..d } }, "1.1", "micro ouvert et oublié")
+        dic_mutant("annulation oubliée", DicModele { defauts: DicDefauts { annulation_oubliee: true, ..d } }, "1.4", "dictée annulée puis envoyée")
+        dic_mutant("arrêt du helper ignoré", DicModele { defauts: DicDefauts { arret_ignore: true, ..d } }, "1.6", "transcription sans suite")
+        dic_mutant("Échap réarmé", DicModele { defauts: DicDefauts { echap_rearme: true, ..d } }, "1.7", "Échap intercepté hors enregistrement")
+    ])
+}
+
+test "modele dictees : attrape les fautes inventees" {
+    let d = DicDefauts {}
+    verify.assert_all_break([
+        dic_mutant("arrêt sans session", DicModele { defauts: DicDefauts { arret_sans_session: true, ..d } }, "1.3", "réunion coupée par une dictée")
+        dic_mutant("reprise qui enregistre", DicModele { defauts: DicDefauts { reprise_ouvre_micro: true, ..d } }, "1.2", "micro ouvert sans geste")
+        dic_mutant("annulation envoyée", DicModele { defauts: DicDefauts { annulation_envoie: true, ..d } }, "1.4", "dictée annulée puis envoyée")
+        dic_mutant("audio annulé effacé", DicModele { defauts: DicDefauts { annulation_efface_audio: true, ..d } }, "1.4", "audio annulé perdu")
+        dic_mutant("texte tardif collé", DicModele { defauts: DicDefauts { tardif_colle: true, ..d } }, "1.5", "texte tardif collé")
+        dic_mutant("double collage", DicModele { defauts: DicDefauts { colle_deux_fois: true, ..d } }, "1.5", "texte collé deux fois")
+    ])
+}
+
+// --- Lien avec le vrai code ---
+
+/// Le vrai `AppState` sur une base temporaire, face à un faux helper.
+///
+/// Le faux helper est un processus qui renvoie les lignes reçues. Le test les relit pour savoir
+/// quels micros Plume a réellement demandé d'ouvrir ou de fermer : rien n'est déduit de `AppState`.
+priv struct DicReel {
+    priv racine: str
+    priv maintenir: bool
+    priv tour: u64
+    priv app: AppState
+    priv vivant: bool
+    priv touche: bool
+    /// Lignes de démarrage et d'arrêt envoyées au helper, pas encore traitées.
+    priv lignes: Vec<str>
+    priv micros: Vec<str>
+    priv garde_echap: bool
+    priv geste: Vec<bool>
+    priv echap: Vec<bool>
+    priv enregistre: Vec<bool>
+    priv collages: Vec<u8>
+    priv vu: DicEtat
+}
+
+priv fn dic_reel(racine: str, maintenir: bool) -> DicReel {
+    DicReel {
+        racine: racine.clone(), maintenir: maintenir, tour: 0u64, app: AppState {}, vivant: false, touche: false
+        lignes: [], micros: [], garde_echap: false, geste: [false, false], echap: [false, false]
+        enregistre: [false, false], collages: [0u8, 0u8], vu: dic_debut()
+    }
+}
+
+priv fn dic_dossier(r: DicReel) -> str { std.path.join(r.racine, "t${r.tour}") }
+
+/// Lance Plume comme au démarrage réel (`initialize_runtime`), avec un faux helper neuf.
+priv fn dic_lancer(mut r: DicReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    // Le même processus ressert tant qu'il vit : `dic_relire` l'a déjà vidé jusqu'au repère.
+    let helper = if r.vivant { r.app.helper } else { test_echo_helper() }
+    if r.app.detector_raw != 0u64 { let _ = std.hot.try_box_take<core.Detector>(r.app.detector_raw) }
+    let dir = dic_dossier(r)
+    let s = AppState { data_dir: dir.clone(), db: std.path.join(dir, "plume.db"), helper: helper }
+    s.settings.audio_url = "https://a.example/v1"
+    s.settings.cleanup_enabled = false
+    s.settings.shortcut_mode = if r.maintenir { 1u64 } else { 0u64 }
+    initialize_runtime(mut s)
+    r.app = s
+    r.vivant = true
+    r.touche = false
+    r.lignes = []
+    r.micros = []
+    r.garde_echap = false
+    r.geste = [false, false]
+}
+
+priv fn dic_attente(s: AppState, kind: str, id: u64) -> u64 {
+    let r = 0u64
+    for i in 0..s.pending.len() { if s.pending[i].kind == kind && s.pending[i].ref_id == id { r = s.pending[i].id } }
+    r
+}
+
+/// Relit tout ce que Plume a envoyé au helper, jusqu'à un repère qui prouve que rien ne manque.
+priv fn dic_relire(mut r: DicReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    if !r.vivant { return }
+    // La cible de collage est toujours trouvée : le collage impossible est hors du modèle.
+    for i in 0..r.app.pending.len() {
+        if i < r.app.pending.len() && (r.app.pending[i].kind == "target_capture" || r.app.pending[i].kind == "paste_target") {
+            let id = r.app.pending[i].id
+            process_helper_line(mut r.app, "{\"id\":${id},\"ok\":true,\"target\":{\"pid\":3}}")
+        }
+    }
+    let repere = req_ping(999999u64)
+    let _ = helper_send(r.app.helper, repere)
+    let t = std.time.Timer.start()
+    let fini = false
+    while !fini && t.elapsed_ms() < 5000u64 {
+        for l in helper_poll(r.app.helper) {
+            if l == repere { fini = true }
+            if l.contains("\"cmd\":\"record.start\"") || l.contains("\"cmd\":\"record.stop\"") { r.lignes.push(l.clone()) }
+            if l.contains("\"cmd\":\"escape.monitor\"") { r.garde_echap = l.contains("\"enabled\":true") }
+            if l.contains("\"cmd\":\"paste.text\"") {
+                let id = resp_u64(l, "id")
+                for i in 0..r.app.pending.len() {
+                    let p = r.app.pending[i]
+                    if p.id == id && p.ref_id >= 1u64 && p.ref_id <= 2u64 { r.collages[p.ref_id - 1u64] = r.collages[p.ref_id - 1u64] + 1u8 }
+                }
+            }
+        }
+    }
+    if !fini { r.vu = DicEtat { suivie: 99u8, ..r.vu } }
+}
+
+/// Le helper traite la commande `id` : il ouvre la session demandée, ou ferme celle-là seulement.
+priv fn dic_helper(mut r: DicReel, id: u64, ouvre: bool) {
+    let session = ""
+    for l in r.lignes { if resp_u64(l, "id") == id { session = resp_str(l, "session_id") } }
+    let reste: Vec<str> = []
+    for x in r.micros { if !session.is_empty() && x != session { reste.push(x.clone()) } }
+    if ouvre { reste.push(session) }
+    r.micros = reste
+}
+
+priv fn dic_a_micro(r: DicReel, session: str) -> bool {
+    let vu = false
+    for x in r.micros { if x == session { vu = true } }
+    vu
+}
+
+/// Traduit ce que Plume a écrit en base et demandé au helper dans les mots du modèle.
+priv fn dic_vue(r: DicReel, k: u8) -> Dic needs { std.sys.Fs } {
+    let i = k.to_u64()
+    let id = i + 1u64
+    let s = r.app
+    let d = match get_dictation(s.db, id) { .Some(d) => d, .None => { return DIC_VIDE } }
+    let envoi = dic_attente(s, "dict_transcribe", id)
+    let tard = false
+    let etape: DicEtape = if dic_attente(s, "dict_stop", id) != 0u64 || dic_attente(s, "dict_stop_cancel", id) != 0u64 {
+        .Arret
+    } else if envoi != 0u64 {
+        for p in s.pending { if p.id == envoi { tard = p.extra.ends_with(":0") } }
+        .Envoi
+    } else if dic_attente(s, "paste", id) != 0u64 {
+        .Collage
+    } else if d.status == "recording" {
+        .Ecoute
+    } else if (d.status == "pending" || d.status == "transcribing") && has_retry(s, "dict_send", id, 0u64) {
+        tard = true
+        .Attente
+    } else if d.status == "done" {
+        .Finie
+    } else if d.status == "failed" {
+        .Echouee
+    } else if d.status == "cancelled" {
+        .Annulee
+    } else {
+        .Perdue
+    }
+    let audio: DicAudio = if act_exists(session_file(dictation_audio_dir(s.data_dir, id), "mic.pcm")) { .Garde } else if r.enregistre[i] { .Efface } else { .Aucun }
+    let micro = dic_a_micro(r, "d${id}")
+    let demarre = dic_attente(s, "dict_start", id) != 0u64
+    Dic { etape, demarre, micro, geste: r.geste[i] && (micro || demarre), audio, tard, echap: r.echap[i], collages: r.collages[i] }
+}
+
+priv fn dic_noter(mut r: DicReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    dic_relire(mut r)
+    let perdu = r.vu.suivie == 99u8
+    let vue: DicVue = match r.app.dict_phase { 0u64 => .Repos, 1u64 => .Ecoute, 2u64 => .Transcription, _ => .Message }
+    let reunion_micro = false
+    for x in r.micros { if x.starts_with("m") { reunion_micro = true } }
+    r.vu = DicEtat {
+        d0: dic_vue(r, 0u8), d1: dic_vue(r, 1u8), vue
+        suivie: if perdu { 99u8 } else if r.app.dict_id == 2u64 { 1u8 } else { 0u8 }
+        garde_echap: r.garde_echap, helper: r.vivant, reunion: r.app.rec_active, reunion_micro, touche: r.touche
+        pastille: r.app.pill_visible, minuteur: r.app.dict_pill_until_ms > 0u64
+    }
+}
+
+/// Donne au vrai code la réponse `suite` à la requête `kind` de la dictée `k`.
+priv fn dic_repondre(mut r: DicReel, kind: str, k: u8, suite: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    let id = dic_attente(r.app, kind, k.to_u64() + 1u64)
+    if id == 0u64 || !r.vivant { return false }
+    process_helper_line(mut r.app, "{\"id\":${id},${suite}}")
+    true
+}
+
+priv fn dic_touche(mut r: DicReel, slot: str, phase: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    process_helper_line(mut r.app, "{\"event\":\"hotkey\",\"slot\":\"${slot}\",\"phase\":\"${phase}\"}")
+}
+
+/// Rend tous les essais lointains, sauf celui de la dictée voulue, puis laisse faire Plume.
+priv fn dic_essai(mut r: DicReel, id: u64) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    let vu = false
+    for i in 0..r.app.retries.len() {
+        let voulu = r.app.retries[i].kind == "dict_send" && r.app.retries[i].id == id
+        if voulu { vu = true }
+        r.app.retries[i].at_ms = if voulu { 1u64 } else { 9000000000000u64 }
+    }
+    process_retries(mut r.app, now_ms())
+    vu
+}
+
+/// Joue une action du modèle sur le vrai code. Rend faux si elle n'y est pas possible.
+priv fn dic_jouer(mut r: DicReel, a: DicAct) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    match a {
+        .Appui => {
+            let avant = r.app.next_id
+            dic_touche(mut r, "dictation", "pressed")
+            r.touche = r.maintenir
+            for p in r.app.pending { if p.kind == "dict_start" && p.id >= avant { r.geste[p.ref_id - 1u64] = true } }
+            true
+        }
+        .Relache => {
+            if !r.touche { return false }
+            r.touche = false
+            dic_touche(mut r, "dictation", "released")
+            true
+        }
+        .Echap => {
+            if !r.garde_echap || r.app.dict_phase != 1u64 { return false }
+            r.echap[r.app.dict_id - 1u64] = true
+            process_helper_line(mut r.app, "{\"event\":\"escape\",\"pressed\":true}")
+            true
+        }
+        .Expire => {
+            r.app.last_perm_ms = now_ms()
+            r.app.last_purge_ms = now_ms()
+            r.app.last_detect_ms = now_ms()
+            for i in 0..r.app.retries.len() { r.app.retries[i].at_ms = 9000000000000u64 }
+            if r.app.dict_pill_until_ms > 0u64 { r.app.dict_pill_until_ms = 1u64 }
+            let cmds = ui.Cmds.new<Msg>()
+            on_tick(mut r.app, mut cmds)
+            true
+        }
+        .HelperArret => {
+            helper_stop(r.app.helper)
+            r.vivant = false
+            r.micros = []
+            r.garde_echap = false
+            r.geste = [false, false]
+            true
+        }
+        .Redemarre => { dic_lancer(mut r); true }
+        .ReunionDebut => {
+            dic_touche(mut r, "meeting", "pressed")
+            dic_relire(mut r)
+            let id = 0u64
+            for p in r.app.pending { if p.kind == "meet_start" { id = p.id } }
+            dic_helper(mut r, id, true)
+            process_helper_line(mut r.app, "{\"id\":${id},\"ok\":true}")
+            id != 0u64
+        }
+        .ReunionFin => {
+            dic_touche(mut r, "meeting", "pressed")
+            dic_relire(mut r)
+            let id = 0u64
+            for p in r.app.pending { if p.kind == "meet_stop" { id = p.id } }
+            dic_helper(mut r, id, false)
+            process_helper_line(mut r.app, "{\"id\":${id},\"ok\":true,\"elapsed_ms\":100,\"mic_bytes\":3200}")
+            id != 0u64
+        }
+        .MicroOk(k) => {
+            let id = k.to_u64() + 1u64
+            dic_helper(mut r, dic_attente(r.app, "dict_start", id), true)
+            r.enregistre[k.to_u64()] = true
+            let son = Vec.new<u8>()
+            for _ in 0..320u64 { son.push(0u8) }
+            let _ = act_write_bytes(session_file(dictation_audio_dir(r.app.data_dir, id), "mic.pcm"), son.view_of())
+            dic_repondre(mut r, "dict_start", k, "\"ok\":true")
+        }
+        .MicroRefus(k) => dic_repondre(mut r, "dict_start", k, "\"ok\":false,\"error\":\"refus\"")
+        .ArretOk(k) => {
+            let id = k.to_u64() + 1u64
+            let kind = if dic_attente(r.app, "dict_stop", id) != 0u64 { "dict_stop" } else { "dict_stop_cancel" }
+            dic_helper(mut r, dic_attente(r.app, kind, id), false)
+            let octets = if r.enregistre[k.to_u64()] { 320u64 } else { 0u64 }
+            dic_repondre(mut r, kind, k, "\"ok\":true,\"elapsed_ms\":100,\"mic_bytes\":${octets}")
+        }
+        .TexteOk(k) => dic_repondre(mut r, "dict_transcribe", k, "\"ok\":true,\"status\":200,\"body\":${jstr("{\"text\":\"bonjour\"}")}")
+        .Refus(k) => dic_repondre(mut r, "dict_transcribe", k, "\"ok\":true,\"status\":401,\"body\":\"\"")
+        .Panne(k) => dic_repondre(mut r, "dict_transcribe", k, "\"ok\":true,\"status\":503,\"body\":\"\"")
+        .Essai(k) => r.vivant && dic_essai(mut r, k.to_u64() + 1u64)
+        .CollageOk(k) => dic_repondre(mut r, "paste", k, "\"ok\":true,\"pasted\":true,\"restored\":true")
+    }
+}
+
+/// Repart d'une base vide, comme une première ouverture de Plume.
+priv fn dic_zero(mut r: DicReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    act_remove_tree(dic_dossier(r))
+    r.tour += 1u64
+    let dir = dic_dossier(r)
+    act_make_dirs(dir)
+    let _ = store_init(std.path.join(dir, "plume.db"))
+    r.echap = [false, false]
+    r.enregistre = [false, false]
+    r.collages = [0u8, 0u8]
+    dic_lancer(mut r)
+    dic_noter(mut r)
+}
+
+// `Sut` n'a droit à aucun accès système. Le test joue donc d'abord tous les chemins sur le vrai
+// code et note ce qu'il observe dans un arbre ; `conform` parcourt ensuite cet arbre. Un chemin
+// absent de l'arbre est refusé : il fait échouer la comparaison, il ne peut pas la faire réussir.
+
+priv struct DicNoeud {
+    priv vu: DicEtat
+    priv actes: Vec<DicAct>
+    priv suites: Vec<u64>
+}
+
+priv struct DicArbre {
+    priv noeuds: Vec<DicNoeud>
+    priv ici: u64
+}
+
+priv fn dic_suite(n: DicNoeud, a: DicAct) -> Option<u64> {
+    for i in 0..n.actes.len() { if n.actes[i] == a { return .Some(n.suites[i]) } }
+    .None
+}
+
+impl verify.Sut<DicEtat, DicAct> for DicArbre {
+    fn reset(mut sut: Self) { sut.ici = 0u64 }
+    fn apply(mut sut: Self, a: DicAct) fails { verify.Refused } {
+        match dic_suite(sut.noeuds[sut.ici], a) {
+            .Some(n) => { sut.ici = n }
+            .None => { fail verify.Refused {} }
+        }
+    }
+    fn observe(sut: Self) -> DicEtat { sut.noeuds[sut.ici].vu }
+}
+
+/// Joue `chemin` sur le vrai code depuis zéro et range chaque état observé dans l'arbre.
+/// S'arrête au premier écart avec le modèle et rend faux.
+priv fn dic_parcourir(m: DicModele, mut r: DicReel, mut arbre: DicArbre, chemin: Vec<DicAct>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    dic_zero(mut r)
+    if arbre.noeuds.len() == 0u64 { arbre.noeuds.push(DicNoeud { vu: r.vu, actes: [], suites: [] }) }
+    let ici = 0u64
+    let s = dic_debut()
+    for i in 0..chemin.len() {
+        let a = chemin[i]
+        let fait = dic_jouer(mut r, a)
+        let connu = dic_suite(arbre.noeuds[ici], a)
+        // Une étape déjà observée n'est pas relue en base, sauf juste avant la dernière action.
+        if connu is .Some(n) && i + 2u64 < chemin.len() {
+            dic_relire(mut r)
+            r.vu = arbre.noeuds[n].vu
+        } else {
+            dic_noter(mut r)
+        }
+        if !fait { return false }
+        match connu {
+            .Some(n) => {
+                // Le même chemin doit toujours donner le même état.
+                if !(arbre.noeuds[n].vu == r.vu) { arbre.noeuds[n].vu = r.vu; return false }
+                ici = n
+            }
+            .None => {
+                let n = arbre.noeuds.len()
+                arbre.noeuds.push(DicNoeud { vu: r.vu, actes: [], suites: [] })
+                arbre.noeuds[ici].actes.push(a)
+                arbre.noeuds[ici].suites.push(n)
+                ici = n
+            }
+        }
+        match dic_pas(m, s, a) {
+            .Some(n) => { s = n }
+            .None => { return false }
+        }
+        if !(s == r.vu) { return false }
+    }
+    true
+}
+
+/// Compare chaque transition du modèle au vrai code.
+priv fn dic_comparer(m: DicModele, dir: str) -> verify.Proof<DicAct> needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let libre = DicModele { regles: false, ..m }
+    let sp = dic_spec(libre)
+    let space = sp.try_explore(.{ name: "dictees" }).space
+    let r = dic_reel(dir, m.maintenir)
+    let arbre = DicArbre { noeuds: [], ici: 0u64 }
+    let t = std.time.Timer.start()
+    let vus: Map<DicEtat, bool> = Map.new()
+    let etats: Vec<DicEtat> = [dic_debut()]
+    let chemins: Vec<Vec<DicAct>> = [[]]
+    vus.insert(dic_debut(), true)
+    let i = 0u64
+    let ecarts = 0u64
+    while ecarts < 6u64 && i < etats.len() {
+        let actes: Vec<DicAct> = []
+        verify.Model.actions(libre, etats[i], mut actes)
+        for a in actes {
+            let chemin = chemins[i].clone()
+            chemin.push(a)
+            if !dic_parcourir(libre, mut r, mut arbre, chemin) {
+                ecarts += 1u64
+                dic_dire_ecart(libre, r, chemin)
+                if ecarts >= 6u64 { break }
+                continue
+            }
+            if dic_pas(libre, etats[i], a) is .Some(n) {
+                if !vus.contains(n) {
+                    vus.insert(n, true)
+                    etats.push(n)
+                    chemins.push(chemin)
+                }
+            }
+        }
+        i += 1u64
+    }
+    helper_stop(r.app.helper)
+    std.sys.Stdio.eprintln("maintenir=${m.maintenir} réunion=${m.avec_reunion} dictées=${m.dictees} : ${space.states_len()} états, ${space.generated_edges()} transitions, ${r.tour} parcours réels, ${t.elapsed_ms()} ms")
+    sp.try_conform(space, mut arbre, .{ name: "dictees" })
+}
+
+priv fn dic_dire_ecart(m: DicModele, r: DicReel, chemin: Vec<DicAct>) needs { std.sys.Stdio } {
+    let l = "écart :"
+    let s = dic_debut()
+    for a in chemin {
+        l = "${l} ${verify.Named.action_name(m, a)} >"
+        if dic_pas(m, s, a) is .Some(n) { s = n }
+    }
+    std.sys.Stdio.eprintln(l)
+    std.sys.Stdio.eprintln("vrai code : ${dic_texte(r.vu)}")
+    std.sys.Stdio.eprintln("modèle    : ${dic_texte(s)}")
+}
+
+priv fn dic_num(e: DicEtape) -> str {
+    match e { .Vide => "vide", .Ecoute => "écoute", .Arret => "arrêt", .Envoi => "envoi", .Attente => "attente", .Collage => "collage", .Finie => "finie", .Echouee => "échouée", .Annulee => "annulée", .Perdue => "PERDUE" }
+}
+
+priv fn dic_texte(s: DicEtat) -> str {
+    let l = "vue=${match s.vue { .Repos => "repos", .Ecoute => "écoute", .Transcription => "transcription", .Message => "message" }} suivie=${s.suivie} échap=${s.garde_echap} helper=${s.helper} réunion=${s.reunion}/${s.reunion_micro} touche=${s.touche} pastille=${s.pastille}/${s.minuteur}"
+    for k in 0u8..2u8 {
+        let d = dic_lire(s, k)
+        l = "${l} | ${dic_num(d.etape)} dém=${d.demarre} mic=${d.micro} geste=${d.geste} audio=${match d.audio { .Aucun => 0u8, .Garde => 1u8, .Efface => 2u8 }} tard=${d.tard} annulé=${d.echap} collages=${d.collages}"
+    }
+    l
+}
+
+/// Le code actuel, défauts compris, suit le modèle sur chaque transition.
+priv fn dic_conforme(m: DicModele, dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native, std.test.Asserts } {
+    dic_comparer(DicModele { defauts: DIC_CODE, ..m }, dir).assert_proved()
+}
+
+@tag("slow")
+@timeout(ms: 1200000)
+test "conformite dictees : une dictee et une reunion" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        dic_conforme(DicModele { dictees: 1u8 }, td.path())
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1200000)
+test "conformite dictees : une dictee et une reunion, touche maintenue" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        dic_conforme(DicModele { dictees: 1u8, maintenir: true }, td.path())
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1200000)
+test "conformite dictees : deux dictees" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        dic_conforme(DicModele { avec_reunion: false }, td.path())
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1200000)
+test "conformite dictees : deux dictees, touche maintenue" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        dic_conforme(DicModele { avec_reunion: false, maintenir: true }, td.path())
+    }
+}
+
+/// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
+test "conformite controle : la comparaison refuse un modele faux" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let faux = DicModele { dictees: 1u8, defauts: DicDefauts { arret_sans_session: true, ..DIC_CODE } }
+        verify.breaks("arrêt sans session", dic_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
+    }
+}
+
+// --- Défauts reproduits sur le vrai code : ces tests échouent tant que le défaut existe ---
+
+/// Joue `chemin` sur le vrai code et rend ce que l'état final casse dans la règle `regle`.
+priv fn dic_defaut(dir: str, regle: str, chemin: Vec<DicAct>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let r = dic_reel(dir, false)
+    dic_zero(mut r)
+    for a in chemin {
+        let _ = dic_jouer(mut r, a)
+        dic_noter(mut r)
+    }
+    helper_stop(r.app.helper)
+    let casse: Vec<verify.FailureId> = []
+    verify.Model.check(DicModele {}, r.vu, mut casse)
+    let texte = ""
+    for id in casse { if id.op == regle { texte = "${texte}${id.text()} " } }
+    texte
+}
+
+test "defaut 1.1 : un refus en arriere-plan fait oublier le micro ouvert" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert dic_defaut(td.path(), "1.1", [.Appui, .MicroOk(0u8), .Redemarre, .Appui, .MicroOk(1u8), .Essai(0u8), .Refus(0u8)]) == ""
+    }
+}
+
+test "defaut 1.1 : un texte tardif fait oublier le micro ouvert" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert dic_defaut(td.path(), "1.1", [.Appui, .MicroOk(0u8), .Redemarre, .Appui, .MicroOk(1u8), .Essai(0u8), .TexteOk(0u8)]) == ""
+    }
+}
+
+test "defaut 1.1 : le collage de la dictee precedente fait oublier le micro ouvert" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert dic_defaut(td.path(), "1.1", [.Appui, .MicroOk(0u8), .Appui, .ArretOk(0u8), .TexteOk(0u8), .Appui, .MicroOk(1u8), .CollageOk(0u8)]) == ""
+    }
+}
+
+test "defaut 1.1 : l'arret d'une dictee au micro refuse fait oublier la suivante" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert dic_defaut(td.path(), "1.1", [.Appui, .Appui, .MicroRefus(0u8), .Appui, .ArretOk(0u8), .MicroOk(1u8)]) == ""
+    }
+}
+
+test "defaut 1.4 : une dictee annulee part au serveur apres un redemarrage" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert dic_defaut(td.path(), "1.4", [.Appui, .MicroOk(0u8), .Echap, .Redemarre, .Essai(0u8)]) == ""
+    }
+}
+
+test "defaut 1.6 : l'arret du helper bloque la dictee en transcription" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        // `.Expire` fait passer un tour de `on_tick`, le moment où Plume pourrait s'en apercevoir.
+        assert dic_defaut(td.path(), "1.6", [.Appui, .MicroOk(0u8), .Appui, .HelperArret, .Expire]) == ""
+    }
+}
+
+test "defaut 1.7 : Echap reste intercepte pendant la transcription" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert dic_defaut(td.path(), "1.7", [.Appui, .Appui, .MicroOk(0u8)]) == ""
+    }
+}
+
+test "defaut 1.6 : supprimer la dictee en cours laisse le micro ouvert puis bloque" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = dic_reel(td.path(), false)
+        dic_zero(mut r)
+        let _ = dic_jouer(mut r, .Appui)
+        dic_relire(mut r)
+        let _ = dic_jouer(mut r, .MicroOk(0u8))
+        r.app.confirm_kind = "dictation"
+        r.app.confirm_id = 1u64
+        confirm_delete(mut r.app)
+        dic_relire(mut r)
+        let gardee = get_dictation(r.app.db, 1u64) is .Some(_)
+        let arret = false
+        for l in r.lignes { if l.contains("\"cmd\":\"record.stop\"") { arret = true } }
+        let _ = dic_jouer(mut r, .Appui)
+        dic_relire(mut r)
+        let _ = dic_jouer(mut r, .ArretOk(0u8))
+        let bloquee = r.app.dict_phase == 2u64 && dic_attente(r.app, "dict_transcribe", 1u64) == 0u64
+        helper_stop(r.app.helper)
+        assert !bloquee
+        assert gardee || arret
+    }
+}

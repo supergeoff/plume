@@ -31,4 +31,5 @@ Package {
         company: "Plume"
         copyright: "Copyright Plume"
     }
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }
