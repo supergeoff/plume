@@ -71,16 +71,16 @@ if (Test-Path -LiteralPath $stage) {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $stage "resources\stack-ui\fonts") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stage "resources\fonts") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stage "resources\icones") -Force | Out-Null
 
 Copy-Item -LiteralPath $appExe -Destination (Join-Path $stage "Plume.exe") -Force
 Copy-Item -LiteralPath $nativeExe -Destination (Join-Path $stage "plume-native.exe") -Force
 
-Copy-Item -LiteralPath (Join-Path $Root "design\stack-ui\fonts\Figtree-Variable.ttf") `
-    -Destination (Join-Path $stage "resources\stack-ui\fonts\Figtree-Variable.ttf") -Force
-Copy-Item -LiteralPath (Join-Path $Root "design\stack-ui\fonts\OFL.txt") `
-    -Destination (Join-Path $stage "resources\stack-ui\fonts\OFL.txt") -Force
+foreach ($font in @("Figtree-Regular.ttf", "Figtree-Medium.ttf", "Figtree-SemiBold.ttf", "OFL.txt")) {
+    Copy-Item -LiteralPath (Join-Path $Root "design\plume-fonts\$font") `
+        -Destination (Join-Path $stage "resources\fonts\$font") -Force
+}
 Copy-Item -LiteralPath (Join-Path $Root "design\stack-ui\tokens.json") `
     -Destination (Join-Path $stage "resources\stack-ui\tokens.json") -Force
 Copy-Item -LiteralPath (Join-Path $Root "VERSION") `

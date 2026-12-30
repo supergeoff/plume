@@ -224,9 +224,14 @@ pub fn req_pill_show(id: u64) -> str {
     "${req_head(id, "pill.show")}}"
 }
 
-pub fn req_pill_update(id: u64, level: f32, duration_ms: u64, text: str) -> str {
+pub fn req_pill_update(id: u64, level: f32, duration_ms: u64, text: str, state: str) -> str {
     let lvl = if level < 0.0f32 { 0.0f32 } else if level > 1.0f32 { 1.0f32 } else { level }
-    "${req_head(id, "pill.update")},\"level\":${lvl},\"duration_ms\":${duration_ms},\"text\":${jstr(text)}}"
+    let base = "${req_head(id, "pill.update")},\"level\":${lvl},\"duration_ms\":${duration_ms},\"text\":${jstr(text)}"
+    if state.is_empty() {
+        "${base}}"
+    } else {
+        "${base},\"state\":${jstr(state)}}"
+    }
 }
 
 pub fn req_pill_hide(id: u64) -> str {
@@ -309,6 +314,28 @@ pub fn resp_bool(line: str, key: str) -> bool {
         }
         .None => false
     }
+}
+
+/// Liste des entrées audio de la réponse `mic_list` (`{"devices":[...]}`).
+pub fn parse_mic_list(line: str) -> Vec<MicDevice> {
+    let out: Vec<MicDevice> = []
+    let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(line)?) } catch { std.json.Bad { .. } => .None }
+    match parsed {
+        .Some(root) => {
+            if root.get_view("devices") is .Some(devices) {
+                for i in 0..devices.len() {
+                    if devices.at_view(i) is .Some(item) {
+                        let uid = if item.get_view("uid") is .Some(v) { v.as_str() ?? "" } else { "" }
+                        let name = if item.get_view("name") is .Some(v) { v.as_str() ?? "" } else { "" }
+                        let def = if item.get_view("is_default") is .Some(v) { v.as_bool() ?? false } else { false }
+                        out.push(MicDevice { uid: uid.clone(), name: name.clone(), is_default: def })
+                    }
+                }
+            }
+        }
+        .None => {}
+    }
+    out
 }
 
 // --- Cycle de vie du processus helper ---
@@ -457,9 +484,12 @@ test "helper base64 et requêtes JSON" {
     let rec = req_record_start(8u64, "/tmp/s", true, false, "uid-1")
     assert rec.contains("\"mic_enabled\":true")
     assert rec.contains("\"system_enabled\":false")
-    let pill = req_pill_update(9u64, 1.5f32, 4200u64, "Enregistrement")
+    let pill = req_pill_update(9u64, 1.5f32, 4200u64, "Transcription", "working")
     assert pill.contains("\"level\":1")
     assert pill.contains("\"duration_ms\":4200")
+    assert pill.contains("\"state\":\"working\"")
+    let legacy = req_pill_update(10u64, 0.0f32, 1000u64, "x", "")
+    assert !legacy.contains("\"state\"")
 }
 
 test "helper parse_resp et extraction" {

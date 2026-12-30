@@ -1133,23 +1133,54 @@ void plume_app_pin_main_window(int width, int height) {
             if ((win.styleMask & NSWindowStyleMaskTitled) == 0) {
                 continue;
             }
-            if (NSEqualSizes(win.contentMinSize, target)
+            // Blood ajoute NSWindowStyleMaskFullSizeContentView à toute fenêtre Standard ;
+            // on le retire pour que le contenu de 660 points commence sous la barre native.
+            BOOL hadFullSize = (win.styleMask & NSWindowStyleMaskFullSizeContentView) != 0;
+            if (!hadFullSize
+                && NSEqualSizes(win.contentMinSize, target)
                 && NSEqualSizes(win.contentMaxSize, target)
                 && (win.styleMask & NSWindowStyleMaskResizable) == 0
                 && NSEqualSizes(win.contentView.bounds.size, target)) {
                 continue;
             }
             NSRect oldFrame = win.frame;
-            win.styleMask &= ~NSWindowStyleMaskResizable;
+            win.styleMask &= ~(NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView);
             win.contentMinSize = target;
             win.contentMaxSize = target;
             NSSize current = win.contentView.bounds.size;
-            if (!NSEqualSizes(current, target)) {
+            if (hadFullSize || !NSEqualSizes(current, target)) {
                 NSRect newFrame = [win frameRectForContentRect:NSMakeRect(0.0, 0.0, target.width, target.height)];
                 newFrame.origin.x = oldFrame.origin.x;
                 newFrame.origin.y = oldFrame.origin.y + oldFrame.size.height - newFrame.size.height;
                 [win setFrame:newFrame display:NO];
             }
+        }
+    });
+}
+
+// Applique la couleur de la barre de titre native de la fenêtre principale.
+void plume_app_set_chrome(unsigned int chrome, unsigned int outline, int dark) {
+    (void)outline;
+    (void)dark;
+    CGFloat r = (CGFloat)((chrome >> 16) & 255u) / 255.0;
+    CGFloat g = (CGFloat)((chrome >> 8) & 255u) / 255.0;
+    CGFloat b = (CGFloat)(chrome & 255u) / 255.0;
+    plume_on_main(^{
+        NSApplication *app = [NSApplication sharedApplication];
+        if (app == nil) {
+            return;
+        }
+        NSColor *color = [NSColor colorWithSRGBRed:r green:g blue:b alpha:1.0];
+        for (NSWindow *win in app.windows) {
+            if ([win isKindOfClass:[NSPanel class]]) {
+                continue;
+            }
+            if ((win.styleMask & NSWindowStyleMaskTitled) == 0) {
+                continue;
+            }
+            win.titlebarAppearsTransparent = YES;
+            win.titleVisibility = NSWindowTitleHidden;
+            win.backgroundColor = color;
         }
     });
 }

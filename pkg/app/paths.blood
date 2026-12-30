@@ -117,9 +117,17 @@ pub fn resource_path(rel: str) -> str needs { std.sys.Env, std.sys.Fs, Native } 
     rel.clone()
 }
 
-pub fn font_file() -> str needs { std.sys.Env, std.sys.Fs, Native } {
-    let bundled = resource_path("stack-ui/fonts/Figtree-Variable.ttf")
-    let exists = try { std.sys.Fs.exists(bundled)? } catch { std.sys.IoError { .. } => false }
-    if exists { return bundled }
-    resource_path("fonts/Figtree-Variable.ttf")
+/// Chemin d'une police embarquée : `fonts/` des ressources du paquet, puis
+/// `design/plume-fonts/` en développement.
+pub fn font_file(name: str) -> str needs { std.sys.Env, std.sys.Fs, Native } {
+    let res = native_resources_dir()
+    if !res.is_empty() {
+        let candidate = std.path.join(std.path.join(res, "fonts"), name)
+        let exists = try { std.sys.Fs.exists(candidate)? } catch { std.sys.IoError { .. } => false }
+        if exists { return candidate }
+    }
+    let local = std.path.join("design/plume-fonts", name)
+    let exists_local = try { std.sys.Fs.exists(local)? } catch { std.sys.IoError { .. } => false }
+    if exists_local { return local }
+    local
 }

@@ -37,6 +37,12 @@ pub struct SearchBlob {
     pub text: str = ""
 }
 
+pub struct MicDevice {
+    pub uid: str = ""
+    pub name: str = ""
+    pub is_default: bool = false
+}
+
 pub struct AppState {
     pub data_dir: str = ""
     pub db: str = ""
@@ -87,6 +93,11 @@ pub struct AppState {
     pub text_test_tone: u64 = 0u64
     pub audio_models: Vec<str> = []
     pub text_models: Vec<str> = []
+    pub mic_devices: Vec<MicDevice> = []
+    pub menu_open: str = ""
+    pub menu_high: u64 = 0u64
+    pub prompt_focus: str = ""
+    pub prompt_cursor: u64 = 0u64
 
     // Autorisations
     pub perm_mic: str = "not_determined"
@@ -158,6 +169,7 @@ pub enum Msg {
     Change { focused: bool }
     Action { name: str }
     Field { field: str, value: str }
+    Area { field: str, op: str, text: str }
     Helper { line: str }
 }
 

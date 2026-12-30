@@ -32,7 +32,7 @@ Le protocole, les commandes, les réponses et les événements sont les mêmes q
 | `native/win/http_win.c` | `http.request` par WinHTTP, corps mémoire base64 ou multipart dans un fichier temporaire, certificat auto-signé toléré seulement sur la boucle locale |
 | `native/win/keychain_win.c` | `keychain.*` dans le Gestionnaire d'informations d'identification Windows (`CredWriteW`, `CredReadW`, `CredDeleteW`) |
 | `native/win/audio_win.c` | WASAPI micro et boucle locale, rééchantillonnage PCM 16 kHz mono s16le, niveaux RMS, détection des applications audio par sessions WASAPI |
-| `native/win/ui_win.c` | autorisations, `open_settings` par URI `ms-settings:`, `prevent_sleep`, sons, presse-papiers et collage, raccourcis globaux (`RegisterHotKey`), surveillance d'Échap par hook clavier, pastille GDI sans activation |
+| `native/win/ui_win.c` | autorisations, `open_settings` par URI `ms-settings:`, `prevent_sleep`, sons, presse-papiers et collage, raccourcis globaux (`RegisterHotKey`), surveillance d'Échap par hook clavier, pastille en image 32 bits avec transparence (`UpdateLayeredWindow`) et activation DPI par écran version 2 |
 | `native/win/import_win.c` | `import_audio` par Media Foundation vers PCM s16le mono 16 kHz |
 | `native/win/main.c` | lecture des lignes stdin, répartition des commandes, traitements asynchrones (HTTP, import, collage) |
 
@@ -80,7 +80,7 @@ Réponse positive : `{"id":12,"ok":true,...}`. Réponse négative : `{"id":12,"o
 | `clipboard.set_text` | `text` | `change_count` |
 | `clipboard.get_text` | | `text` |
 | `pill.show` | | `{}` |
-| `pill.update` | `level` (0..1), `duration_ms`, `text` | `{}` |
+| `pill.update` | `level` (0..1), `duration_ms`, `text`, `state` facultatif (`listening`, `working`, `done`, `copied`, `message`) | `{}` |
 | `pill.hide` | | `{}` |
 | `prevent_sleep` | `enabled` | `enabled` |
 | `import_audio` | `src_path`, `dst_pcm_path` | `duration_ms`, `bytes`, ou erreur `unsupported_media` sans toucher l'original |
@@ -102,7 +102,20 @@ Le presse-papiers complet est sauvegardé (tous les items et tous les types, don
 
 ### Pastille (`pill.*`)
 
-`NSPanel` non activant, sans cadre, au niveau `NSStatusWindowLevel`, visible sur tous les espaces et en plein écran, `ignoresMouseEvents`, qui ne devient jamais key ni main (`canBecomeKeyWindow` et `canBecomeMainWindow` rendent `NO`). Elle est placée en bas au centre de l'écran principal, à 80 pt du bas : fond sombre arrondi (22 pt), cinq barres de niveau, durée `MM:SS` et texte d'état facultatif. Elle n'active jamais Plume.
+`NSPanel` non activant, sans cadre, au niveau `NSStatusWindowLevel`, visible sur tous les espaces et en plein écran, `ignoresMouseEvents`, qui ne devient jamais key ni main (`canBecomeKeyWindow` et `canBecomeMainWindow` rendent `NO`). Elle est placée en bas au centre de l'écran principal, à 80 pt du bas. C'est une capsule de 40 pt de haut, de largeur adaptée au contenu (marge intérieure 16, écart 10), aux couleurs fixes `#151515` (fond), `#2f2f2f` (contour) et `#ececec` (contenu) dans les deux thèmes, avec Figtree Medium 13 pt et des chiffres de largeur égale. Elle n'active jamais Plume.
+
+Le champ facultatif `state` de `pill.update` choisit le contenu :
+
+| `state` | Icône | Texte |
+| --- | --- | --- |
+| `listening` | cinq barres animées par `level`, 3 de large, 6 à 18 de haut | durée `M:SS` (`0:07`) |
+| `working` | trois points | `text`, ou « Transcription » si vide |
+| `done` | coche | `text`, ou « Texte collé » si vide |
+| `copied` | copie | `text`, ou « Texte copié » si vide |
+| `message` | aucune | `text` |
+| absent | cinq barres | durée `M:SS` puis `text` |
+
+macOS charge `Figtree-Medium.ttf` depuis les ressources de l'application (`Contents/Resources/fonts`, ou `design/plume-fonts/` en développement) avec `CTFontManagerRegisterFontsForURL` et la portée du processus (`kCTFontManagerScopeProcess`). Windows charge la police avec `AddFontResourceExW` et `FR_PRIVATE` depuis `resources\fonts\Figtree-Medium.ttf` (ou `design\plume-fonts\` en développement), active le mode DPI « par écran, version 2 » au démarrage du helper, dessine la capsule à quatre fois la taille dans une image 32 bits avec transparence puis la réduit et l'affiche avec `UpdateLayeredWindow`, sans `SetLayeredWindowAttributes` ni région arrondie en escalier. Les dimensions sont multipliées par `DPI / 96`.
 
 ## Événements
 

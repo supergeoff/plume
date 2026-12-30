@@ -51,6 +51,7 @@ pub extern service Native {
     fn resources_dir() -> std.ffi.CStr = "plume_app_resources_dir"
     fn system_dark() -> i32 = "plume_app_system_dark"
     fn pin_main_window(width: i32, height: i32) = "plume_app_pin_main_window"
+    fn set_chrome(chrome: u32, outline: u32, dark: i32) = "plume_app_set_chrome"
     fn open_path(path: std.ffi.CStr) = "plume_app_open_path"
     fn pick_path(mode: i32) = "plume_app_pick_path"
 }
@@ -266,6 +267,12 @@ pub fn native_system_dark() -> bool needs { Native } {
 pub fn native_pin_main_window(width: i32, height: i32) needs { Native } {
     if !(std.os.target() is .MacOs) && !(std.os.target() is .Windows) { return }
     Native.pin_main_window(width, height)
+}
+
+/// Applique la couleur de la barre de titre native et de son contour (`0xRRGGBB`).
+pub fn native_set_chrome(chrome: u32, outline: u32, dark: bool) needs { Native } {
+    if !(std.os.target() is .MacOs) && !(std.os.target() is .Windows) { return }
+    Native.set_chrome(chrome, outline, if dark { 1i32 } else { 0i32 })
 }
 
 /// Ouvre un dossier ou un fichier dans l'application associée (Finder pour un dossier).

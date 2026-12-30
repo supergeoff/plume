@@ -238,9 +238,16 @@ pub fn iso_weekday(epoch_s: u64, offset_minutes: i64) -> u64 {
     (w + 1).to_u64()
 }
 
-pub fn format_date_french(epoch_s: u64, offset_minutes: i64) -> str {
-    let (y, m, d) = local_date_parts(epoch_s, offset_minutes)
+pub fn format_time_french(epoch_s: u64, offset_minutes: i64) -> str {
     let (hh, mm, _ss) = local_time_parts(epoch_s, offset_minutes)
+    let out = ""
+    out.push_u64(hh)
+    out.push(" h ")
+    out.push(text_pad(mm, 2))
+    out
+}
+
+priv fn text_day_month_year(y: i64, m: i64, d: i64) -> str {
     let out = ""
     if d == 1 {
         out.push("1er")
@@ -251,10 +258,67 @@ pub fn format_date_french(epoch_s: u64, offset_minutes: i64) -> str {
     out.push(text_month_french(m))
     out.push(" ")
     out.push_u64(y.to_u64())
-    out.push(", ")
-    out.push_u64(hh)
-    out.push(" h ")
-    out.push(text_pad(mm, 2))
+    out
+}
+
+pub fn format_date_french(epoch_s: u64, offset_minutes: i64) -> str {
+    let (y, m, d) = local_date_parts(epoch_s, offset_minutes)
+    "${text_day_month_year(y, m, d)}, ${format_time_french(epoch_s, offset_minutes)}"
+}
+
+priv fn text_local_days(epoch_s: u64, offset_minutes: i64) -> i64 {
+    text_floor_div(text_local_secs(epoch_s, offset_minutes), 86400)
+}
+
+pub fn day_label_french(epoch_s: u64, now_s: u64, offset_minutes: i64) -> str {
+    let days = text_local_days(epoch_s, offset_minutes)
+    let today = text_local_days(now_s, offset_minutes)
+    if days == today {
+        return "Aujourd'hui"
+    }
+    if days + 1 == today {
+        return "Hier"
+    }
+    let (y, m, d) = local_date_parts(epoch_s, offset_minutes)
+    text_day_month_year(y, m, d)
+}
+
+@derive(Copy, Eq)
+pub enum MdKind {
+    Heading
+    Bullet
+    Paragraph
+}
+
+pub struct MdBlock {
+    pub kind: MdKind = MdKind.Paragraph
+    pub text: str = ""
+}
+
+pub fn parse_summary_markdown(text: str) -> Vec<MdBlock> {
+    let out = Vec.new<MdBlock>()
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() {
+            continue
+        }
+        if line.starts_with("#") {
+            let rest = line[1..].trim()
+            out.push(MdBlock { kind: MdKind.Heading, text: rest.clone() })
+            continue
+        }
+        if line.starts_with("- ") {
+            let rest = line[2..].trim()
+            out.push(MdBlock { kind: MdKind.Bullet, text: rest.clone() })
+            continue
+        }
+        if line.starts_with("* ") {
+            let rest = line[2..].trim()
+            out.push(MdBlock { kind: MdKind.Bullet, text: rest.clone() })
+            continue
+        }
+        out.push(MdBlock { kind: MdKind.Paragraph, text: line.clone() })
+    }
     out
 }
 
@@ -309,4 +373,105 @@ pub fn meeting_title(app_name: str, epoch_s: u64, offset_minutes: i64) -> str {
     out.push(", ")
     out.push(format_date_french(epoch_s, offset_minutes))
     out
+}
+
+pub fn text_clamp_cursor(s: str, cursor: u64) -> u64 {
+    if cursor > s.len() { s.len() } else { cursor }
+}
+
+pub fn text_insert(s: str, cursor: u64, insert: str) -> (str, u64) {
+    let c = text_clamp_cursor(s, cursor)
+    ("${s[0..c]}${insert}${s[c..]}", c + insert.len())
+}
+
+pub fn text_backspace(s: str, cursor: u64) -> (str, u64) {
+    let c = text_clamp_cursor(s, cursor)
+    if c == 0u64 { return (s.clone(), 0u64) }
+    let start = c - 1u64
+    while start > 0u64 && (s.byte(start) & 192u8) == 128u8 {
+        start -= 1u64
+    }
+    ("${s[0..start]}${s[c..]}", start)
+}
+
+pub fn text_delete(s: str, cursor: u64) -> (str, u64) {
+    let c = text_clamp_cursor(s, cursor)
+    if c >= s.len() { return (s.clone(), c) }
+    let end = c + 1u64
+    while end < s.len() && (s.byte(end) & 192u8) == 128u8 {
+        end += 1u64
+    }
+    ("${s[0..c]}${s[end..]}", c)
+}
+
+pub fn text_cursor_left(s: str, cursor: u64) -> u64 {
+    let c = text_clamp_cursor(s, cursor)
+    if c == 0u64 { return 0u64 }
+    let p = c - 1u64
+    while p > 0u64 && (s.byte(p) & 192u8) == 128u8 {
+        p -= 1u64
+    }
+    p
+}
+
+pub fn text_cursor_right(s: str, cursor: u64) -> u64 {
+    let c = text_clamp_cursor(s, cursor)
+    if c >= s.len() { return s.len() }
+    let p = c + 1u64
+    while p < s.len() && (s.byte(p) & 192u8) == 128u8 {
+        p += 1u64
+    }
+    p
+}
+
+pub fn format_duration_minutes(seconds: u64) -> str {
+    let total_min = seconds / 60u64
+    if total_min >= 60u64 {
+        let h = total_min / 60u64
+        let m = total_min % 60u64
+        if m == 0u64 { "${h} h" } else { "${h} h ${text_pad(m, 2)}" }
+    } else {
+        "${total_min} min"
+    }
+}
+
+pub fn format_duration_spoken(seconds: u64) -> str {
+    let m = seconds / 60u64
+    let s = seconds % 60u64
+    "${m} min ${text_pad(s, 2)} s"
+}
+
+pub fn home_relative(path: str, home: str) -> str {
+    if home.is_empty() { return path.clone() }
+    if path == home { return "~" }
+    if path.starts_with(home) && path.len() > home.len() {
+        let sep = path.byte(home.len())
+        if sep == 47u8 || sep == 92u8 {
+            return "~${path[home.len()..]}"
+        }
+    }
+    path.clone()
+}
+
+pub fn shorten_middle(s: str, max_len: u64) -> str {
+    let chars_n: u64 = 0u64
+    for _c in s.chars() {
+        chars_n += 1u64
+    }
+    if chars_n <= max_len || max_len < 5u64 { return s.clone() }
+    let keep = max_len - 1u64
+    let head_chars = keep / 2u64
+    let tail_chars = keep - head_chars
+    let tail_from = chars_n - tail_chars
+    let bytes: u64 = 0u64
+    let ci: u64 = 0u64
+    let head_end: u64 = 0u64
+    let tail_start: u64 = s.len()
+    for c in s.chars() {
+        if ci == head_chars { head_end = bytes }
+        if ci == tail_from { tail_start = bytes }
+        bytes += std.text.from_scalar(c).len()
+        ci += 1u64
+    }
+    "${s[0..head_end]}…${s[tail_start..]}"
 }
