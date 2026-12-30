@@ -1,0 +1,122 @@
+/// Comparaison d'un modèle `verify` avec le vrai code de Plume, commune à tous les modèles.
+///
+/// `verify.Sut` n'a droit à aucun accès système. Le test joue donc d'abord tous les chemins sur le
+/// vrai code et note ce qu'il observe dans un arbre ; `conform` parcourt ensuite cet arbre. Un
+/// chemin absent de l'arbre est refusé : il fait échouer la comparaison, il ne peut pas la faire
+/// réussir.
+namespace app
+
+struct VerNoeud<S, A> {
+    vu: S
+    actes: Vec<A>
+    suites: Vec<u64>
+}
+
+struct VerArbre<S, A> {
+    noeuds: Vec<VerNoeud<S, A>>
+    ici: u64
+}
+
+fn ver_suite<S, A: std.Eq>(n: VerNoeud<S, A>, a: A) -> Option<u64> {
+    for i in 0..n.actes.len() { if n.actes[i] == a { return .Some(n.suites[i]) } }
+    .None
+}
+
+/// Suit l'action `a` dans l'arbre. Rend faux si ce chemin n'a pas été joué.
+fn ver_suivre<S, A: std.Eq>(mut arbre: VerArbre<S, A>, a: A) -> bool {
+    match ver_suite<S, A>(arbre.noeuds[arbre.ici], a) {
+        .Some(n) => { arbre.ici = n; true }
+        .None => false
+    }
+}
+
+/// Un chemin d'actions à jouer depuis zéro, et l'état que le modèle annonce après chacune.
+///
+/// `de` numérote l'état de départ, dans l'ordre où ils sont découverts ; `neuf` dit que ce chemin est le
+/// premier à atteindre son arrivée. Un état est toujours atteint avant de servir de départ.
+struct VerChemin<S, A> { actes: Vec<A>, attendus: Vec<S>, de: u64 = 0u64, neuf: bool = false }
+
+/// Les chemins à jouer sur le vrai code : un par transition du modèle, chacun passant par le plus
+/// court chemin connu vers son état de départ.
+struct VerPlan<S, A> {
+    a_jouer: Vec<VerChemin<S, A>>
+    arbre: VerArbre<S, A>
+    ici: u64
+    ecarts: Vec<str>
+}
+
+fn ver_plan<M: verify.Model<S, A>, S: Copy + std.Eq + std.Hash, A: Copy + std.Eq>(m: M) -> VerPlan<S, A> {
+    let etats: Vec<S> = []
+    verify.Model.init(m, mut etats)
+    let vus: Map<S, bool> = Map.new()
+    vus.insert(etats[0].clone(), true)
+    let connus: Vec<VerChemin<S, A>> = [VerChemin { actes: [], attendus: [] }]
+    let a_jouer: Vec<VerChemin<S, A>> = []
+    let i = 0u64
+    while i < etats.len() {
+        let actes: Vec<A> = []
+        verify.Model.actions(m, etats[i], mut actes)
+        for x in 0..actes.len() {
+            let a: A = actes[x].clone()
+            let suite: S = match verify.Model.step(m, etats[i], a) { .Some(n) => n, .None => { continue } }
+            let c = VerChemin<S, A> { actes: connus[i].actes.clone(), attendus: connus[i].attendus.clone(), de: i }
+            c.actes.push(a)
+            c.attendus.push(suite)
+            if !vus.contains(suite) {
+                vus.insert(suite, true)
+                c.neuf = true
+                etats.push(suite)
+                connus.push(VerChemin<S, A> { actes: c.actes.clone(), attendus: c.attendus.clone() })
+            }
+            a_jouer.push(move c)
+        }
+        i += 1u64
+    }
+    VerPlan { a_jouer: move a_jouer, arbre: VerArbre { noeuds: [], ici: 0u64 }, ici: 0u64, ecarts: [] }
+}
+
+/// À appeler en tête de chaque chemin, avec l'état du vrai code remis à zéro.
+fn ver_debut<S: Copy, A>(mut p: VerPlan<S, A>, vu: S) {
+    if p.arbre.noeuds.len() == 0u64 { p.arbre.noeuds.push(VerNoeud { vu: vu, actes: [], suites: [] }) }
+    p.ici = 0u64
+}
+
+/// Vrai si l'étape `i` du chemin `n` a déjà été observée : inutile de relire la base. L'étape juste
+/// avant la dernière est toujours relue, pour vérifier que le vrai code se répète.
+fn ver_sauter<S, A: Copy + std.Eq>(mut p: VerPlan<S, A>, n: u64, i: u64) -> bool {
+    let c = p.a_jouer[n]
+    if i + 2u64 >= c.actes.len() { return false }
+    match ver_suite<S, A>(p.arbre.noeuds[p.ici], c.actes[i]) {
+        .Some(x) => { p.ici = x; true }
+        .None => false
+    }
+}
+
+/// Range l'état observé après l'étape `i` du chemin `n`. Rend faux s'il diffère du modèle.
+fn ver_noter<S: Copy + std.Eq + std.Show, A: Copy + std.Eq>(mut p: VerPlan<S, A>, n: u64, i: u64, vu: S) -> bool {
+    let a: A = p.a_jouer[n].actes[i].clone()
+    match ver_suite<S, A>(p.arbre.noeuds[p.ici], a) {
+        .Some(x) => {
+            // Le même chemin doit toujours donner le même état.
+            if !(p.arbre.noeuds[x].vu == vu) { p.arbre.noeuds[x].vu = vu; p.ecarts.push("chemin ${n}, étape ${i} : le vrai code ne se répète pas : ${vu}"); return false }
+            p.ici = x
+        }
+        .None => {
+            let x = p.arbre.noeuds.len()
+            p.arbre.noeuds.push(VerNoeud { vu: vu, actes: [], suites: [] })
+            p.arbre.noeuds[p.ici].actes.push(a)
+            p.arbre.noeuds[p.ici].suites.push(x)
+            p.ici = x
+        }
+    }
+    let attendu: S = p.a_jouer[n].attendus[i]
+    if !(attendu == vu) { p.ecarts.push("chemin ${n}, étape ${i}\nvrai code : ${vu}\nmodèle    : ${attendu}"); return false }
+    true
+}
+
+/// Le nom des actions du chemin `n`, pour décrire un écart.
+fn ver_dire<M: verify.Named<A>, S, A: Copy>(m: M, p: VerPlan<S, A>, n: u64) -> str {
+    let l = ""
+    for a in p.a_jouer[n].actes { l = "${l} ${verify.Named.action_name(m, a)} >" }
+    l
+}

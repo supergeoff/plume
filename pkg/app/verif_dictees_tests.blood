@@ -13,17 +13,17 @@
 /// « expiré ».
 namespace app
 
-@derive(Eq, Ord, Hash, Copy)
+@derive(Eq, Ord, Hash, Copy, Show)
 priv enum DicEtape { Vide, Ecoute, Arret, Envoi, Attente, Collage, Finie, Echouee, Annulee, Perdue }
 
-@derive(Eq, Ord, Hash, Copy)
+@derive(Eq, Ord, Hash, Copy, Show)
 priv enum DicAudio { Aucun, Garde, Efface }
 
 /// Ce que Plume croit faire : repos, enregistrement, transcription ou message.
-@derive(Eq, Ord, Hash, Copy)
+@derive(Eq, Ord, Hash, Copy, Show)
 priv enum DicVue { Repos, Ecoute, Transcription, Message }
 
-@derive(Eq, Ord, Hash, Copy)
+@derive(Eq, Ord, Hash, Copy, Show)
 priv struct Dic {
     priv etape: DicEtape
     /// La réponse de démarrage du micro n'est pas encore arrivée.
@@ -40,7 +40,7 @@ priv struct Dic {
     priv collages: u8
 }
 
-@derive(Eq, Ord, Hash, Copy)
+@derive(Eq, Ord, Hash, Copy, Show)
 priv struct DicEtat {
     priv d0: Dic
     priv d1: Dic
@@ -597,7 +597,7 @@ priv fn dic_vue(r: DicReel, k: u8) -> Dic needs { std.sys.Fs } {
     Dic { etape, demarre, micro, geste: r.geste[i] && (micro || demarre), audio, tard, echap: r.echap[i], collages: r.collages[i] }
 }
 
-priv fn dic_noter(mut r: DicReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+priv fn dic_noter(mut r: DicReel) -> DicEtat needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
     dic_relire(mut r)
     let perdu = r.vu.suivie == 99u8
     let vue: DicVue = match r.app.dict_phase { 0u64 => .Repos, 1u64 => .Ecoute, 2u64 => .Transcription, _ => .Message }
@@ -609,6 +609,7 @@ priv fn dic_noter(mut r: DicReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env
         garde_echap: r.garde_echap, helper: r.vivant, reunion: r.app.rec_active, reunion_micro, touche: r.touche
         pastille: r.app.pill_visible, minuteur: r.app.dict_pill_until_ms > 0u64
     }
+    r.vu
 }
 
 /// Donne au vrai code la réponse `suite` à la requête `kind` de la dictée `k`.
@@ -730,146 +731,46 @@ priv fn dic_zero(mut r: DicReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env,
     r.enregistre = [false, false]
     r.collages = [0u8, 0u8]
     dic_lancer(mut r)
-    dic_noter(mut r)
+    let _ = dic_noter(mut r)
 }
 
-// `Sut` n'a droit à aucun accès système. Le test joue donc d'abord tous les chemins sur le vrai
-// code et note ce qu'il observe dans un arbre ; `conform` parcourt ensuite cet arbre. Un chemin
-// absent de l'arbre est refusé : il fait échouer la comparaison, il ne peut pas la faire réussir.
-
-priv struct DicNoeud {
-    priv vu: DicEtat
-    priv actes: Vec<DicAct>
-    priv suites: Vec<u64>
-}
-
-priv struct DicArbre {
-    priv noeuds: Vec<DicNoeud>
-    priv ici: u64
-}
-
-priv fn dic_suite(n: DicNoeud, a: DicAct) -> Option<u64> {
-    for i in 0..n.actes.len() { if n.actes[i] == a { return .Some(n.suites[i]) } }
-    .None
-}
-
-impl verify.Sut<DicEtat, DicAct> for DicArbre {
+impl verify.Sut<DicEtat, DicAct> for VerArbre<DicEtat, DicAct> {
     fn reset(mut sut: Self) { sut.ici = 0u64 }
-    fn apply(mut sut: Self, a: DicAct) fails { verify.Refused } {
-        match dic_suite(sut.noeuds[sut.ici], a) {
-            .Some(n) => { sut.ici = n }
-            .None => { fail verify.Refused {} }
-        }
-    }
+    fn apply(mut sut: Self, a: DicAct) fails { verify.Refused } { if !ver_suivre<DicEtat, DicAct>(mut sut, a) { fail verify.Refused {} } }
     fn observe(sut: Self) -> DicEtat { sut.noeuds[sut.ici].vu }
 }
 
-/// Joue `chemin` sur le vrai code depuis zéro et range chaque état observé dans l'arbre.
-/// S'arrête au premier écart avec le modèle et rend faux.
-priv fn dic_parcourir(m: DicModele, mut r: DicReel, mut arbre: DicArbre, chemin: Vec<DicAct>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
-    dic_zero(mut r)
-    if arbre.noeuds.len() == 0u64 { arbre.noeuds.push(DicNoeud { vu: r.vu, actes: [], suites: [] }) }
-    let ici = 0u64
-    let s = dic_debut()
-    for i in 0..chemin.len() {
-        let a = chemin[i]
-        let fait = dic_jouer(mut r, a)
-        let connu = dic_suite(arbre.noeuds[ici], a)
-        // Une étape déjà observée n'est pas relue en base, sauf juste avant la dernière action.
-        if connu is .Some(n) && i + 2u64 < chemin.len() {
-            dic_relire(mut r)
-            r.vu = arbre.noeuds[n].vu
-        } else {
-            dic_noter(mut r)
-        }
-        if !fait { return false }
-        match connu {
-            .Some(n) => {
-                // Le même chemin doit toujours donner le même état.
-                if !(arbre.noeuds[n].vu == r.vu) { arbre.noeuds[n].vu = r.vu; return false }
-                ici = n
-            }
-            .None => {
-                let n = arbre.noeuds.len()
-                arbre.noeuds.push(DicNoeud { vu: r.vu, actes: [], suites: [] })
-                arbre.noeuds[ici].actes.push(a)
-                arbre.noeuds[ici].suites.push(n)
-                ici = n
-            }
-        }
-        match dic_pas(m, s, a) {
-            .Some(n) => { s = n }
-            .None => { return false }
-        }
-        if !(s == r.vu) { return false }
-    }
-    true
-}
-
-/// Compare chaque transition du modèle au vrai code.
-priv fn dic_comparer(m: DicModele, dir: str) -> verify.Proof<DicAct> needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
-    let libre = DicModele { regles: false, ..m }
-    let sp = dic_spec(libre)
+/// Compare chaque transition du modèle au vrai code. Les règles sont coupées, sinon l'exploration
+/// s'arrête au premier défaut avant d'avoir tout vu.
+priv fn dic_comparer(demande: DicModele, dir: str) -> verify.Proof<DicAct> needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let m = DicModele { regles: false, ..demande }
+    let sp = verify.spec<DicModele, DicEtat, DicAct>(m)
     let space = sp.try_explore(.{ name: "dictees" }).space
     let r = dic_reel(dir, m.maintenir)
-    let arbre = DicArbre { noeuds: [], ici: 0u64 }
+    let plan = ver_plan<DicModele, DicEtat, DicAct>(m)
     let t = std.time.Timer.start()
-    let vus: Map<DicEtat, bool> = Map.new()
-    let etats: Vec<DicEtat> = [dic_debut()]
-    let chemins: Vec<Vec<DicAct>> = [[]]
-    vus.insert(dic_debut(), true)
-    let i = 0u64
-    let ecarts = 0u64
-    while ecarts < 6u64 && i < etats.len() {
-        let actes: Vec<DicAct> = []
-        verify.Model.actions(libre, etats[i], mut actes)
-        for a in actes {
-            let chemin = chemins[i].clone()
-            chemin.push(a)
-            if !dic_parcourir(libre, mut r, mut arbre, chemin) {
-                ecarts += 1u64
-                dic_dire_ecart(libre, r, chemin)
-                if ecarts >= 6u64 { break }
-                continue
-            }
-            if dic_pas(libre, etats[i], a) is .Some(n) {
-                if !vus.contains(n) {
-                    vus.insert(n, true)
-                    etats.push(n)
-                    chemins.push(chemin)
-                }
+    let n = 0u64
+    while n < plan.a_jouer.len() && plan.ecarts.len() < 6u64 {
+        dic_zero(mut r)
+        ver_debut<DicEtat, DicAct>(mut plan, if n == 0u64 { dic_noter(mut r) } else { plan.arbre.noeuds[0].vu })
+        let bon = true
+        for i in 0..plan.a_jouer[n].actes.len() {
+            if !bon { continue }
+            if !dic_jouer(mut r, plan.a_jouer[n].actes[i]) {
+                plan.ecarts.push("chemin ${n}, étape ${i} : le vrai code ne permet pas cette action")
+                bon = false
+            } else if ver_sauter<DicEtat, DicAct>(mut plan, n, i) {
+                dic_relire(mut r)
+            } else {
+                bon = ver_noter<DicEtat, DicAct>(mut plan, n, i, dic_noter(mut r))
             }
         }
-        i += 1u64
+        if !bon { std.sys.Stdio.eprintln("écart :${ver_dire<DicModele, DicEtat, DicAct>(m, plan, n)}\n${plan.ecarts[plan.ecarts.len() - 1u64]}") }
+        n += 1u64
     }
     helper_stop(r.app.helper)
-    std.sys.Stdio.eprintln("maintenir=${m.maintenir} réunion=${m.avec_reunion} dictées=${m.dictees} : ${space.states_len()} états, ${space.generated_edges()} transitions, ${r.tour} parcours réels, ${t.elapsed_ms()} ms")
-    sp.try_conform(space, mut arbre, .{ name: "dictees" })
-}
-
-priv fn dic_dire_ecart(m: DicModele, r: DicReel, chemin: Vec<DicAct>) needs { std.sys.Stdio } {
-    let l = "écart :"
-    let s = dic_debut()
-    for a in chemin {
-        l = "${l} ${verify.Named.action_name(m, a)} >"
-        if dic_pas(m, s, a) is .Some(n) { s = n }
-    }
-    std.sys.Stdio.eprintln(l)
-    std.sys.Stdio.eprintln("vrai code : ${dic_texte(r.vu)}")
-    std.sys.Stdio.eprintln("modèle    : ${dic_texte(s)}")
-}
-
-priv fn dic_num(e: DicEtape) -> str {
-    match e { .Vide => "vide", .Ecoute => "écoute", .Arret => "arrêt", .Envoi => "envoi", .Attente => "attente", .Collage => "collage", .Finie => "finie", .Echouee => "échouée", .Annulee => "annulée", .Perdue => "PERDUE" }
-}
-
-priv fn dic_texte(s: DicEtat) -> str {
-    let l = "vue=${match s.vue { .Repos => "repos", .Ecoute => "écoute", .Transcription => "transcription", .Message => "message" }} suivie=${s.suivie} échap=${s.garde_echap} helper=${s.helper} réunion=${s.reunion}/${s.reunion_micro} touche=${s.touche} pastille=${s.pastille}/${s.minuteur}"
-    for k in 0u8..2u8 {
-        let d = dic_lire(s, k)
-        l = "${l} | ${dic_num(d.etape)} dém=${d.demarre} mic=${d.micro} geste=${d.geste} audio=${match d.audio { .Aucun => 0u8, .Garde => 1u8, .Efface => 2u8 }} tard=${d.tard} annulé=${d.echap} collages=${d.collages}"
-    }
-    l
+    std.sys.Stdio.eprintln("dictees : ${space.states_len()} états, ${space.generated_edges()} transitions, ${n} parcours réels, ${t.elapsed_ms()} ms")
+    sp.try_conform(space, mut plan.arbre, .{ name: "dictees" })
 }
 
 /// Le code actuel, défauts compris, suit le modèle sur chaque transition.
@@ -935,7 +836,7 @@ priv fn dic_defaut(dir: str, regle: str, chemin: Vec<DicAct>) -> str needs { std
     dic_zero(mut r)
     for a in chemin {
         let _ = dic_jouer(mut r, a)
-        dic_noter(mut r)
+        let _ = dic_noter(mut r)
     }
     helper_stop(r.app.helper)
     let casse: Vec<verify.FailureId> = []

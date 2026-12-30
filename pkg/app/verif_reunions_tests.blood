@@ -1,0 +1,948 @@
+/// Modèle n° 2 : suivi de réunion.
+///
+/// Le modèle décrit une réunion de deux parties, ses essais programmés, les demandes en route vers
+/// les serveurs et l'origine de chaque résultat rangé. Comme le modèle n° 1, il existe en deux
+/// versions : le comportement voulu, prouvé, et le code actuel (`REU_CODE`), comparé au vrai
+/// `AppState`.
+///
+/// Laissés de côté : le découpage en parties, le contenu du texte, les locuteurs, l'export, l'import,
+/// le serveur qui répond sans file d'attente, l'arrêt du helper (modèle n° 1) et les durées. Un essai
+/// programmé peut toujours partir. Un seul résumé à jour est en route à la fois.
+namespace app
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum ReuEtape { AFaire, Envoyee, EnFile, EnAttente, Finie, Inconnue }
+
+/// D'où vient ce qui est rangé : de la bonne demande, d'une demande d'avant la relance, ou d'une
+/// autre partie.
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum ReuOrigine { Vide, Bon, Vieux, Autre }
+
+/// Une tâche du serveur : la partie envoyée, et si elle date d'après la dernière relance.
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct ReuTache { priv existe: bool, priv partie: u8, priv frais: bool }
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum ReuQuoi { Rien, Envoi, Suivi, Resume }
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct ReuDemande { priv quoi: ReuQuoi, priv partie: u8, priv frais: bool, priv tache: ReuTache }
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct ReuPartie { priv etape: ReuEtape, priv tache: ReuTache, priv contenu: ReuOrigine }
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct ReuEtat {
+    priv existe: bool
+    priv p0: ReuPartie
+    priv p1: ReuPartie
+    /// Le numéro de tâche unique noté sur la réunion, et non sur la partie.
+    priv tache: ReuTache
+    priv transcrite: bool
+    /// Les essais sont arrêtés, la cause est affichée.
+    priv arret: bool
+    /// L'arrêt vient d'une panne passagère, qui n'aurait dû que retarder l'essai.
+    priv arret_panne: bool
+    /// L'écran dit « En attente du serveur ».
+    priv attente: bool
+    priv resume: ReuOrigine
+    priv erreur: ReuOrigine
+    priv resume_attendu: bool
+    /// Essais programmés, un bit par sorte (`E_*`).
+    priv essais: u8
+    priv r0: ReuDemande
+    priv r1: ReuDemande
+    priv r2: ReuDemande
+    /// Gestes et redémarrages encore permis (`SANS_LIMITE` : jamais décompté).
+    priv gestes: u8
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum ReuAct {
+    Essai(u8), Accepte(u8), Encours(u8), Texte(u8), Panne(u8), Refus(u8), Expire(u8)
+    /// La tâche est acceptée, puis Plume se coupe entre ses deux écritures en base.
+    Coupure(u8)
+    Redemarre, Reprendre, Relancer, Retranscrire, Refaire, Supprimer
+}
+
+@derive(Copy)
+priv struct ReuDefauts {
+    /// Une réponse demandée avant une relance est rangée comme si elle était à jour.
+    priv reponse_perimee: bool = false
+    priv resume_perime: bool = false
+    /// Le suivi d'une partie lit la tâche notée sur la réunion.
+    priv tache_commune: bool = false
+    /// Une réponse arrivée après la suppression est rangée.
+    priv reponse_apres_suppression: bool = false
+    /// Au redémarrage, un essai s'ajoute à celui déjà programmé : la partie part deux fois.
+    priv essai_en_double: bool = false
+    // Fautes inventées, ou déjà corrigées dans le code.
+    /// L'ancien défaut signalé : la relance oubliée si un résumé est en route.
+    priv reprise_oubliee: bool = false
+    priv panne_sans_suite: bool = false
+    priv transcrite_trop_tot: bool = false
+    priv refus_reessaie: bool = false
+    priv panne_arrete: bool = false
+}
+
+/// Les défauts constatés dans le code actuel.
+priv const REU_CODE: ReuDefauts = ReuDefauts { reponse_perimee: true, resume_perime: true, tache_commune: true, reponse_apres_suppression: true, essai_en_double: true }
+
+@derive(Copy)
+priv struct ReuModele {
+    priv regles: bool = true
+    /// Une limite réduit les chemins explorés : elle ne sert qu'à la comparaison avec le vrai code.
+    priv gestes: u8 = SANS_LIMITE
+    /// Le seul geste permis, pour découper la comparaison.
+    priv seul: Option<ReuAct> = .None
+    priv defauts: ReuDefauts = ReuDefauts {}
+}
+
+priv const SANS_LIMITE: u8 = 255u8
+priv const E_ENVOI: u8 = 1u8
+priv const E_SUIVI: u8 = 4u8
+priv const E_REPRISE: u8 = 16u8
+priv const E_FINIR: u8 = 32u8
+priv const E_RESUME: u8 = 64u8
+
+/// Le bit d'un essai propre à une partie.
+priv fn reu_bit(base: u8, partie: u8) -> u8 { if partie == 0u8 { base } else { base * 2u8 } }
+
+priv const REU_SANS_TACHE: ReuTache = ReuTache { existe: false, partie: 0u8, frais: false }
+priv const REU_RIEN: ReuDemande = ReuDemande { quoi: .Rien, partie: 0u8, frais: false, tache: REU_SANS_TACHE }
+priv const REU_PARTIE: ReuPartie = ReuPartie { etape: .AFaire, tache: REU_SANS_TACHE, contenu: .Vide }
+
+priv fn reu_debut() -> ReuEtat {
+    ReuEtat {
+        existe: true, p0: REU_PARTIE, p1: REU_PARTIE, tache: REU_SANS_TACHE, transcrite: false, arret: false, arret_panne: false, attente: false
+        resume: .Vide, erreur: .Vide, resume_attendu: false, essais: E_REPRISE, r0: REU_RIEN, r1: REU_RIEN, r2: REU_RIEN, gestes: SANS_LIMITE
+    }
+}
+
+priv fn reu_partie(s: ReuEtat, k: u8) -> ReuPartie { if k == 0u8 { s.p0 } else { s.p1 } }
+priv fn reu_poser(s: ReuEtat, k: u8, p: ReuPartie) -> ReuEtat { if k == 0u8 { ReuEtat { p0: p, ..s } } else { ReuEtat { p1: p, ..s } } }
+priv fn reu_demande(s: ReuEtat, i: u8) -> ReuDemande { if i == 0u8 { s.r0 } else if i == 1u8 { s.r1 } else { s.r2 } }
+
+/// Range les demandes dans un ordre fixe, pour ne pas compter deux fois le même état.
+priv fn reu_trier(s: ReuEtat) -> ReuEtat {
+    let n = s
+    if n.r0 < n.r1 { let t = n.r0; n.r0 = n.r1; n.r1 = t }
+    if n.r1 < n.r2 { let t = n.r1; n.r1 = n.r2; n.r2 = t }
+    if n.r0 < n.r1 { let t = n.r0; n.r0 = n.r1; n.r1 = t }
+    n
+}
+
+priv fn reu_retirer(s: ReuEtat, i: u8) -> ReuEtat {
+    let n = s
+    if i == 0u8 { n.r0 = REU_RIEN } else if i == 1u8 { n.r1 = REU_RIEN } else { n.r2 = REU_RIEN }
+    reu_trier(n)
+}
+
+/// Ajoute une demande. `.None` si trois demandes sont déjà en route : le test de portée vérifie que
+/// cette limite n'est jamais atteinte.
+priv fn reu_demander(s: ReuEtat, d: ReuDemande) -> Option<ReuEtat> {
+    if !(s.r2.quoi is .Rien) { return .None }
+    .Some(reu_trier(ReuEtat { r2: d, ..s }))
+}
+
+priv fn reu_a(s: ReuEtat, e: u8) -> bool { (s.essais & e) != 0u8 }
+priv fn reu_plus(s: ReuEtat, e: u8) -> ReuEtat { ReuEtat { essais: s.essais | e, ..s } }
+priv fn reu_moins(s: ReuEtat, e: u8) -> ReuEtat { ReuEtat { essais: s.essais & (255u8 - e), ..s } }
+
+priv fn reu_perimer(d: ReuDemande) -> ReuDemande {
+    if d.quoi is .Rien { return d }
+    ReuDemande { frais: false, tache: ReuTache { frais: false, ..d.tache }, ..d }
+}
+
+/// Repart de zéro pour les deux parties. Tout ce qui est encore en route devient périmé.
+priv fn reu_repartir(s: ReuEtat) -> ReuEtat {
+    reu_trier(ReuEtat {
+        p0: ReuPartie { contenu: s.p0.contenu, ..REU_PARTIE }, p1: ReuPartie { contenu: s.p1.contenu, ..REU_PARTIE }
+        tache: REU_SANS_TACHE, arret: false, arret_panne: false, attente: false, essais: E_REPRISE
+        r0: reu_perimer(s.r0), r1: reu_perimer(s.r1), r2: reu_perimer(s.r2), ..s
+    })
+}
+
+priv fn reu_envoyer(s: ReuEtat, k: u8) -> Option<ReuEtat> {
+    let n = reu_moins(s, reu_bit(E_ENVOI, k))
+    n = reu_poser(n, k, ReuPartie { etape: .Envoyee, tache: REU_SANS_TACHE, ..reu_partie(n, k) })
+    n.arret = false
+    n.arret_panne = false
+    n.attente = false
+    reu_demander(n, ReuDemande { quoi: .Envoi, partie: k, frais: true, tache: REU_SANS_TACHE })
+}
+
+priv fn reu_arreter(m: ReuModele, s: ReuEtat, k: u8) -> ReuEtat {
+    let n = ReuEtat { arret: true, attente: false, essais: 0u8, ..s }
+    if m.defauts.refus_reessaie { reu_plus(n, reu_bit(E_ENVOI, k)) } else { n }
+}
+
+/// Le serveur n'a plus la tâche : la partie doit être renvoyée.
+priv fn reu_renvoyer(s: ReuEtat, k: u8) -> ReuEtat {
+    let n = s
+    if s.existe {
+        n = reu_poser(s, k, ReuPartie { etape: .AFaire, tache: REU_SANS_TACHE, ..reu_partie(s, k) })
+        n.arret = false
+    n.arret_panne = false
+        n.attente = true
+        n.tache = REU_SANS_TACHE
+    }
+    reu_plus(n, reu_bit(E_ENVOI, k))
+}
+
+priv fn reu_resumer(s: ReuEtat) -> Option<ReuEtat> {
+    let n = reu_moins(s, E_RESUME)
+    if !s.transcrite { return .Some(n) }
+    n.resume_attendu = true
+    n.erreur = .Vide
+    reu_demander(n, ReuDemande { quoi: .Resume, partie: 0u8, frais: true, tache: REU_SANS_TACHE })
+}
+
+priv fn reu_toutes_finies(s: ReuEtat) -> bool { s.p0.etape is .Finie && s.p1.etape is .Finie }
+
+/// Toutes les parties sont là : la réunion est transcrite, le résumé part s'il manque.
+priv fn reu_finir(s: ReuEtat) -> Option<ReuEtat> {
+    let n = ReuEtat { transcrite: true, tache: REU_SANS_TACHE, attente: false, ..s }
+    if s.resume is .Vide && s.erreur is .Vide && !s.resume_attendu { reu_resumer(n) } else { .Some(n) }
+}
+
+priv fn reu_essai(m: ReuModele, s: ReuEtat, bit: u8) -> Option<ReuEtat> {
+    if !reu_a(s, bit) { return .None }
+    let n = reu_moins(s, bit)
+    if !s.existe { return .Some(n) }
+    if bit < E_SUIVI { return reu_envoyer(n, if bit == E_ENVOI { 0u8 } else { 1u8 }) }
+    if bit < E_REPRISE {
+        let k = if bit == E_SUIVI { 0u8 } else { 1u8 }
+        let t = if m.defauts.tache_commune { s.tache } else { reu_partie(s, k).tache }
+        if !t.existe { return .Some(reu_plus(n, reu_bit(E_ENVOI, k))) }
+        return reu_demander(n, ReuDemande { quoi: .Suivi, partie: k, frais: true, tache: t })
+    }
+    if bit == E_RESUME { return reu_resumer(n) }
+    if bit == E_FINIR { return if reu_toutes_finies(s) { reu_finir(n) } else { .None } }
+    if s.arret { return .Some(n) }
+    // La relance attend que les demandes en route soient revenues.
+    if !(s.r0.quoi is .Rien) { return if m.defauts.reprise_oubliee { .Some(n) } else { .None } }
+    if reu_toutes_finies(s) { return reu_finir(n) }
+    reu_envoyer(n, if s.p0.etape is .Finie { 1u8 } else { 0u8 })
+}
+
+priv fn reu_reponse(m: ReuModele, s: ReuEtat, a: ReuAct, i: u8) -> Option<ReuEtat> {
+    let d = reu_demande(s, i)
+    let f = m.defauts
+    let k = d.partie
+    let possible = match a {
+        .Accepte(_) => d.quoi is .Envoi
+        .Coupure(_) => s.existe && d.quoi is .Envoi
+        .Encours(_) | .Expire(_) => d.quoi is .Suivi
+        .Texte(_) => d.quoi is .Suivi | .Resume
+        _ => !(d.quoi is .Rien)
+    }
+    if !possible { return .None }
+    let n = reu_retirer(s, i)
+    let ignore = if !s.existe { !f.reponse_apres_suppression } else if d.quoi is .Resume { !d.frais && !f.resume_perime } else { !d.frais && !f.reponse_perimee }
+    if ignore { return if a is .Coupure(_) { .Some(reu_redemarrer(m, n)) } else { .Some(n) } }
+    if d.quoi is .Resume {
+        if !s.existe { return .Some(n) }
+        n.resume_attendu = false
+        let origine: ReuOrigine = if d.frais { .Bon } else { .Vieux }
+        if a is .Texte(_) { n.resume = origine; n.erreur = .Vide } else { n.erreur = origine }
+        return .Some(n)
+    }
+    let p = reu_partie(s, k)
+    match a {
+        .Accepte(_) | .Encours(_) => {
+            let t = if d.quoi is .Envoi { ReuTache { existe: true, partie: k, frais: d.frais } } else { d.tache }
+            if s.existe {
+                n = reu_poser(n, k, ReuPartie { etape: .EnFile, tache: t, ..p })
+                n.tache = t
+                if d.quoi is .Envoi { n.arret = false; n.arret_panne = false; n.attente = false }
+            }
+            n = reu_plus(n, reu_bit(E_SUIVI, k))
+        }
+        .Coupure(_) => {
+            n = reu_poser(n, k, ReuPartie { etape: .EnFile, tache: ReuTache { existe: true, partie: k, frais: d.frais }, ..p })
+            n = reu_redemarrer(m, n)
+        }
+        .Texte(_) => {
+            let recu: ReuOrigine = if d.tache.partie != k { .Autre } else if d.tache.frais { .Bon } else { .Vieux }
+            if !s.existe {
+                n = reu_poser(n, k, ReuPartie { contenu: recu, ..p })
+                return .Some(reu_plus(n, E_REPRISE))
+            }
+            n = reu_poser(n, k, ReuPartie { etape: .Finie, tache: REU_SANS_TACHE, contenu: recu })
+            n.attente = false
+            if reu_toutes_finies(n) || f.transcrite_trop_tot { return reu_finir(n) }
+            n.transcrite = false
+            n = reu_plus(n, E_REPRISE)
+        }
+        .Panne(_) => {
+            if f.panne_arrete { return .Some(ReuEtat { arret_panne: true, ..reu_arreter(m, n, k) }) }
+            if d.quoi is .Envoi && s.existe {
+                n = reu_poser(n, k, ReuPartie { etape: .EnAttente, tache: REU_SANS_TACHE, ..p })
+                n.attente = true
+            }
+            if !f.panne_sans_suite { n = reu_plus(n, reu_bit(if d.quoi is .Envoi { E_ENVOI } else { E_SUIVI }, k)) }
+        }
+        .Refus(_) => { n = if s.existe { reu_arreter(m, n, k) } else { ReuEtat { essais: 0u8, ..n } } }
+        .Expire(_) => { n = reu_renvoyer(n, k) }
+        _ => { return .None }
+    }
+    .Some(n)
+}
+
+/// Plume repart de sa base : les demandes en route sont perdues, les essais programmés restent.
+priv fn reu_redemarrer(m: ReuModele, s: ReuEtat) -> ReuEtat {
+    let n = ReuEtat { r0: REU_RIEN, r1: REU_RIEN, r2: REU_RIEN, ..s }
+    if !s.existe || s.arret { return n }
+    if s.resume_attendu { return reu_plus(ReuEtat { resume_attendu: false, ..n }, E_RESUME) }
+    if s.transcrite || (s.essais != 0u8 && !m.defauts.essai_en_double) { return n }
+    if reu_toutes_finies(s) { return reu_plus(n, E_FINIR) }
+    let k = if s.p0.etape is .Finie { 1u8 } else { 0u8 }
+    reu_plus(n, reu_bit(if reu_partie(s, k).tache.existe { E_SUIVI } else { E_ENVOI }, k))
+}
+
+priv fn reu_resume_en_route(s: ReuEtat) -> bool {
+    let vu = false
+    for i in 0u8..3u8 { let d = reu_demande(s, i); if d.quoi is .Resume && d.frais { vu = true } }
+    vu
+}
+
+priv fn reu_pas(m: ReuModele, s: ReuEtat, a: ReuAct) -> Option<ReuEtat> {
+    let geste = a is .Coupure(_) | .Redemarre | .Reprendre | .Relancer | .Retranscrire | .Refaire | .Supprimer
+    if !geste || s.gestes == SANS_LIMITE { return reu_transition(m, s, a) }
+    if s.gestes == 0u8 { return .None }
+    if m.seul is .Some(g) && g != (if a is .Coupure(_) { ReuAct.Coupure(0u8) } else { a }) { return .None }
+    reu_transition(m, ReuEtat { gestes: s.gestes - 1u8, ..s }, a)
+}
+
+priv fn reu_transition(m: ReuModele, s: ReuEtat, a: ReuAct) -> Option<ReuEtat> {
+    match a {
+        .Essai(e) => { return reu_essai(m, s, e) }
+        .Accepte(i) | .Encours(i) | .Texte(i) | .Panne(i) | .Refus(i) | .Expire(i) | .Coupure(i) => { return reu_reponse(m, s, a, i) }
+        .Redemarre => { return .Some(reu_redemarrer(m, s)) }
+        _ => {}
+    }
+    if !s.existe { return .None }
+    match a {
+        .Reprendre => if s.arret && !s.transcrite { .Some(reu_plus(ReuEtat { arret: false, arret_panne: false, attente: false, ..s }, E_REPRISE)) } else { .None }
+        .Relancer => if !s.transcrite && (s.arret || s.attente) { .Some(reu_repartir(s)) } else { .None }
+        .Retranscrire => {
+            let n = reu_repartir(s)
+            n.p0 = REU_PARTIE
+            n.p1 = REU_PARTIE
+            .Some(ReuEtat { transcrite: false, resume: .Vide, erreur: .Vide, resume_attendu: false, ..n })
+        }
+        .Refaire => if s.transcrite && !reu_resume_en_route(s) { reu_resumer(s) } else { .None }
+        .Supprimer => {
+            let n = reu_repartir(s)
+            .Some(ReuEtat { existe: false, essais: 0u8, r0: n.r0, r1: n.r1, r2: n.r2, gestes: s.gestes, ..reu_debut() })
+        }
+        _ => .None
+    }
+}
+
+priv fn reu_casse(regle: str, quoi: str) -> verify.FailureId { verify.FailureId.invariant(regle, verify.FailureKind.Custom(quoi.clone())) }
+
+impl verify.Model<ReuEtat, ReuAct> for ReuModele {
+    fn init(m: Self, mut inits: Vec<ReuEtat>) { inits.push(ReuEtat { gestes: m.gestes, ..reu_debut() }) }
+    fn actions(m: Self, s: ReuEtat, mut out: Vec<ReuAct>) {
+        let seules: [ReuAct; 13] = [
+            .Essai(1u8), .Essai(2u8), .Essai(4u8), .Essai(8u8), .Essai(16u8), .Essai(32u8), .Essai(64u8)
+            .Redemarre, .Reprendre, .Relancer, .Retranscrire, .Refaire, .Supprimer
+        ]
+        for i in 0..13 { if reu_pas(m, s, seules[i]) is .Some(_) { out.push(seules[i]) } }
+        for k in 0u8..3u8 {
+            let reponses: [ReuAct; 7] = [.Accepte(k), .Encours(k), .Texte(k), .Panne(k), .Refus(k), .Expire(k), .Coupure(k)]
+            for i in 0..7 { if reu_pas(m, s, reponses[i]) is .Some(_) { out.push(reponses[i]) } }
+        }
+    }
+    fn step(m: Self, s: ReuEtat, a: ReuAct) -> Option<ReuEtat> { reu_pas(m, s, a) }
+    fn check(m: Self, s: ReuEtat, mut broken: Vec<verify.FailureId>) {
+        if !m.regles { return }
+        let reponse = false
+        let resume = false
+        for i in 0u8..3u8 {
+            let d = reu_demande(s, i)
+            if d.frais && (d.quoi is .Envoi | .Suivi) { reponse = true }
+            if d.quoi is .Resume && d.frais { resume = true }
+        }
+        if !s.existe {
+            if !(s.p0.contenu is .Vide) || !(s.p1.contenu is .Vide) { broken.push(reu_casse("3.3", "texte rangé après la suppression")) }
+            return
+        }
+        if !s.transcrite && !s.arret && s.essais == 0u8 && !reponse { broken.push(reu_casse("2.1", "transcription sans suite")) }
+        if s.resume_attendu && !resume && !reu_a(s, E_RESUME) { broken.push(reu_casse("2.1", "résumé annoncé sans suite")) }
+        if s.transcrite && s.resume is .Vide && s.erreur is .Vide && !resume && s.essais == 0u8 { broken.push(reu_casse("2.1", "résumé jamais demandé")) }
+        if s.p0.contenu is .Autre || s.p1.contenu is .Autre { broken.push(reu_casse("2.2", "résultat rangé dans une autre partie")) }
+        if s.p0.contenu is .Vieux || s.p1.contenu is .Vieux { broken.push(reu_casse("2.3", "ancien résultat rangé")) }
+        if s.resume is .Vieux || s.erreur is .Vieux { broken.push(reu_casse("2.3", "ancien résumé rangé")) }
+        if s.transcrite && (!reu_toutes_finies(s) || s.p0.contenu is .Vide || s.p1.contenu is .Vide) { broken.push(reu_casse("2.4", "transcrite sans toutes ses parties")) }
+        if s.arret_panne { broken.push(reu_casse("2.5", "arrêt pour une panne passagère")) }
+        if s.arret && s.essais != 0u8 { broken.push(reu_casse("2.5", "essai programmé après un arrêt")) }
+    }
+}
+
+impl verify.Named<ReuAct> for ReuModele {
+    fn action_name(_m: Self, a: ReuAct) -> str {
+        match a {
+            .Essai(1u8) => "envoi partie 1", .Essai(2u8) => "envoi partie 2", .Essai(4u8) => "suivi partie 1", .Essai(8u8) => "suivi partie 2"
+            .Essai(16u8) => "reprise", .Essai(32u8) => "finition", .Essai(_) => "essai du résumé"
+            .Accepte(i) => "tâche acceptée [${i}]", .Encours(i) => "toujours en cours [${i}]", .Texte(i) => "résultat reçu [${i}]"
+            .Panne(i) => "panne [${i}]", .Refus(i) => "refus [${i}]", .Expire(i) => "tâche expirée [${i}]", .Coupure(i) => "tâche acceptée puis coupure [${i}]"
+            .Redemarre => "redémarrage", .Reprendre => "Reprendre", .Relancer => "Renvoyer", .Retranscrire => "Transcrire de nouveau"
+            .Refaire => "Refaire le résumé", .Supprimer => "Supprimer"
+        }
+    }
+}
+
+priv fn reu_spec(m: ReuModele) -> verify.Spec<ReuModele, ReuEtat, ReuAct, verify.Exact<ReuModele, ReuEtat>> { verify.spec<ReuModele, ReuEtat, ReuAct>(m) }
+
+/// Situations que le comportement voulu doit atteindre : sans elles, une règle tiendrait à vide.
+priv fn reu_situations(space: verify.Space<ReuEtat, ReuAct, verify.Exact<ReuModele, ReuEtat>>) -> verify.ReachTracker {
+    let vu = verify.ReachTracker.new()
+    for i in 0..space.states_len() {
+        if space.get_cloned(i) is .Some(s) {
+            vu.sometimes("une partie finie, l'autre en route", s.p0.etape is .Finie && s.r0.quoi is .Suivi)
+            vu.sometimes("transcrite avec son résumé", s.transcrite && s.resume is .Bon)
+            vu.sometimes("résumé en échec, erreur visible", s.transcrite && s.erreur is .Bon)
+            vu.sometimes("demande périmée en route après une relance", s.existe && !(s.r0.quoi is .Rien) && !s.r0.frais)
+            vu.sometimes("résumé périmé en route", s.existe && s.r0.quoi is .Resume && !s.r0.frais)
+            vu.sometimes("demande en route après la suppression", !s.existe && !(s.r0.quoi is .Rien))
+            vu.sometimes("essais arrêtés", s.arret)
+            vu.sometimes("en attente du serveur", s.attente && reu_a(s, E_ENVOI))
+            vu.sometimes("les deux parties tiennent leur propre résultat", s.p0.contenu is .Bon && s.p1.contenu is .Bon)
+            // La limite de trois demandes n'enlève rien au comportement voulu.
+            vu.always("jamais trois demandes en route", s.r2.quoi is .Rien)
+        }
+    }
+    vu
+}
+
+test "modele reunions : le comportement voulu respecte les regles" {
+    provide { std.sys.Host } {
+        let trouve = reu_spec(ReuModele {}).try_explore(.{ name: "reunions" })
+        std.sys.Stdio.eprintln("modele 2 : ${trouve.space.states_len()} états, ${trouve.space.generated_edges()} transitions")
+        trouve.verdict.assert_proved()
+        reu_situations(trouve.space).assert_all()
+    }
+}
+
+priv fn reu_mutant(nom: str, f: ReuDefauts, regle: str, quoi: str) -> verify.BreakVerdict {
+    let preuve = reu_spec(ReuModele { defauts: f }).try_explore(.{ name: "reunions" }).verdict
+    verify.breaks(nom, preuve, op: .Some(regle.clone()), kind: .Some(verify.FailureKind.Custom(quoi.clone())))
+}
+
+test "modele reunions : retrouve seul chaque defaut du code" {
+    let d = ReuDefauts {}
+    verify.assert_all_break([
+        reu_mutant("réponse périmée", ReuDefauts { reponse_perimee: true, ..d }, "2.3", "ancien résultat rangé")
+        reu_mutant("résumé périmé", ReuDefauts { resume_perime: true, ..d }, "2.3", "ancien résumé rangé")
+        reu_mutant("tâche commune", ReuDefauts { tache_commune: true, ..d }, "2.2", "résultat rangé dans une autre partie")
+        reu_mutant("réponse après suppression", ReuDefauts { reponse_apres_suppression: true, ..d }, "3.3", "texte rangé après la suppression")
+        reu_mutant("essai en double", ReuDefauts { essai_en_double: true, ..d }, "2.5", "essai programmé après un arrêt")
+    ])
+}
+
+test "modele reunions : attrape les fautes inventees et l'ancien defaut" {
+    let d = ReuDefauts {}
+    verify.assert_all_break([
+        reu_mutant("relance oubliée pendant un résumé", ReuDefauts { reprise_oubliee: true, ..d }, "2.1", "transcription sans suite")
+        reu_mutant("panne sans suite", ReuDefauts { panne_sans_suite: true, ..d }, "2.1", "transcription sans suite")
+        reu_mutant("transcrite trop tôt", ReuDefauts { transcrite_trop_tot: true, ..d }, "2.4", "transcrite sans toutes ses parties")
+        reu_mutant("refus réessayé", ReuDefauts { refus_reessaie: true, ..d }, "2.5", "essai programmé après un arrêt")
+        reu_mutant("panne qui arrête", ReuDefauts { panne_arrete: true, ..d }, "2.5", "arrêt pour une panne passagère")
+    ])
+}
+
+/// Ce que le code actuel casse, dans tous les états atteints avec deux gestes au plus. La règle 2.1
+/// « transcription sans suite », celle du défaut déjà corrigé, ne doit pas y figurer.
+test "modele reunions : le code actuel casse exactement ces regles" {
+    let espace = reu_spec(ReuModele { regles: false, gestes: 2u8, defauts: REU_CODE }).try_explore(.{ name: "reunions" })
+    espace.verdict.assert_proved()
+    let vus: Map<str, bool> = Map.new()
+    for i in 0..espace.space.states_len() {
+        if espace.space.get_cloned(i) is .Some(s) {
+            let casse: Vec<verify.FailureId> = []
+            verify.Model.check(ReuModele {}, s, mut casse)
+            for id in casse { vus.insert(id.text(), true) }
+        }
+    }
+    let trouvees: Vec<str> = []
+    for (nom, _) in vus.entries() { trouvees.push(nom.clone()) }
+    trouvees.sort()
+    assert trouvees == [
+        "2.1 custom:résumé annoncé sans suite", "2.1 custom:résumé jamais demandé"
+        "2.2 custom:résultat rangé dans une autre partie"
+        "2.3 custom:ancien résultat rangé", "2.3 custom:ancien résumé rangé"
+        "2.4 custom:transcrite sans toutes ses parties"
+        "2.5 custom:essai programmé après un arrêt"
+        "3.3 custom:texte rangé après la suppression"
+    ]
+}
+
+// --- Lien avec le vrai code ---
+
+/// Une demande vue passer entre Plume et le faux helper.
+priv struct ReuVue { priv id: u64, priv quoi: ReuQuoi, priv partie: u8, priv tour: u64, priv tache: str }
+
+/// Le vrai `AppState` sur une base temporaire. Le faux helper renvoie ce qu'il reçoit : l'adresse de
+/// chaque suivi dit quelle tâche Plume demande vraiment.
+priv struct ReuReel {
+    priv racine: str
+    priv essai: u64
+    priv app: AppState
+    priv id: u64
+    /// Nombre de relances : sert à dater les demandes, les tâches et les textes.
+    priv tour: u64
+    priv textes: u64
+    priv demandes: Vec<ReuVue>
+    priv contenus: Vec<ReuOrigine>
+    priv resume: ReuOrigine
+    priv erreur: ReuOrigine
+    priv arret_panne: bool
+    priv gestes: u8
+    priv gestes_debut: u8
+    priv perdu: bool
+}
+
+priv fn reu_reel(racine: str, gestes: u8) -> ReuReel {
+    ReuReel {
+        racine: racine.clone(), essai: 0u64, app: AppState {}, id: 0u64, tour: 0u64, textes: 0u64, demandes: []
+        contenus: [.Vide, .Vide], resume: .Vide, erreur: .Vide, arret_panne: false, gestes: gestes, gestes_debut: gestes, perdu: false
+    }
+}
+
+priv fn reu_lancer(mut r: ReuReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let helper = if r.app.helper != 0u64 { r.app.helper } else { test_echo_helper() }
+    if r.app.detector_raw != 0u64 { let _ = std.hot.try_box_take<core.Detector>(r.app.detector_raw) }
+    let dir = std.path.join(r.racine, "r${r.essai}")
+    let s = AppState { data_dir: dir.clone(), db: std.path.join(dir, "plume.db"), helper: helper }
+    s.settings.audio_url = "https://a.example/v1"
+    s.settings.text_url = "https://t.example/v1"
+    s.settings.summary_model = "m"
+    initialize_runtime(mut s)
+    r.app = s
+    r.demandes = []
+}
+
+priv fn reu_tache_de(r: ReuReel, id: str) -> ReuTache {
+    if id.is_empty() { return REU_SANS_TACHE }
+    let bouts = id[1..].clone().split("g")
+    ReuTache { existe: true, partie: (act_parse_u64(bouts[0], 1u64) - 1u64).to_u8(), frais: act_parse_u64(bouts[1], 0u64) == r.tour }
+}
+
+priv fn reu_abstraite(r: ReuReel, v: ReuVue) -> ReuDemande {
+    ReuDemande { quoi: v.quoi, partie: v.partie, frais: v.tour == r.tour, tache: reu_tache_de(r, v.tache) }
+}
+
+/// Indices des demandes en route, dans l'ordre du modèle.
+priv fn reu_ordre(r: ReuReel) -> Vec<u64> {
+    let ordre: Vec<u64> = []
+    for i in 0..r.demandes.len() { ordre.push(i) }
+    for i in 0..ordre.len() { for j in i + 1u64..ordre.len() {
+        if reu_abstraite(r, r.demandes[ordre[i]]) < reu_abstraite(r, r.demandes[ordre[j]]) { let t = ordre[i]; ordre[i] = ordre[j]; ordre[j] = t }
+    } }
+    ordre
+}
+
+/// Le son des deux parties, factice.
+priv fn reu_audio(dir: str) needs { std.sys.Fs } {
+    if act_exists(session_file(dir, "part-2.flac")) { return }
+    act_make_dirs(dir)
+    let son = Vec.new<u8>()
+    for _ in 0..64u64 { son.push(1u8) }
+    for k in 1..3u64 { let _ = act_write_bytes(session_file(dir, "part-${k}.flac"), son.view_of()) }
+}
+
+priv fn reu_zero(mut r: ReuReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    act_remove_tree(std.path.join(r.racine, "r${r.essai}"))
+    r.essai += 1u64
+    let dir = std.path.join(r.racine, "r${r.essai}")
+    act_make_dirs(dir)
+    let _ = store_init(std.path.join(dir, "plume.db"))
+    r.tour = 0u64
+    r.contenus = [.Vide, .Vide]
+    r.resume = .Vide
+    r.erreur = .Vide
+    r.arret_panne = false
+    r.gestes = r.gestes_debut
+    reu_lancer(mut r)
+    // Une réunion arrêtée, déjà découpée en deux parties, dont la transcription va partir.
+    r.id = insert_meeting(r.app.db, Meeting { title: "T", created_at: 100u64, status: "recorded", parts_count: 2u64 })
+    let audio = meeting_audio_dir(dir, r.id)
+    let m = get_meeting(r.app.db, r.id) ?? Meeting {}
+    let _ = update_meeting(r.app.db, Meeting { audio_dir: audio.clone(), ..m })
+    reu_audio(audio)
+    for k in 1..3u64 {
+        let _ = upsert_part(r.app.db, PartRow { meeting_id: r.id, part: k, status: "pending" })
+    }
+    reload_meetings(mut r.app)
+    add_retry(mut r.app, "meeting_resume", r.id, 0u64, now_ms(), 0u64)
+}
+
+priv fn reu_relire(mut r: ReuReel) needs { std.sys.Clock, Native } {
+    let repere = req_ping(999999u64)
+    let _ = helper_send(r.app.helper, repere)
+    let t = std.time.Timer.start()
+    let fini = false
+    while !fini && t.elapsed_ms() < 5000u64 {
+        for l in helper_poll(r.app.helper) {
+            if l == repere { fini = true; continue }
+            if !l.contains("\"cmd\":\"http.") { continue }
+            let id = resp_u64(l, "id")
+            for p in r.app.pending {
+                if p.id != id || p.ref_id != r.id { continue }
+                let quoi: ReuQuoi = if p.kind == "meeting_send" { .Envoi } else if p.kind == "meeting_poll" { .Suivi } else if p.kind == "meeting_summary" { .Resume } else { .Rien }
+                let partie = if quoi is .Resume { 0u8 } else { (act_parse_u64(p.extra.split(":")[0], 1u64) - 1u64).to_u8() }
+                let tache = if quoi is .Suivi { resp_str(l, "url").split("/transcriptions/")[1].split("?")[0].clone() } else { "" }
+                r.demandes.push(ReuVue { id, quoi, partie, tour: r.tour, tache })
+            }
+        }
+    }
+    if !fini { r.perdu = true }
+}
+
+priv fn reu_noter(mut r: ReuReel) -> ReuEtat needs { std.sys.Clock, std.sys.Fs, Native } {
+    reu_relire(mut r)
+    let s = r.app
+    let vu = ReuEtat { existe: false, essais: 0u8, gestes: r.gestes, ..reu_debut() }
+    for e in s.retries {
+        if e.id != r.id { continue }
+        let k = if e.part == 2u64 { 1u8 } else { 0u8 }
+        let bit = if e.kind == "meeting_send" { reu_bit(E_ENVOI, k) } else if e.kind == "meeting_poll" { reu_bit(E_SUIVI, k) } else if e.kind == "meeting_resume" { E_REPRISE } else if e.kind == "meeting_finalize" { E_FINIR } else if e.kind == "summary" { E_RESUME } else { 128u8 }
+        vu.essais = vu.essais | bit
+    }
+    let ordre = reu_ordre(r)
+    if ordre.len() > 0u64 { vu.r0 = reu_abstraite(r, r.demandes[ordre[0]]) }
+    if ordre.len() > 1u64 { vu.r1 = reu_abstraite(r, r.demandes[ordre[1]]) }
+    if ordre.len() > 2u64 { vu.r2 = reu_abstraite(r, r.demandes[ordre[2]]) }
+    for k in 0u8..2u8 {
+        let p = REU_PARTIE
+        for x in list_parts(s.db, r.id) {
+            if x.part != k.to_u64() + 1u64 { continue }
+            p.etape = if x.status == "pending" { .AFaire } else if x.status == "sending" { .Envoyee } else if x.status == "queued" { .EnFile } else if x.status == "waiting" { .EnAttente } else if x.status == "done" { .Finie } else { .Inconnue }
+            p.tache = reu_tache_de(r, x.task_id)
+        }
+        if list_segments(s.db, r.id, k.to_u64() + 1u64).len() > 0u64 { p.contenu = r.contenus[k.to_u64()] }
+        vu = reu_poser(vu, k, p)
+    }
+    if get_meeting(s.db, r.id) is .Some(m) {
+        vu.existe = true
+        vu.tache = reu_tache_de(r, m.task_id)
+        vu.transcrite = m.transcribed
+        vu.arret = !m.halted.is_empty()
+        vu.arret_panne = vu.arret && r.arret_panne
+        vu.attente = m.status == "waiting" || m.next_try_at > 0u64
+        if !m.summary.is_empty() { vu.resume = r.resume }
+        if !m.summary_error.is_empty() { vu.erreur = r.erreur }
+        vu.resume_attendu = m.summary_pending
+    }
+    // Un message perdu ou une demande de trop ne doit jamais ressembler à un état du modèle.
+    if r.perdu || ordre.len() > 3u64 { vu.essais = 255u8 }
+    vu
+}
+
+priv fn reu_jouer(mut r: ReuReel, a: ReuAct) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let cmds = ui.Cmds.new<Msg>()
+    let geste = a is .Coupure(_) | .Redemarre | .Reprendre | .Relancer | .Retranscrire | .Refaire | .Supprimer
+    if geste && r.gestes != SANS_LIMITE { r.gestes -= 1u8 }
+    match a {
+        .Essai(e) => {
+            let vu = false
+            for i in 0..r.app.retries.len() {
+                let x = r.app.retries[i]
+                let k = if x.part == 2u64 { 1u8 } else { 0u8 }
+                let voulu = (x.kind == "meeting_send" && e == reu_bit(E_ENVOI, k)) || (x.kind == "meeting_poll" && e == reu_bit(E_SUIVI, k)) || (x.kind == "meeting_resume" && e == E_REPRISE) || (x.kind == "meeting_finalize" && e == E_FINIR) || (x.kind == "summary" && e == E_RESUME)
+                if voulu { vu = true }
+                r.app.retries[i].at_ms = if voulu { 1u64 } else { 9000000000000u64 }
+            }
+            process_retries(mut r.app, now_ms())
+            vu
+        }
+        .Redemarre => { reu_lancer(mut r); true }
+        .Reprendre => { handle_action(mut r.app, "meeting:resume:${r.id}", mut cmds); true }
+        .Relancer => {
+            r.tour += 1u64
+            handle_action(mut r.app, "meeting:resend:${r.id}", mut cmds)
+            true
+        }
+        .Retranscrire => {
+            r.tour += 1u64
+            handle_action(mut r.app, "meeting:retranscribe:${r.id}", mut cmds)
+            true
+        }
+        .Refaire => { handle_action(mut r.app, "meeting:summary:${r.id}", mut cmds); true }
+        .Supprimer => {
+            r.tour += 1u64
+            r.app.confirm_kind = "meeting"
+            r.app.confirm_id = r.id
+            confirm_delete(mut r.app)
+            true
+        }
+        .Accepte(i) | .Encours(i) | .Texte(i) | .Panne(i) | .Refus(i) | .Expire(i) | .Coupure(i) => reu_repondre(mut r, a, i.to_u64())
+    }
+}
+
+/// Donne au vrai code la réponse du serveur à la demande `i`.
+priv fn reu_repondre(mut r: ReuReel, a: ReuAct, i: u64) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let ordre = reu_ordre(r)
+    if i >= ordre.len() { return false }
+    let v = r.demandes.remove(ordre[i]) ?? ReuVue { id: 0u64, quoi: .Rien, partie: 0u8, tour: 0u64, tache: "" }
+    let k = v.partie.to_u64()
+    r.textes += 1u64
+    let tache = if v.quoi is .Envoi { "t${k + 1u64}g${v.tour}" } else { v.tache.clone() }
+    let texte = "${tache} n${r.textes}"
+    let statut = 200u64
+    let corps = ""
+    match a {
+        .Accepte(_) | .Coupure(_) => { corps = "{\"id\":\"${tache}\",\"status\":\"queued\"}" }
+        .Encours(_) => { corps = "{\"id\":\"${tache}\",\"status\":\"in_progress\"}" }
+        .Texte(_) => {
+            corps = if v.quoi is .Resume {
+                "{\"choices\":[{\"message\":{\"content\":${jstr(texte)}}}]}"
+            } else {
+                "{\"id\":\"${tache}\",\"status\":\"completed\",\"output\":{\"segments\":[{\"start\":0,\"end\":1,\"speaker\":\"A\",\"text\":${jstr(texte)}}]}}"
+            }
+        }
+        .Panne(_) => { statut = 503u64 }
+        .Refus(_) => { statut = 401u64 }
+        _ => { statut = 404u64 }
+    }
+    let avant = get_meeting(r.app.db, r.id) ?? Meeting {}
+    process_helper_line(mut r.app, "{\"id\":${v.id},\"ok\":true,\"status\":${statut},\"body\":${jstr(corps)}}")
+    if a is .Coupure(_) {
+        // Coupure juste après la première écriture : la partie est à jour, pas la réunion ni l'essai.
+        let _ = update_meeting(r.app.db, avant)
+        let _ = delete_retry_row(r.app.db, "meeting_poll", r.id, k + 1u64)
+        reu_lancer(mut r)
+        return true
+    }
+    let d = reu_abstraite(r, v)
+    if v.quoi is .Resume {
+        let origine: ReuOrigine = if d.frais { .Bon } else { .Vieux }
+        let m = get_meeting(r.app.db, r.id) ?? Meeting {}
+        if m.summary == texte { r.resume = origine }
+        if !(a is .Texte(_)) && !m.summary_error.is_empty() { r.erreur = origine }
+    } else if a is .Texte(_) {
+        let rangees = list_segments(r.app.db, r.id, k + 1u64)
+        if rangees.len() > 0u64 && rangees[0].text == texte {
+            r.contenus[k] = if d.tache.partie != v.partie { .Autre } else if d.tache.frais { .Bon } else { .Vieux }
+        }
+    } else if a is .Panne(_) && avant.halted.is_empty() {
+        r.arret_panne = !(get_meeting(r.app.db, r.id) ?? Meeting {}).halted.is_empty()
+    }
+    true
+}
+
+/// Le vrai état à un moment : la mémoire de Plume, sa base et ce que le test sait des demandes.
+priv struct ReuPhoto { priv reel: ReuReel, priv base: Vec<u8>, priv noeud: u64 }
+
+priv fn reu_photographier(r: ReuReel, noeud: u64) -> ReuPhoto needs { std.sys.Fs } {
+    ReuPhoto { reel: r.clone(), base: act_read_bytes(r.app.db), noeud }
+}
+
+priv fn reu_revenir(mut r: ReuReel, p: ReuPhoto) needs { std.sys.Fs } {
+    r = p.reel.clone()
+    let _ = act_write_bytes(r.app.db, p.base.view_of())
+    if get_meeting(r.app.db, r.id) is .Some(m) { reu_audio(m.audio_dir) }
+}
+
+impl verify.Sut<ReuEtat, ReuAct> for VerArbre<ReuEtat, ReuAct> {
+    fn reset(mut sut: Self) { sut.ici = 0u64 }
+    fn apply(mut sut: Self, a: ReuAct) fails { verify.Refused } { if !ver_suivre<ReuEtat, ReuAct>(mut sut, a) { fail verify.Refused {} } }
+    fn observe(sut: Self) -> ReuEtat { sut.noeuds[sut.ici].vu }
+}
+
+/// Compare chaque transition du modèle au vrai code. Les règles sont coupées, sinon l'exploration
+/// s'arrête au premier défaut avant d'avoir tout vu.
+priv fn reu_comparer(demande: ReuModele, dir: str) -> verify.Proof<ReuAct> needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let m = ReuModele { regles: false, ..demande }
+    let sp = verify.spec<ReuModele, ReuEtat, ReuAct>(m)
+    let space = sp.try_explore(.{ name: "reunions" }).space
+    let r = reu_reel(dir, m.gestes)
+    let plan = ver_plan<ReuModele, ReuEtat, ReuAct>(m)
+    let t = std.time.Timer.start()
+    reu_zero(mut r)
+    ver_debut<ReuEtat, ReuAct>(mut plan, reu_noter(mut r))
+    // Chaque état atteint est photographié : une transition se joue depuis la photo de son départ,
+    // sans rejouer tout le chemin.
+    let photos: Vec<ReuPhoto> = [reu_photographier(r, 0u64)]
+    let n = 0u64
+    while n < plan.a_jouer.len() && plan.ecarts.len() < 6u64 {
+        let dernier = plan.a_jouer[n].actes.len() - 1u64
+        let de = plan.a_jouer[n].de
+        if de >= photos.len() { plan.ecarts.push("chemin ${n} : départ jamais atteint par le vrai code"); break }
+        reu_revenir(mut r, photos[de])
+        plan.ici = photos[de].noeud
+        let bon = false
+        if reu_jouer(mut r, plan.a_jouer[n].actes[dernier]) {
+            bon = ver_noter<ReuEtat, ReuAct>(mut plan, n, dernier, reu_noter(mut r))
+        } else {
+            plan.ecarts.push("chemin ${n} : le vrai code ne permet pas cette action")
+        }
+        if !bon { std.sys.Stdio.eprintln("écart :${ver_dire<ReuModele, ReuEtat, ReuAct>(m, plan, n)}\n${plan.ecarts[plan.ecarts.len() - 1u64]}") }
+        if plan.a_jouer[n].neuf { photos.push(reu_photographier(r, plan.ici)) }
+        n += 1u64
+    }
+    helper_stop(r.app.helper)
+    std.sys.Stdio.eprintln("reunions : ${space.states_len()} états, ${space.generated_edges()} transitions, ${n} parcours réels, ${t.elapsed_ms()} ms")
+    sp.try_conform(space, mut plan.arbre, .{ name: "reunions" })
+}
+
+/// Les parcours à un seul geste, répartis par geste : ensemble, ils couvrent tous les parcours où
+/// l'utilisateur ou la machine n'intervient qu'une fois.
+priv fn reu_un_geste(seul: ReuAct) -> ReuModele { ReuModele { gestes: 1u8, seul: .Some(seul), defauts: REU_CODE } }
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite reunions : redemarrage" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        reu_comparer(reu_un_geste(.Redemarre), td.path()).assert_proved()
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite reunions : coupure entre deux ecritures" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        reu_comparer(reu_un_geste(.Coupure(0u8)), td.path()).assert_proved()
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite reunions : reprendre" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        reu_comparer(reu_un_geste(.Reprendre), td.path()).assert_proved()
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite reunions : renvoyer" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        reu_comparer(reu_un_geste(.Relancer), td.path()).assert_proved()
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite reunions : transcrire de nouveau" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        reu_comparer(reu_un_geste(.Retranscrire), td.path()).assert_proved()
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite reunions : refaire le resume" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        reu_comparer(reu_un_geste(.Refaire), td.path()).assert_proved()
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite reunions : supprimer" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        reu_comparer(reu_un_geste(.Supprimer), td.path()).assert_proved()
+    }
+}
+/// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
+test "conformite reunions controle : la comparaison refuse un modele faux" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let faux = ReuModele { defauts: ReuDefauts { tache_commune: false, ..REU_CODE }, ..reu_un_geste(.Coupure(0u8)) }
+        verify.breaks("tâche propre à la partie", reu_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
+    }
+}
+
+// --- Défauts reproduits sur le vrai code : ces tests échouent tant que le défaut existe ---
+
+/// Joue `chemin` sur le vrai code et rend ce que l'état final casse dans la règle `regle`.
+priv fn reu_defaut(dir: str, regle: str, chemin: Vec<ReuAct>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let r = reu_reel(dir, SANS_LIMITE)
+    reu_zero(mut r)
+    let vu = reu_noter(mut r)
+    for a in chemin {
+        let _ = reu_jouer(mut r, a)
+        vu = reu_noter(mut r)
+    }
+    helper_stop(r.app.helper)
+    let casse: Vec<verify.FailureId> = []
+    verify.Model.check(ReuModele {}, vu, mut casse)
+    let texte = ""
+    for id in casse { if id.op == regle { texte = "${texte}${id.text()} " } }
+    texte
+}
+
+test "defaut 2.1 : un refus en double puis un redemarrage font perdre le resume" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert reu_defaut(td.path(), "2.1", [.Essai(E_REPRISE), .Accepte(0u8), .Essai(4u8), .Texte(0u8), .Redemarre, .Essai(2u8), .Accepte(0u8), .Essai(E_REPRISE), .Essai(8u8), .Texte(0u8), .Refus(1u8), .Redemarre]) == ""
+    }
+}
+
+test "defaut 2.2 : une coupure entre deux ecritures range la partie 1 dans la partie 2" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert reu_defaut(td.path(), "2.2", [.Essai(E_REPRISE), .Accepte(0u8), .Essai(4u8), .Texte(0u8), .Essai(E_REPRISE), .Coupure(0u8), .Essai(8u8), .Texte(0u8)]) == ""
+    }
+}
+
+test "defaut 2.3 : un ancien resultat remplace le nouveau calcul" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert reu_defaut(td.path(), "2.3", [.Essai(E_REPRISE), .Retranscrire, .Accepte(0u8), .Essai(4u8), .Texte(0u8)]) == ""
+    }
+}
+
+test "defaut 2.3 : un ancien resume s'affiche sur la nouvelle transcription" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert reu_defaut(td.path(), "2.3", [.Essai(E_REPRISE), .Accepte(0u8), .Essai(4u8), .Texte(0u8), .Essai(E_REPRISE), .Accepte(0u8), .Essai(8u8), .Texte(0u8), .Retranscrire, .Texte(0u8)]) == ""
+    }
+}
+
+test "defaut 2.4 : une partie repart au serveur alors que la reunion est transcrite" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert reu_defaut(td.path(), "2.4", [.Essai(E_REPRISE), .Accepte(0u8), .Essai(4u8), .Texte(0u8), .Redemarre, .Essai(2u8), .Accepte(0u8), .Essai(E_REPRISE), .Essai(8u8), .Texte(0u8), .Accepte(1u8)]) == ""
+    }
+}
+
+test "defaut 2.5 : une cle refusee n'arrete pas le second suivi" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert reu_defaut(td.path(), "2.5", [.Redemarre, .Essai(1u8), .Accepte(0u8), .Essai(E_REPRISE), .Essai(4u8), .Refus(0u8), .Panne(0u8)]) == ""
+    }
+}
+
+test "defaut 3.3 : une reponse tardive range du texte apres la suppression" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert reu_defaut(td.path(), "3.3", [.Essai(E_REPRISE), .Accepte(0u8), .Essai(4u8), .Supprimer, .Texte(0u8)]) == ""
+    }
+}
