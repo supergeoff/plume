@@ -7,7 +7,7 @@ param(
     [string]$OutDir = "",
     [switch]$SkipBuild
 )
-$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
@@ -73,6 +73,7 @@ if (Test-Path -LiteralPath $stage) {
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stage "resources\fonts") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stage "resources\icones") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stage "resources\stack-ui") -Force | Out-Null
 
 Copy-Item -LiteralPath $appExe -Destination (Join-Path $stage "Plume.exe") -Force
 Copy-Item -LiteralPath $nativeExe -Destination (Join-Path $stage "plume-native.exe") -Force
