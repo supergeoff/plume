@@ -21,62 +21,77 @@ priv fn detect_clone_app(app: DetectedApp) -> DetectedApp {
     }
 }
 
+priv fn detect_strip_exe(s: str) -> str {
+    let t = s.trim()
+    if std.text.lower(t).ends_with(".exe") && t.len() > 4 {
+        return t[0..t.len() - 4].clone()
+    }
+    t.clone()
+}
+
 pub fn classify_app(bundle_id: str, name: str) -> DetectedApp {
     let bid = std.text.lower(bundle_id.trim())
-    let nm = std.text.lower(name.trim())
+    let nm_clean = detect_strip_exe(name)
+    let nm = std.text.lower(nm_clean)
     let kind = ""
     let label = ""
 
-    if bid.starts_with("com.microsoft.teams") {
+    if bid.starts_with("com.microsoft.teams") || bid == "ms-teams.exe" || bid == "teams.exe" {
         kind = "teams"
         label = "Teams"
-    } else if bid.starts_with("us.zoom.") {
+    } else if bid.starts_with("us.zoom.") || bid == "zoom.exe" {
         kind = "zoom"
         label = "Zoom"
-    } else if bid.starts_with("com.cisco.webex") {
+    } else if bid.starts_with("com.cisco.webex") || bid == "webex.exe" || bid == "ciscocollabhost.exe" || bid == "atgcfhost.exe" {
         kind = "webex"
         label = "Webex"
     } else if bid == "com.apple.facetime" {
         kind = "facetime"
         label = "FaceTime"
-    } else if bid == "com.tinyspeck.slackmacgap" || bid == "com.slack.slack" {
+    } else if bid == "com.tinyspeck.slackmacgap" || bid == "com.slack.slack" || bid == "slack.exe" {
         kind = "slack"
         label = "Slack"
-    } else if bid == "com.hnc.discord" {
+    } else if bid == "com.hnc.discord" || bid == "discord.exe" {
         kind = "discord"
         label = "Discord"
     } else if bid == "com.apple.safari" {
         kind = "browser"
         label = "Safari"
-    } else if bid.starts_with("com.google.chrome") {
+    } else if bid.starts_with("com.google.chrome") || bid == "chrome.exe" {
         kind = "browser"
         label = "Chrome"
-    } else if bid == "com.microsoft.edgemac" {
+    } else if bid == "com.microsoft.edgemac" || bid == "msedge.exe" {
         kind = "browser"
         label = "Edge"
-    } else if bid.starts_with("org.mozilla.firefox") {
+    } else if bid.starts_with("org.mozilla.firefox") || bid == "firefox.exe" {
         kind = "browser"
         label = "Firefox"
-    } else if bid == "com.brave.browser" {
+    } else if bid == "com.brave.browser" || bid == "brave.exe" {
         kind = "browser"
         label = "Brave"
-    } else if bid == "company.thebrowser.browser" {
+    } else if bid == "com.operasoftware.opera" || bid == "opera.exe" {
+        kind = "browser"
+        label = "Opera"
+    } else if bid == "com.vivaldi.vivaldi" || bid == "vivaldi.exe" {
+        kind = "browser"
+        label = "Vivaldi"
+    } else if bid == "company.thebrowser.browser" || bid == "arc.exe" {
         kind = "browser"
         label = "Arc"
-    } else if bid == "org.chromium.chromium" {
+    } else if bid == "org.chromium.chromium" || bid == "chromium.exe" {
         kind = "browser"
         label = "Chromium"
     }
 
     // Repli sur le nom lisible quand le bundle n'est pas reconnu.
     if kind.is_empty() {
-        if nm.contains("teams") {
+        if nm.contains("teams") || nm == "microsoft teams" {
             kind = "teams"
             label = "Teams"
         } else if nm.contains("zoom") {
             kind = "zoom"
             label = "Zoom"
-        } else if nm.contains("webex") {
+        } else if nm.contains("webex") || nm == "ciscocollabhost" || nm == "atgcfhost" {
             kind = "webex"
             label = "Webex"
         } else if nm.contains("facetime") {
@@ -103,6 +118,12 @@ pub fn classify_app(bundle_id: str, name: str) -> DetectedApp {
         } else if nm == "brave browser" || nm == "brave" {
             kind = "browser"
             label = "Brave"
+        } else if nm == "opera" {
+            kind = "browser"
+            label = "Opera"
+        } else if nm == "vivaldi" {
+            kind = "browser"
+            label = "Vivaldi"
         } else if nm == "arc" {
             kind = "browser"
             label = "Arc"
@@ -113,7 +134,7 @@ pub fn classify_app(bundle_id: str, name: str) -> DetectedApp {
     }
 
     if kind.is_empty() {
-        let fallback = if name.trim().is_empty() { bundle_id.trim() } else { name.trim() }
+        let fallback = if nm_clean.is_empty() { bundle_id.trim() } else { nm_clean }
         return DetectedApp {
             bundle_id: bundle_id.clone(),
             name: name.clone(),
