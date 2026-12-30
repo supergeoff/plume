@@ -21,6 +21,9 @@
 #import <fcntl.h>
 #import <sys/stat.h>
 #import <time.h>
+#import <math.h>
+#import <stdatomic.h>
+#import <mach/mach_time.h>
 
 #pragma mark - Sortie JSON
 
@@ -635,552 +638,1552 @@ static void handleAudioInputs(id rid) {
     respondFields(rid, @{@"devices": devices});
 }
 
-#pragma mark - Enregistreur
+#pragma mark - Moteur audio
+
+#pragma mark - Moteur audio multi-sessions
 
 static const uint32_t kPlumeSampleRate = 16000;
+static const uint32_t kPlumeRingCapacity = 1u << 17;
+static const uint32_t kPlumeMetaCapacity = 1024;
+enum { kPlumeMaxSubscribers = 8 };
+static const uint64_t kPlumeGapToleranceSamples = 32; // 2 ms
+static const uint64_t kPlumeSparseGapSamples = 2ULL * kPlumeSampleRate; // 2 s
 
-static double pcmRMS(NSData *data);
-static AVAudioPCMBuffer *convertTo16kMonoInt16(AVAudioPCMBuffer *inBuf, AVAudioFormat *inFormat);
+static mach_timebase_info_data_t gPlumeTimebase = {1, 1};
 
-@interface PlumeRecorder : NSObject
-@property (nonatomic, strong) dispatch_queue_t queue;
-@property (nonatomic, strong) dispatch_queue_t ioQueue;
-@property (nonatomic) BOOL active;
+static uint64_t plumeTicksToNs(uint64_t ticks) {
+    return (uint64_t)(((__uint128_t)ticks * (uint64_t)gPlumeTimebase.numer) / (uint64_t)gPlumeTimebase.denom);
+}
+
+static uint64_t plumeNowNs(void) {
+    return plumeTicksToNs(mach_continuous_time());
+}
+
+static uint64_t plumeHostTicksToNs(uint64_t hostTicks) {
+    uint64_t delta = mach_continuous_time() - mach_absolute_time();
+    return plumeTicksToNs(hostTicks + delta);
+}
+
+static uint64_t plumeSamplePosition(uint64_t timeNs, uint64_t originNs) {
+    if (timeNs <= originNs) return 0;
+    uint64_t d = timeNs - originNs;
+    return (uint64_t)(((__uint128_t)d * (uint64_t)kPlumeSampleRate) / 1000000000ULL);
+}
+
+typedef struct {
+    uint32_t frames;
+    uint32_t sampleRate;
+    uint64_t timeNs;
+} PlumeBlockMeta;
+
+typedef struct {
+    int16_t *samples;
+    PlumeBlockMeta *metas;
+    uint32_t capacity;
+    uint32_t metaCapacity;
+    _Atomic uint64_t head;
+    _Atomic uint64_t tail;
+    _Atomic uint64_t metaHead;
+    _Atomic uint64_t metaTail;
+    _Atomic uint64_t overflows;
+    _Atomic bool accepting;
+    _Atomic uint32_t producers;
+} PlumeRing;
+
+static BOOL plumeRingInit(PlumeRing *ring, uint32_t capacity, uint32_t metaCapacity) {
+    memset(ring, 0, sizeof(*ring));
+    ring->samples = (int16_t *)malloc((size_t)capacity * sizeof(int16_t));
+    ring->metas = (PlumeBlockMeta *)malloc((size_t)metaCapacity * sizeof(PlumeBlockMeta));
+    if (!ring->samples || !ring->metas) {
+        free(ring->samples);
+        free(ring->metas);
+        memset(ring, 0, sizeof(*ring));
+        return NO;
+    }
+    ring->capacity = capacity;
+    ring->metaCapacity = metaCapacity;
+    atomic_init(&ring->head, 0);
+    atomic_init(&ring->tail, 0);
+    atomic_init(&ring->metaHead, 0);
+    atomic_init(&ring->metaTail, 0);
+    atomic_init(&ring->overflows, 0);
+    atomic_init(&ring->accepting, true);
+    atomic_init(&ring->producers, 0);
+    return YES;
+}
+
+static void plumeRingFree(PlumeRing *ring) {
+    if (!ring) return;
+    free(ring->samples);
+    free(ring->metas);
+    ring->samples = NULL;
+    ring->metas = NULL;
+}
+
+static BOOL plumeRingPush(PlumeRing *ring, uint32_t sampleRate, uint64_t timeNs, const int16_t *samples, uint32_t frames) {
+    if (!ring || frames == 0) return NO;
+    atomic_fetch_add_explicit(&ring->producers, 1, memory_order_acq_rel);
+    if (!atomic_load_explicit(&ring->accepting, memory_order_acquire)) {
+        atomic_fetch_sub_explicit(&ring->producers, 1, memory_order_release);
+        return NO;
+    }
+    uint64_t mh = atomic_load_explicit(&ring->metaHead, memory_order_relaxed);
+    uint64_t mt = atomic_load_explicit(&ring->metaTail, memory_order_acquire);
+    BOOL ok = NO;
+    if (mh - mt < (uint64_t)ring->metaCapacity) {
+        uint64_t h = atomic_load_explicit(&ring->head, memory_order_relaxed);
+        uint64_t t = atomic_load_explicit(&ring->tail, memory_order_acquire);
+        if (h - t + (uint64_t)frames <= (uint64_t)ring->capacity) {
+            uint32_t idx = (uint32_t)(h & (uint64_t)(ring->capacity - 1));
+            uint32_t first = ring->capacity - idx;
+            if (first > frames) first = frames;
+            memcpy(ring->samples + idx, samples, (size_t)first * sizeof(int16_t));
+            if (first < frames) memcpy(ring->samples, samples + first, (size_t)(frames - first) * sizeof(int16_t));
+            ring->metas[mh & (uint64_t)(ring->metaCapacity - 1)] = (PlumeBlockMeta){ frames, sampleRate, timeNs };
+            atomic_store_explicit(&ring->head, h + (uint64_t)frames, memory_order_release);
+            atomic_store_explicit(&ring->metaHead, mh + 1, memory_order_release);
+            ok = YES;
+        }
+    }
+    if (!ok) atomic_fetch_add_explicit(&ring->overflows, 1, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&ring->producers, 1, memory_order_release);
+    return ok;
+}
+
+static BOOL plumeRingPopMeta(PlumeRing *ring, PlumeBlockMeta *outMeta) {
+    uint64_t mh = atomic_load_explicit(&ring->metaHead, memory_order_acquire);
+    uint64_t mt = atomic_load_explicit(&ring->metaTail, memory_order_relaxed);
+    if (mt == mh) return NO;
+    *outMeta = ring->metas[mt & (uint64_t)(ring->metaCapacity - 1)];
+    atomic_store_explicit(&ring->metaTail, mt + 1, memory_order_release);
+    return YES;
+}
+
+static void plumeRingRead(PlumeRing *ring, int16_t *dst, uint32_t frames) {
+    uint64_t t = atomic_load_explicit(&ring->tail, memory_order_relaxed);
+    uint32_t idx = (uint32_t)(t & (uint64_t)(ring->capacity - 1));
+    uint32_t first = ring->capacity - idx;
+    if (first > frames) first = frames;
+    memcpy(dst, ring->samples + idx, (size_t)first * sizeof(int16_t));
+    if (first < frames) memcpy(dst + first, ring->samples, (size_t)(frames - first) * sizeof(int16_t));
+    atomic_store_explicit(&ring->tail, t + (uint64_t)frames, memory_order_release);
+}
+
+static void plumeRingClose(PlumeRing *ring) {
+    atomic_store_explicit(&ring->accepting, false, memory_order_release);
+}
+
+static void plumeRingWaitIdle(PlumeRing *ring) {
+    while (atomic_load_explicit(&ring->producers, memory_order_acquire) > 0) {
+        usleep(200);
+    }
+}
+
+static BOOL plumeSlotsSubscribe(_Atomic(PlumeRing *) *slots, PlumeRing *ring) {
+    for (int i = 0; i < kPlumeMaxSubscribers; i++) {
+        if (!atomic_load_explicit(&slots[i], memory_order_acquire)) {
+            atomic_store_explicit(&slots[i], ring, memory_order_release);
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void plumeSlotsUnsubscribe(_Atomic(PlumeRing *) *slots, PlumeRing *ring) {
+    for (int i = 0; i < kPlumeMaxSubscribers; i++) {
+        if (atomic_load_explicit(&slots[i], memory_order_acquire) == ring) {
+            atomic_store_explicit(&slots[i], NULL, memory_order_release);
+        }
+    }
+}
+
+static void plumeBroadcast(_Atomic(PlumeRing *) *slots, uint32_t sampleRate, uint64_t timeNs, const int16_t *samples, uint32_t frames) {
+    for (int i = 0; i < kPlumeMaxSubscribers; i++) {
+        PlumeRing *ring = atomic_load_explicit(&slots[i], memory_order_acquire);
+        if (ring) plumeRingPush(ring, sampleRate, timeNs, samples, frames);
+    }
+}
+
+typedef struct {
+    int fd;
+    BOOL enabled;
+    uint64_t writtenSamples;
+    BOOL aligned;
+    BOOL rInit;
+    uint32_t rRate;
+    double rPhase;
+    int32_t rPrev;
+    uint64_t trim;
+    double levelSumSq;
+    uint64_t levelCount;
+    uint64_t seenOverflows;
+} PlumeTrack;
+
+@class PlumeAudioSession;
+@class PlumeAudioEngine;
+@class PlumeMicSource;
+@class PlumeSystemSource;
+
+@interface PlumeAudioSession : NSObject {
+@public
+    PlumeRing micRing;
+    PlumeRing sysRing;
+    PlumeTrack micTrack;
+    PlumeTrack sysTrack;
+    _Atomic bool stopRequested;
+    _Atomic uint64_t stopTimeNs;
+    dispatch_semaphore_t doneSem;
+    BOOL ringsInitialized;
+}
+@property (nonatomic, copy) NSString *sessionId;
+@property (nonatomic, copy) NSString *dir;
+@property (nonatomic, copy) NSString *micPath;
+@property (nonatomic, copy) NSString *sysPath;
+@property (nonatomic, copy) NSString *manifestPath;
 @property (nonatomic) BOOL micEnabled;
 @property (nonatomic) BOOL systemEnabled;
-@property (nonatomic, copy) NSString *sessionDir;
 @property (nonatomic, copy) NSString *micUID;
-@property (nonatomic) uint64_t startMs;
-@property (nonatomic) int micFd;
-@property (nonatomic) int sysFd;
+@property (nonatomic) uint64_t originNs;
+@property (nonatomic) uint64_t startedAt;
+@property (nonatomic, strong) NSLock *metaLock;
+@property (nonatomic, copy) NSString *state;
+@property (nonatomic, copy) NSString *reason;
+@property (nonatomic) uint64_t elapsedMs;
+@property (nonatomic) uint64_t durationMs;
+@property (nonatomic) uint64_t micSamples;
 @property (nonatomic) uint64_t micBytes;
+@property (nonatomic) uint64_t sysSamples;
 @property (nonatomic) uint64_t sysBytes;
-@property (nonatomic, strong) NSMutableData *micPending;
-@property (nonatomic, strong) NSMutableData *sysPending;
-@property (nonatomic) uint64_t lastFsyncMs;
-@property (nonatomic) uint64_t lastWroteMs;
-@property (nonatomic) uint64_t lastElapsedMs;
-@property (nonatomic) uint64_t lastMicBytes;
-@property (nonatomic) uint64_t lastSysBytes;
-@property (nonatomic, strong) dispatch_source_t timer;
-@property (nonatomic, strong) AVAudioEngine *engine;
-@property (nonatomic, strong) id micObserver;
-@property (nonatomic) AudioObjectID tapID;
-@property (nonatomic) AudioObjectID aggID;
-@property (nonatomic) AudioDeviceIOProcID ioProc;
-@property (nonatomic, copy) AudioObjectPropertyListenerBlock outputListener;
-@property (nonatomic) BOOL micWarnFallback;
-@property (nonatomic) BOOL micWarnUnavailable;
-@property (nonatomic) BOOL sysWarned;
+@property (nonatomic) uint64_t micOverflows;
+@property (nonatomic) uint64_t sysOverflows;
+@property (nonatomic) uint64_t micDeviceChanges;
+@property (nonatomic) uint64_t sysDeviceChanges;
+@property (nonatomic, strong) NSMutableArray *gaps;
+@property (nonatomic, strong) NSMutableArray *warnings;
+@property (nonatomic, copy) NSString *micSourceKey;
+@property (nonatomic) BOOL hasSystemSource;
+@property (nonatomic) BOOL warnedMicFallback;
+@property (nonatomic) BOOL warnedMicUnavailable;
+@property (nonatomic) BOOL warnedSystemUnavailable;
+@property (nonatomic) BOOL warnedOverflow;
+- (NSDictionary *)manifestDictionaryLocked;
+- (BOOL)writeManifestLocked;
+- (void)persistManifest;
+- (void)startWriter;
+- (void)writerMain;
 @end
 
-@implementation PlumeRecorder
+@interface PlumeMicSource : NSObject {
+@public
+    _Atomic(PlumeRing *) slots[kPlumeMaxSubscribers];
+    _Atomic bool running;
+    uint32_t fRate;
+    uint32_t fChannels;
+    NSInteger fCommon;
+    BOOL fInterleaved;
+    BOOL usingFallback;
+    BOOL startedOnce;
+    AudioDeviceID lastDeviceID;
+}
+@property (nonatomic, copy) NSString *requestedUID;
+@property (nonatomic, strong) AVAudioEngine *engine;
+@property (nonatomic, strong) id configObserver;
+@property (nonatomic, strong) NSMutableArray<PlumeAudioSession *> *subscribers;
+@end
 
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        _queue = dispatch_queue_create("plume.recorder", DISPATCH_QUEUE_SERIAL);
-        _ioQueue = dispatch_queue_create("plume.recorder.io", DISPATCH_QUEUE_SERIAL);
-        dispatch_set_target_queue(_ioQueue, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
-        _micFd = -1;
-        _sysFd = -1;
-        _tapID = kAudioObjectUnknown;
-        _aggID = kAudioObjectUnknown;
-        _micPending = [NSMutableData data];
-        _sysPending = [NSMutableData data];
-        _micBytes = 0;
-        _sysBytes = 0;
+typedef struct {
+    uint32_t sampleRate;
+    uint32_t channels;
+    uint32_t bits;
+    BOOL isFloat;
+    BOOL nonInterleaved;
+} PlumeStreamFormat;
+
+@interface PlumeSystemSource : NSObject {
+@public
+    _Atomic(PlumeRing *) slots[kPlumeMaxSubscribers];
+    _Atomic bool running;
+    AudioObjectID tapID;
+    AudioObjectID aggID;
+    AudioDeviceIOProcID ioProc;
+    PlumeStreamFormat format;
+    BOOL startedOnce;
+    AudioDeviceID lastOutputID;
+    dispatch_queue_t ioQueue;
+}
+@property (nonatomic, strong) NSMutableArray<PlumeAudioSession *> *subscribers;
+@end
+
+static void plumeMirrorTrack(PlumeAudioSession *s, BOOL isMic) {
+    [s.metaLock lock];
+    if (isMic) {
+        s.micSamples = s->micTrack.writtenSamples;
+        s.micBytes = s->micTrack.writtenSamples * 2ULL;
+    } else {
+        s.sysSamples = s->sysTrack.writtenSamples;
+        s.sysBytes = s->sysTrack.writtenSamples * 2ULL;
     }
-    return self;
+    [s.metaLock unlock];
 }
 
-- (void)warnMicFallback {
-    if (self.micWarnFallback) return;
-    self.micWarnFallback = YES;
-    emitEvent(@"record_warning", @{@"kind": @"mic_fallback", @"message": @"Le micro choisi est indisponible, le micro système est utilisé."});
+static void plumeAddGap(PlumeAudioSession *s, const char *trackName, uint64_t startSample, uint64_t endSample) {
+    NSString *track = [NSString stringWithUTF8String:trackName] ?: @"";
+    [s.metaLock lock];
+    [s.gaps addObject:@{@"track": track, @"start_sample": @(startSample), @"end_sample": @(endSample)}];
+    [s.metaLock unlock];
 }
 
-- (void)warnMicUnavailable {
-    if (self.micWarnUnavailable) return;
-    self.micWarnUnavailable = YES;
-    emitEvent(@"record_warning", @{@"kind": @"mic_unavailable", @"message": @"Le micro n'est pas accessible."});
+static BOOL plumeFillGapTo(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, uint64_t targetSample) {
+    if (targetSample <= t->writtenSamples) return YES;
+    if (t->fd < 0) return NO;
+    uint64_t gap = targetSample - t->writtenSamples;
+    if (gap > kPlumeSparseGapSamples) {
+        plumeAddGap(s, trackName, t->writtenSamples, targetSample);
+        off_t endOff = (off_t)(targetSample * 2ULL);
+        if (ftruncate(t->fd, endOff) != 0) return NO;
+        if (lseek(t->fd, endOff, SEEK_SET) < 0) return NO;
+    } else {
+        static const int16_t zeros[4096];
+        uint64_t left = gap;
+        while (left > 0) {
+            uint32_t n = (uint32_t)(left > 4096 ? 4096 : left);
+            if (!writeAll(t->fd, zeros, (size_t)n * sizeof(int16_t))) return NO;
+            left -= n;
+        }
+    }
+    t->writtenSamples = targetSample;
+    return YES;
 }
 
-- (void)warnSystemUnavailable {
-    if (self.sysWarned) return;
-    self.sysWarned = YES;
-    emitEvent(@"record_warning", @{@"kind": @"system_unavailable", @"message": @"Le son du système n'est pas accessible."});
+static void plumeWriteTrackSamples(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, BOOL isMic, const int16_t *buf, uint32_t n) {
+    if (!t->enabled || t->fd < 0 || n == 0) return;
+    if (t->trim > 0) {
+        uint64_t skip = t->trim > n ? n : t->trim;
+        t->trim -= skip;
+        buf += skip;
+        n -= (uint32_t)skip;
+        if (n == 0) return;
+    }
+    if (!writeAll(t->fd, buf, (size_t)n * sizeof(int16_t))) return;
+    t->writtenSamples += n;
+    double sum = 0.0;
+    for (uint32_t i = 0; i < n; i++) {
+        double f = (double)buf[i] / 32768.0;
+        sum += f * f;
+    }
+    t->levelSumSq += sum;
+    t->levelCount += n;
+    plumeMirrorTrack(s, isMic);
 }
 
-- (void)appendMicData:(NSData *)d {
-    if (!d.length) return;
-    @synchronized (self) {
-        [self.micPending appendData:d];
+static void plumeProcessTrackInput(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, BOOL isMic, const int16_t *in, uint32_t frames, uint32_t rate) {
+    if (frames == 0) return;
+    if (rate == kPlumeSampleRate) {
+        plumeWriteTrackSamples(s, trackName, t, isMic, in, frames);
+        return;
+    }
+    if (!t->rInit || t->rRate != rate) {
+        t->rInit = YES;
+        t->rRate = rate;
+        t->rPhase = 0.0;
+        t->rPrev = in[0];
+    }
+    double step = (double)rate / (double)kPlumeSampleRate;
+    double p = t->rPhase;
+    double limit = (double)(frames - 1);
+    int16_t outBuf[2048];
+    uint32_t outN = 0;
+    while (p < limit) {
+        long i0 = (long)floor(p);
+        double frac = p - (double)i0;
+        int32_t s0 = (i0 < 0) ? t->rPrev : (i0 < (long)frames ? in[i0] : in[frames - 1]);
+        int32_t s1 = (i0 + 1 >= 0 && i0 + 1 < (long)frames) ? in[i0 + 1] : in[frames - 1];
+        double v = (double)s0 + ((double)(s1 - s0) * frac);
+        long iv = lrint(v);
+        if (iv > 32767) iv = 32767;
+        else if (iv < -32768) iv = -32768;
+        outBuf[outN++] = (int16_t)iv;
+        if (outN == 2048) {
+            plumeWriteTrackSamples(s, trackName, t, isMic, outBuf, outN);
+            outN = 0;
+        }
+        p += step;
+    }
+    if (outN > 0) plumeWriteTrackSamples(s, trackName, t, isMic, outBuf, outN);
+    t->rPhase = p - (double)frames;
+    t->rPrev = in[frames - 1];
+}
+
+static void plumeDrainTrack(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, BOOL isMic, PlumeRing *ring) {
+    PlumeBlockMeta meta;
+    while (plumeRingPopMeta(ring, &meta)) {
+        if (!t->enabled || t->fd < 0) {
+            uint64_t left = meta.frames;
+            int16_t tmp[512];
+            while (left > 0) {
+                uint32_t n = (uint32_t)(left > 512 ? 512 : left);
+                plumeRingRead(ring, tmp, n);
+                left -= n;
+            }
+            continue;
+        }
+        uint32_t rate = meta.sampleRate ? meta.sampleRate : kPlumeSampleRate;
+        uint64_t blockPos = plumeSamplePosition(meta.timeNs, s.originNs);
+        if (!t->aligned) {
+            if (blockPos > t->writtenSamples) plumeFillGapTo(s, trackName, t, blockPos);
+            t->aligned = YES;
+            t->rInit = NO;
+        } else if (blockPos > t->writtenSamples + kPlumeGapToleranceSamples) {
+            plumeFillGapTo(s, trackName, t, blockPos);
+            t->rInit = NO;
+        } else if (t->writtenSamples > blockPos + kPlumeGapToleranceSamples) {
+            t->trim += t->writtenSamples - blockPos;
+            t->rInit = NO;
+        }
+        uint64_t consumed = 0;
+        while (consumed < meta.frames) {
+            uint32_t n = meta.frames - (uint32_t)consumed;
+            if (n > 1024) n = 1024;
+            int16_t in[1024];
+            plumeRingRead(ring, in, n);
+            plumeProcessTrackInput(s, trackName, t, isMic, in, n, rate);
+            consumed += n;
+        }
+        plumeMirrorTrack(s, isMic);
     }
 }
 
-- (void)appendSysData:(NSData *)d {
-    if (!d.length) return;
-    @synchronized (self) {
-        [self.sysPending appendData:d];
+static void plumeCompleteTrack(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, uint64_t finalSamples) {
+    if (!t->enabled || t->fd < 0) return;
+    if (t->writtenSamples > finalSamples) {
+        off_t endOff = (off_t)(finalSamples * 2ULL);
+        ftruncate(t->fd, endOff);
+        lseek(t->fd, endOff, SEEK_SET);
+        t->writtenSamples = finalSamples;
+    } else if (t->writtenSamples < finalSamples) {
+        plumeFillGapTo(s, trackName, t, finalSamples);
     }
 }
 
-- (void)startWithRequest:(NSDictionary *)req reply:(void (^)(BOOL ok, NSString *code, NSString *message))reply {
-    dispatch_async(self.queue, ^{
-        if (self.active) {
-            reply(NO, @"already_recording", @"Un enregistrement est déjà en cours");
-            return;
-        }
-        NSString *dir = strArg(req, @"session_dir");
-        if (!dir.length) {
-            reply(NO, @"bad_request", @"session_dir requis");
-            return;
-        }
-        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-        NSString *micPath = [dir stringByAppendingPathComponent:@"mic.pcm"];
-        NSString *sysPath = [dir stringByAppendingPathComponent:@"system.pcm"];
-        int mfd = open(micPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        int sfd = open(sysPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (mfd < 0 || sfd < 0) {
-            if (mfd >= 0) close(mfd);
-            if (sfd >= 0) close(sfd);
-            reply(NO, @"io", @"Impossible d'ouvrir les fichiers de session");
-            return;
-        }
-        self.sessionDir = dir;
-        self.micEnabled = boolArg(req, @"mic_enabled", NO);
-        self.systemEnabled = boolArg(req, @"system_enabled", NO);
-        self.micUID = strArg(req, @"mic_uid");
-        self.micFd = mfd;
-        self.sysFd = sfd;
-        self.micBytes = 0;
-        self.sysBytes = 0;
-        self.lastMicBytes = 0;
-        self.lastSysBytes = 0;
-        self.lastElapsedMs = 0;
-        @synchronized (self) {
-            self.micPending = [NSMutableData data];
-            self.sysPending = [NSMutableData data];
-        }
-        self.micWarnFallback = NO;
-        self.micWarnUnavailable = NO;
-        self.sysWarned = NO;
-        self.startMs = nowMs();
-        self.lastFsyncMs = self.startMs;
-        self.lastWroteMs = self.startMs;
-        self.active = YES;
-
-        if (self.systemEnabled) [self addOutputListener];
-
-        self.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.queue);
-        dispatch_source_set_timer(self.timer, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), 100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
-        __weak PlumeRecorder *weakSelf = self;
-        dispatch_source_set_event_handler(self.timer, ^{
-            [weakSelf tick];
+static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic, PlumeRing *ring) {
+    uint64_t ov = atomic_load_explicit(&ring->overflows, memory_order_relaxed);
+    if (ov == t->seenOverflows) return;
+    t->seenOverflows = ov;
+    NSString *message = isMic ? @"Des échantillons audio ont été perdus (micro)." : @"Des échantillons audio ont été perdus (son du système).";
+    BOOL warn = NO;
+    [s.metaLock lock];
+    if (isMic) s.micOverflows = ov;
+    else s.sysOverflows = ov;
+    if (!s.warnedOverflow) {
+        s.warnedOverflow = YES;
+        [s.warnings addObject:@{@"kind": @"audio_overflow", @"message": message}];
+        warn = YES;
+    }
+    [s writeManifestLocked];
+    [s.metaLock unlock];
+    if (warn) {
+        emitEvent(@"record_warning", @{
+            @"session_id": s.sessionId ?: @"",
+            @"kind": @"audio_overflow",
+            @"message": message,
         });
-        dispatch_resume(self.timer);
-
-        reply(YES, nil, nil);
-
-        dispatch_async(self.queue, ^{
-            if (!self.active) return;
-            if (self.micEnabled) [self setupMic];
-            if (self.systemEnabled) [self setupSystem];
-        });
-    });
+    }
 }
 
-- (void)stopWithReply:(void (^)(uint64_t elapsedMs, uint64_t micBytes, uint64_t sysBytes))reply {
-    dispatch_async(self.queue, ^{
-        if (!self.active) {
-            reply(self.lastElapsedMs, self.lastMicBytes, self.lastSysBytes);
-            return;
-        }
-        self.active = NO;
-        if (self.timer) {
-            dispatch_source_cancel(self.timer);
-            self.timer = nil;
-        }
-        [self teardownMic];
-        [self teardownSystem];
+@implementation PlumeAudioSession
 
-        NSData *micChunk = nil;
-        NSData *sysChunk = nil;
-        @synchronized (self) {
-            micChunk = [self.micPending copy];
-            sysChunk = [self.sysPending copy];
-            [self.micPending setLength:0];
-            [self.sysPending setLength:0];
-        }
-        if (micChunk.length && self.micFd >= 0) {
-            if (writeAll(self.micFd, micChunk.bytes, micChunk.length)) self.micBytes += micChunk.length;
-        }
-        if (sysChunk.length && self.sysFd >= 0) {
-            if (writeAll(self.sysFd, sysChunk.bytes, sysChunk.length)) self.sysBytes += sysChunk.length;
-        }
-        if (self.micFd >= 0) { fsync(self.micFd); close(self.micFd); self.micFd = -1; }
-        if (self.sysFd >= 0) { fsync(self.sysFd); close(self.sysFd); self.sysFd = -1; }
-
-        uint64_t elapsed = nowMs() - self.startMs;
-        self.lastElapsedMs = elapsed;
-        self.lastMicBytes = self.micBytes;
-        self.lastSysBytes = self.sysBytes;
-        reply(elapsed, self.micBytes, self.sysBytes);
-    });
+- (NSDictionary *)manifestDictionaryLocked {
+    NSDictionary *micInfo = @{
+        @"bytes": @(self.micBytes),
+        @"samples": @(self.micSamples),
+        @"overflows": @(self.micOverflows),
+        @"device_changes": @(self.micDeviceChanges),
+    };
+    NSDictionary *sysInfo = @{
+        @"bytes": @(self.sysBytes),
+        @"samples": @(self.sysSamples),
+        @"overflows": @(self.sysOverflows),
+        @"device_changes": @(self.sysDeviceChanges),
+    };
+    return @{
+        @"version": @1,
+        @"session_id": self.sessionId ?: @"",
+        @"state": self.state ?: @"recording",
+        @"reason": self.reason ?: @"",
+        @"started_at": @(self.startedAt),
+        @"elapsed_ms": @(self.elapsedMs),
+        @"duration_ms": @(self.durationMs),
+        @"sample_rate": @(kPlumeSampleRate),
+        @"channels": @1,
+        @"format": @"s16le",
+        @"mic_enabled": @(self.micEnabled),
+        @"system_enabled": @(self.systemEnabled),
+        @"mic_uid": self.micUID ?: @"",
+        @"tracks": @{@"mic": micInfo, @"system": sysInfo},
+        @"gaps": [self.gaps copy] ?: @[],
+        @"warnings": [self.warnings copy] ?: @[],
+    };
 }
 
-- (void)tick {
-    if (!self.active) return;
-    NSData *micChunk = nil;
-    NSData *sysChunk = nil;
-    @synchronized (self) {
-        micChunk = [self.micPending copy];
-        sysChunk = [self.sysPending copy];
-        [self.micPending setLength:0];
-        [self.sysPending setLength:0];
+- (BOOL)writeManifestLocked {
+    if (!self.manifestPath.length) return NO;
+    NSDictionary *manifest = [self manifestDictionaryLocked];
+    NSError *err = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:manifest options:0 error:&err];
+    if (!data) return NO;
+    NSString *tmpPath = [self.manifestPath stringByAppendingString:@".tmp"];
+    int fd = open(tmpPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return NO;
+    BOOL ok = writeAll(fd, data.bytes, data.length);
+    if (ok) fsync(fd);
+    close(fd);
+    if (!ok) {
+        unlink(tmpPath.UTF8String);
+        return NO;
     }
-    uint64_t t = nowMs();
-    BOOL wrote = NO;
-    if (micChunk.length && self.micFd >= 0) {
-        if (writeAll(self.micFd, micChunk.bytes, micChunk.length)) {
-            self.micBytes += micChunk.length;
-            wrote = YES;
-        }
+    if (rename(tmpPath.UTF8String, self.manifestPath.UTF8String) != 0) {
+        unlink(tmpPath.UTF8String);
+        return NO;
     }
-    if (sysChunk.length && self.sysFd >= 0) {
-        if (writeAll(self.sysFd, sysChunk.bytes, sysChunk.length)) {
-            self.sysBytes += sysChunk.length;
-            wrote = YES;
-        }
-    }
-    if (wrote) self.lastWroteMs = t;
-    if (t - self.lastFsyncMs >= 500) {
-        if (self.micFd >= 0) fsync(self.micFd);
-        if (self.sysFd >= 0) fsync(self.sysFd);
-        self.lastFsyncMs = t;
-    }
-    double micLevel = pcmRMS(micChunk);
-    double sysLevel = pcmRMS(sysChunk);
-    if (!isfinite(micLevel) || micLevel < 0) micLevel = 0;
-    if (micLevel > 1) micLevel = 1;
-    if (!isfinite(sysLevel) || sysLevel < 0) sysLevel = 0;
-    if (sysLevel > 1) sysLevel = 1;
+    return YES;
+}
+
+- (void)persistManifest {
+    [self.metaLock lock];
+    [self writeManifestLocked];
+    [self.metaLock unlock];
+}
+
+- (void)startWriter {
+    self->doneSem = dispatch_semaphore_create(0);
+    atomic_store_explicit(&self->stopRequested, false, memory_order_release);
+    NSThread *thread = [[NSThread alloc] initWithTarget:self selector:@selector(writerMain) object:nil];
+    thread.name = [NSString stringWithFormat:@"plume.audio.write.%@", self.sessionId ?: @""];
+    [thread start];
+}
+
+- (void)emitLevelsAt:(uint64_t)nowNs {
+    double micLevel = self->micTrack.levelCount > 0 ? sqrt(self->micTrack.levelSumSq / (double)self->micTrack.levelCount) : 0.0;
+    double sysLevel = self->sysTrack.levelCount > 0 ? sqrt(self->sysTrack.levelSumSq / (double)self->sysTrack.levelCount) : 0.0;
+    self->micTrack.levelSumSq = 0.0;
+    self->micTrack.levelCount = 0;
+    self->sysTrack.levelSumSq = 0.0;
+    self->sysTrack.levelCount = 0;
+    if (!isfinite(micLevel) || micLevel < 0) micLevel = 0.0;
+    if (micLevel > 1.0) micLevel = 1.0;
+    if (!isfinite(sysLevel) || sysLevel < 0) sysLevel = 0.0;
+    if (sysLevel > 1.0) sysLevel = 1.0;
+    uint64_t elapsedMs = nowNs > self.originNs ? (nowNs - self.originNs) / 1000000ULL : 0;
+    [self.metaLock lock];
+    self.elapsedMs = elapsedMs;
+    self.durationMs = elapsedMs;
+    [self.metaLock unlock];
     emitEvent(@"record_levels", @{
-        @"elapsed_ms": @(t - self.startMs),
+        @"session_id": self.sessionId ?: @"",
+        @"elapsed_ms": @(elapsedMs),
         @"mic_level": @(micLevel),
         @"system_level": @(sysLevel),
     });
 }
 
-#pragma mark Micro
+- (void)maintenanceAt:(uint64_t)nowNs {
+    if (self->micTrack.fd >= 0) fsync(self->micTrack.fd);
+    if (self->sysTrack.fd >= 0) fsync(self->sysTrack.fd);
+    uint64_t elapsedMs = nowNs > self.originNs ? (nowNs - self.originNs) / 1000000ULL : 0;
+    [self.metaLock lock];
+    self.elapsedMs = elapsedMs;
+    self.durationMs = elapsedMs;
+    [self writeManifestLocked];
+    [self.metaLock unlock];
+}
 
-- (void)setupMic {
-    if (!self.active || !self.micEnabled || self.engine) return;
-    if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusAuthorized) {
-        [self warnMicUnavailable];
-        return;
-    }
-    AVAudioEngine *engine = [[AVAudioEngine alloc] init];
-    AVAudioInputNode *input = engine.inputNode;
-    AudioUnit au = input.audioUnit;
-    BOOL fellBack = NO;
-    if (self.micUID.length > 0) {
-        AudioDeviceID dev = deviceIDForUID(self.micUID);
-        if (dev == kAudioObjectUnknown || !au) {
-            if (dev == kAudioObjectUnknown) fellBack = YES;
-        } else {
-            OSStatus st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, sizeof(dev));
-            if (st != noErr) fellBack = YES;
-        }
-    }
-    if (fellBack) [self warnMicFallback];
-
-    AVAudioFormat *fmt = [input inputFormatForBus:0];
-    if (!fmt || fmt.sampleRate <= 0 || fmt.channelCount == 0) {
-        fmt = [input outputFormatForBus:0];
-    }
-    if (!fmt || fmt.sampleRate <= 0 || fmt.channelCount == 0) {
-        [self warnMicUnavailable];
-        [engine stop];
-        return;
-    }
-
-    __weak PlumeRecorder *weakSelf = self;
-    @try {
-        [input installTapOnBus:0 bufferSize:4096 format:fmt block:^(AVAudioPCMBuffer * _Nonnull buffer, AVAudioTime * _Nonnull when) {
-            (void)when;
-            PlumeRecorder *s = weakSelf;
-            if (!s || !s.active) return;
-            AVAudioPCMBuffer *out = convertTo16kMonoInt16(buffer, fmt);
-            if (out && out.frameLength > 0 && out.int16ChannelData) {
-                NSData *d = [NSData dataWithBytes:out.int16ChannelData[0] length:out.frameLength * sizeof(int16_t)];
-                [s appendMicData:d];
+- (void)writerMain {
+    @autoreleasepool {
+        uint64_t lastLevelNs = plumeNowNs();
+        uint64_t lastMaintNs = lastLevelNs;
+        while (!atomic_load_explicit(&self->stopRequested, memory_order_acquire)) {
+            @autoreleasepool {
+                plumeDrainTrack(self, "mic", &self->micTrack, YES, &self->micRing);
+                plumeDrainTrack(self, "system", &self->sysTrack, NO, &self->sysRing);
+                plumeCheckOverflows(self, &self->micTrack, YES, &self->micRing);
+                plumeCheckOverflows(self, &self->sysTrack, NO, &self->sysRing);
+                uint64_t now = plumeNowNs();
+                if (now - lastLevelNs >= 100000000ULL) {
+                    [self emitLevelsAt:now];
+                    lastLevelNs = now;
+                }
+                if (now - lastMaintNs >= 500000000ULL) {
+                    [self maintenanceAt:now];
+                    lastMaintNs = now;
+                }
             }
-        }];
-    } @catch (NSException *ex) {
-        [self warnMicUnavailable];
-        [engine stop];
-        return;
-    }
-
-    self.micObserver = [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioEngineConfigurationChangeNotification object:engine queue:nil usingBlock:^(NSNotification *note) {
-        (void)note;
-        __strong PlumeRecorder *s = weakSelf;
-        if (!s) return;
-        dispatch_async(s.queue, ^{
-            if (!s.active) return;
-            [s rebuildMic];
-        });
-    }];
-
-    [engine prepare];
-    NSError *err = nil;
-    if (![engine startAndReturnError:&err]) {
-        [self warnMicUnavailable];
-        [self teardownMic];
-        return;
-    }
-    self.engine = engine;
-}
-
-- (void)teardownMic {
-    if (self.micObserver) {
-        [[NSNotificationCenter defaultCenter] removeObserver:self.micObserver];
-        self.micObserver = nil;
-    }
-    if (self.engine) {
-        AVAudioEngine *e = self.engine;
-        self.engine = nil;
-        @try { [e.inputNode removeTapOnBus:0]; } @catch (__unused NSException *ex) {}
-        [e stop];
-    }
-}
-
-- (void)rebuildMic {
-    if (!self.active) return;
-    [self teardownMic];
-    if (self.micEnabled) [self setupMic];
-}
-
-#pragma mark Son du système
-
-- (void)addOutputListener {
-    if (self.outputListener) return;
-    AudioObjectPropertyAddress addr = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-    __weak PlumeRecorder *weakSelf = self;
-    AudioObjectPropertyListenerBlock blk = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
-        (void)inNumberAddresses;
-        (void)inAddresses;
-        __strong PlumeRecorder *s = weakSelf;
-        if (!s) return;
-        dispatch_async(s.queue, ^{
-            if (!s.active || !s.systemEnabled) return;
-            [s rebuildSystem];
-        });
-    };
-    self.outputListener = blk;
-    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, self.queue, blk);
-}
-
-- (void)removeOutputListener {
-    if (!self.outputListener) return;
-    AudioObjectPropertyAddress addr = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-    AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &addr, self.queue, self.outputListener);
-    self.outputListener = nil;
-}
-
-- (void)teardownSystemInternal {
-    if (self.aggID != kAudioObjectUnknown) {
-        if (self.ioProc) {
-            AudioDeviceStop(self.aggID, self.ioProc);
-            AudioDeviceDestroyIOProcID(self.aggID, self.ioProc);
-            self.ioProc = NULL;
+            usleep(15000);
         }
-        AudioHardwareDestroyAggregateDevice(self.aggID);
-        self.aggID = kAudioObjectUnknown;
-    }
-    if (self.tapID != kAudioObjectUnknown) {
-        AudioHardwareDestroyProcessTap(self.tapID);
-        self.tapID = kAudioObjectUnknown;
-    }
-}
-
-- (void)teardownSystem {
-    [self removeOutputListener];
-    [self teardownSystemInternal];
-}
-
-- (void)rebuildSystem {
-    if (!self.active) return;
-    [self teardownSystemInternal];
-    if (self.systemEnabled) [self setupSystem];
-}
-
-- (void)setupSystem {
-    if (!self.active || !self.systemEnabled || self.aggID != kAudioObjectUnknown) return;
-    if (@available(macOS 14.2, *)) {
-        AudioDeviceID outDev = defaultOutputDevice();
-        NSString *outUID = deviceUIDForID(outDev);
-        CATapDescription *desc = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
-        if (!desc) { [self warnSystemUnavailable]; return; }
-        desc.UUID = [NSUUID UUID];
-        desc.name = @"Plume System Audio";
-        desc.privateTap = YES;
-        desc.muteBehavior = CATapUnmuted;
-
-        AudioObjectID tapID = kAudioObjectUnknown;
-        OSStatus st = AudioHardwareCreateProcessTap(desc, &tapID);
-        if (st != noErr || tapID == kAudioObjectUnknown) {
-            [self warnSystemUnavailable];
-            return;
-        }
-        AudioStreamBasicDescription asbd;
-        UInt32 sz = sizeof(asbd);
-        AudioObjectPropertyAddress fa = {kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-        st = AudioObjectGetPropertyData(tapID, &fa, 0, NULL, &sz, &asbd);
-        if (st != noErr || sz < sizeof(asbd)) {
-            AudioHardwareDestroyProcessTap(tapID);
-            [self warnSystemUnavailable];
-            return;
-        }
-        AVAudioFormat *tapFmt = [[AVAudioFormat alloc] initWithStreamDescription:&asbd];
-        if (!tapFmt) {
-            AudioHardwareDestroyProcessTap(tapID);
-            [self warnSystemUnavailable];
-            return;
-        }
-
-        NSString *tapUID = desc.UUID.UUIDString;
-        NSMutableDictionary *agg = [NSMutableDictionary dictionary];
-        agg[@"name"] = @"Plume System Aggregate";
-        agg[@"uid"] = [NSUUID UUID].UUIDString;
-        agg[@"private"] = @YES;
-        agg[@"stacked"] = @NO;
-        agg[@"tapautostart"] = @NO;
-        if (outUID.length) {
-            agg[@"master"] = outUID;
-            agg[@"subdevices"] = @[@{@"uid": outUID}];
-        }
-        agg[@"taps"] = @[@{@"uid": tapUID, @"drift": @YES}];
-
-        AudioObjectID aggID = kAudioObjectUnknown;
-        st = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)agg, &aggID);
-        if (st != noErr || aggID == kAudioObjectUnknown) {
-            AudioHardwareDestroyProcessTap(tapID);
-            [self warnSystemUnavailable];
-            return;
-        }
-
-        __weak PlumeRecorder *weakSelf = self;
-        AudioDeviceIOProcID procID = NULL;
-        st = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, self.ioQueue, ^(const AudioTimeStamp *inNow, const AudioBufferList *inInputData, const AudioTimeStamp *inInputTime, AudioBufferList *outOutputData, const AudioTimeStamp *inOutputTime) {
-            (void)inNow; (void)inInputTime; (void)outOutputData; (void)inOutputTime;
-            PlumeRecorder *s = weakSelf;
-            if (!s || !s.active) return;
-            if (inInputData && inInputData->mNumberBuffers > 0) {
-                [s handleSystemABL:inInputData format:tapFmt];
+        @autoreleasepool {
+            plumeRingWaitIdle(&self->micRing);
+            plumeRingWaitIdle(&self->sysRing);
+            plumeDrainTrack(self, "mic", &self->micTrack, YES, &self->micRing);
+            plumeDrainTrack(self, "system", &self->sysTrack, NO, &self->sysRing);
+            plumeCheckOverflows(self, &self->micTrack, YES, &self->micRing);
+            plumeCheckOverflows(self, &self->sysTrack, NO, &self->sysRing);
+            uint64_t stopNs = atomic_load_explicit(&self->stopTimeNs, memory_order_acquire);
+            uint64_t elapsedMs = stopNs > self.originNs ? (stopNs - self.originNs) / 1000000ULL : 0;
+            uint64_t finalSamples = elapsedMs * (uint64_t)(kPlumeSampleRate / 1000);
+            plumeCompleteTrack(self, "mic", &self->micTrack, finalSamples);
+            plumeCompleteTrack(self, "system", &self->sysTrack, finalSamples);
+            if (self->micTrack.fd >= 0) {
+                fsync(self->micTrack.fd);
+                close(self->micTrack.fd);
+                self->micTrack.fd = -1;
             }
-        });
-        if (st != noErr || !procID) {
-            AudioHardwareDestroyAggregateDevice(aggID);
-            AudioHardwareDestroyProcessTap(tapID);
-            [self warnSystemUnavailable];
-            return;
+            if (self->sysTrack.fd >= 0) {
+                fsync(self->sysTrack.fd);
+                close(self->sysTrack.fd);
+                self->sysTrack.fd = -1;
+            }
+            [self.metaLock lock];
+            self.elapsedMs = elapsedMs;
+            self.durationMs = elapsedMs;
+            self.micSamples = self->micTrack.enabled ? self->micTrack.writtenSamples : 0;
+            self.micBytes = self.micSamples * 2ULL;
+            self.sysSamples = self->sysTrack.enabled ? self->sysTrack.writtenSamples : 0;
+            self.sysBytes = self.sysSamples * 2ULL;
+            self.micOverflows = atomic_load_explicit(&self->micRing.overflows, memory_order_relaxed);
+            self.sysOverflows = atomic_load_explicit(&self->sysRing.overflows, memory_order_relaxed);
+            [self writeManifestLocked];
+            [self.metaLock unlock];
+            if (self->doneSem) dispatch_semaphore_signal(self->doneSem);
         }
-
-        st = AudioDeviceStart(aggID, procID);
-        if (st != noErr) {
-            AudioDeviceDestroyIOProcID(aggID, procID);
-            AudioHardwareDestroyAggregateDevice(aggID);
-            AudioHardwareDestroyProcessTap(tapID);
-            [self warnSystemUnavailable];
-            return;
-        }
-        self.tapID = tapID;
-        self.aggID = aggID;
-        self.ioProc = procID;
-    } else {
-        [self warnSystemUnavailable];
     }
 }
 
-- (void)handleSystemABL:(const AudioBufferList *)abl format:(AVAudioFormat *)format {
-    const AudioStreamBasicDescription *asbd = format.streamDescription;
-    if (!asbd || asbd->mBytesPerFrame == 0) return;
-    if (abl->mNumberBuffers == 0) return;
-    const AudioBuffer *b0 = &abl->mBuffers[0];
-    if (!b0->mData || b0->mDataByteSize == 0) return;
-    AVAudioFrameCount frames = (AVAudioFrameCount)(b0->mDataByteSize / asbd->mBytesPerFrame);
-    if (frames == 0) return;
-    AVAudioPCMBuffer *pcm = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:frames];
-    if (!pcm) return;
-    pcm.frameLength = frames;
-    const AudioBufferList *dabl = pcm.audioBufferList;
-    UInt32 n = MIN(abl->mNumberBuffers, dabl->mNumberBuffers);
-    for (UInt32 i = 0; i < n; i++) {
-        void *src = abl->mBuffers[i].mData;
-        void *dst = dabl->mBuffers[i].mData;
-        if (!src || !dst) continue;
-        size_t bytes = (size_t)abl->mBuffers[i].mDataByteSize;
-        if (dabl->mBuffers[i].mDataByteSize > 0) bytes = MIN(bytes, (size_t)dabl->mBuffers[i].mDataByteSize);
-        else bytes = MIN(bytes, (size_t)frames * asbd->mBytesPerFrame);
-        memcpy(dst, src, bytes);
-    }
-    AVAudioPCMBuffer *out = convertTo16kMonoInt16(pcm, format);
-    if (out && out.frameLength > 0 && out.int16ChannelData) {
-        NSData *d = [NSData dataWithBytes:out.int16ChannelData[0] length:out.frameLength * sizeof(int16_t)];
-        [self appendSysData:d];
+- (void)dealloc {
+    if (self->micTrack.fd >= 0) close(self->micTrack.fd);
+    if (self->sysTrack.fd >= 0) close(self->sysTrack.fd);
+    if (self->ringsInitialized) {
+        plumeRingFree(&self->micRing);
+        plumeRingFree(&self->sysRing);
     }
 }
 
 @end
 
-static double pcmRMS(NSData *data) {
-    const uint8_t *p = (const uint8_t *)data.bytes;
-    NSUInteger n = data.length / 2;
-    if (n == 0 || !p) return 0.0;
-    double sum = 0.0;
-    for (NSUInteger i = 0; i < n; i++) {
-        int16_t v = (int16_t)((uint16_t)p[2 * i] | ((uint16_t)p[2 * i + 1] << 8));
-        double f = (double)v / 32768.0;
-        sum += f * f;
+@implementation PlumeMicSource
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        for (int i = 0; i < kPlumeMaxSubscribers; i++) atomic_init(&self->slots[i], NULL);
+        atomic_init(&self->running, false);
+        self->usingFallback = NO;
+        self->startedOnce = NO;
+        self->lastDeviceID = kAudioObjectUnknown;
+        _subscribers = [NSMutableArray array];
     }
-    double r = sqrt(sum / (double)n);
-    if (!isfinite(r) || r < 0) return 0.0;
-    if (r > 1.0) return 1.0;
-    return r;
+    return self;
 }
 
-static AVAudioPCMBuffer *convertTo16kMonoInt16(AVAudioPCMBuffer *inBuf, AVAudioFormat *inFormat) {
-    if (!inBuf || !inFormat || inBuf.frameLength == 0 || inFormat.sampleRate <= 0) return nil;
-    AVAudioFormat *outFmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatInt16 sampleRate:(double)kPlumeSampleRate channels:1 interleaved:YES];
-    if (!outFmt) return nil;
-    double ratio = (double)kPlumeSampleRate / inFormat.sampleRate;
-    AVAudioFrameCount cap = (AVAudioFrameCount)ceil((double)inBuf.frameLength * ratio) + 256;
-    if (cap < 256) cap = 256;
-    AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:outFmt frameCapacity:cap];
-    if (!out) return nil;
-    AVAudioConverter *conv = [[AVAudioConverter alloc] initFromFormat:inFormat toFormat:outFmt];
-    if (!conv) return nil;
-    __block BOOL supplied = NO;
-    NSError *err = nil;
-    AVAudioConverterOutputStatus st = [conv convertToBuffer:out error:&err withInputFromBlock:^AVAudioBuffer * _Nullable(AVAudioPacketCount inNumberOfPackets, AVAudioConverterInputStatus * _Nonnull outStatus) {
-        (void)inNumberOfPackets;
-        if (!supplied) {
-            supplied = YES;
-            *outStatus = AVAudioConverterInputStatus_HaveData;
-            return inBuf;
+@end
+
+@implementation PlumeSystemSource
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        for (int i = 0; i < kPlumeMaxSubscribers; i++) atomic_init(&self->slots[i], NULL);
+        atomic_init(&self->running, false);
+        self->tapID = kAudioObjectUnknown;
+        self->aggID = kAudioObjectUnknown;
+        self->ioProc = NULL;
+        self->startedOnce = NO;
+        self->lastOutputID = kAudioObjectUnknown;
+        self->ioQueue = dispatch_queue_create("plume.audio.system.io", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(self->ioQueue, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+        _subscribers = [NSMutableArray array];
+    }
+    return self;
+}
+
+@end
+
+static void plumeMicConvertChunk(PlumeMicSource *src, AVAudioPCMBuffer *buffer, uint32_t startFrame, uint32_t frames, int16_t *out) {
+    uint32_t channels = src->fChannels ? src->fChannels : 1;
+    NSInteger common = src->fCommon;
+    BOOL interleaved = src->fInterleaved;
+    if (common == AVAudioPCMFormatFloat32) {
+        float *const *ch = buffer.floatChannelData;
+        if (!ch) {
+            memset(out, 0, (size_t)frames * sizeof(int16_t));
+            return;
         }
-        *outStatus = AVAudioConverterInputStatus_EndOfStream;
-        return nil;
-    }];
-    if (st == AVAudioConverterOutputStatus_Error) return nil;
-    if (out.frameLength == 0) return nil;
-    return out;
+        for (uint32_t i = 0; i < frames; i++) {
+            double sum = 0.0;
+            if (interleaved) {
+                const float *p = ch[0] + (size_t)(startFrame + i) * channels;
+                for (uint32_t c = 0; c < channels; c++) sum += p[c];
+            } else {
+                for (uint32_t c = 0; c < channels; c++) {
+                    const float *pc = ch[c];
+                    sum += pc ? pc[startFrame + i] : 0.0;
+                }
+            }
+            double v = sum / (double)channels;
+            if (!isfinite(v)) v = 0.0;
+            if (v > 1.0) v = 1.0;
+            else if (v < -1.0) v = -1.0;
+            long iv = lrint(v * 32767.0);
+            if (iv > 32767) iv = 32767;
+            else if (iv < -32768) iv = -32768;
+            out[i] = (int16_t)iv;
+        }
+    } else if (common == AVAudioPCMFormatInt16) {
+        int16_t *const *ch = buffer.int16ChannelData;
+        if (!ch) {
+            memset(out, 0, (size_t)frames * sizeof(int16_t));
+            return;
+        }
+        for (uint32_t i = 0; i < frames; i++) {
+            int64_t sum = 0;
+            if (interleaved) {
+                const int16_t *p = ch[0] + (size_t)(startFrame + i) * channels;
+                for (uint32_t c = 0; c < channels; c++) sum += p[c];
+            } else {
+                for (uint32_t c = 0; c < channels; c++) {
+                    const int16_t *pc = ch[c];
+                    sum += pc ? pc[startFrame + i] : 0;
+                }
+            }
+            out[i] = (int16_t)(sum / (int64_t)channels);
+        }
+    } else if (common == AVAudioPCMFormatInt32) {
+        int32_t *const *ch = buffer.int32ChannelData;
+        if (!ch) {
+            memset(out, 0, (size_t)frames * sizeof(int16_t));
+            return;
+        }
+        for (uint32_t i = 0; i < frames; i++) {
+            double sum = 0.0;
+            if (interleaved) {
+                const int32_t *p = ch[0] + (size_t)(startFrame + i) * channels;
+                for (uint32_t c = 0; c < channels; c++) sum += p[c];
+            } else {
+                for (uint32_t c = 0; c < channels; c++) {
+                    const int32_t *pc = ch[c];
+                    sum += pc ? pc[startFrame + i] : 0;
+                }
+            }
+            long iv = lrint((sum / (double)channels) / 65536.0);
+            if (iv > 32767) iv = 32767;
+            else if (iv < -32768) iv = -32768;
+            out[i] = (int16_t)iv;
+        }
+    } else {
+        memset(out, 0, (size_t)frames * sizeof(int16_t));
+    }
 }
 
-static PlumeRecorder *gRecorder;
+static void plumeMicCallback(PlumeMicSource *src, AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+    if (!src || !buffer) return;
+    if (!atomic_load_explicit(&src->running, memory_order_acquire)) return;
+    uint32_t frames = (uint32_t)buffer.frameLength;
+    uint32_t rate = src->fRate ? src->fRate : 48000;
+    if (frames == 0) return;
+    uint64_t hostTicks = mach_absolute_time();
+    if (when && when.hostTimeValid && when.hostTime != 0) hostTicks = when.hostTime;
+    uint64_t startNs = plumeHostTicksToNs(hostTicks);
+    int16_t tmp[1024];
+    for (uint32_t off = 0; off < frames; off += 1024) {
+        uint32_t n = frames - off;
+        if (n > 1024) n = 1024;
+        plumeMicConvertChunk(src, buffer, off, n, tmp);
+        uint64_t chunkNs = startNs + (uint64_t)(((__uint128_t)off * 1000000000ULL) / rate);
+        plumeBroadcast(src->slots, rate, chunkNs, tmp, n);
+    }
+}
+
+static int16_t plumeClampSample(double v) {
+    if (!isfinite(v)) return 0;
+    long iv = lrint(v * 32767.0);
+    if (iv > 32767) iv = 32767;
+    else if (iv < -32768) iv = -32768;
+    return (int16_t)iv;
+}
+
+static void plumeSystemConvertChunk(const AudioBufferList *abl, const PlumeStreamFormat *f, uint32_t startFrame, uint32_t frames, int16_t *out) {
+    uint32_t channels = f->channels ? f->channels : 1;
+    if (channels > 8) channels = 8;
+    BOOL planar = f->nonInterleaved && abl->mNumberBuffers >= channels;
+    if (f->isFloat && f->bits == 32) {
+        if (planar) {
+            const float *ptrs[8];
+            for (uint32_t c = 0; c < channels; c++) ptrs[c] = (const float *)abl->mBuffers[c].mData;
+            for (uint32_t i = 0; i < frames; i++) {
+                double sum = 0.0;
+                for (uint32_t c = 0; c < channels; c++) sum += ptrs[c] ? ptrs[c][startFrame + i] : 0.0;
+                out[i] = plumeClampSample(sum / (double)channels);
+            }
+        } else {
+            const float *p = (const float *)abl->mBuffers[0].mData;
+            for (uint32_t i = 0; i < frames; i++) {
+                double sum = 0.0;
+                const float *row = p + (size_t)(startFrame + i) * channels;
+                for (uint32_t c = 0; c < channels; c++) sum += row[c];
+                out[i] = plumeClampSample(sum / (double)channels);
+            }
+        }
+    } else if (!f->isFloat && f->bits == 16) {
+        if (planar) {
+            const int16_t *ptrs[8];
+            for (uint32_t c = 0; c < channels; c++) ptrs[c] = (const int16_t *)abl->mBuffers[c].mData;
+            for (uint32_t i = 0; i < frames; i++) {
+                int64_t sum = 0;
+                for (uint32_t c = 0; c < channels; c++) sum += ptrs[c] ? ptrs[c][startFrame + i] : 0;
+                out[i] = (int16_t)(sum / (int64_t)channels);
+            }
+        } else {
+            const int16_t *p = (const int16_t *)abl->mBuffers[0].mData;
+            for (uint32_t i = 0; i < frames; i++) {
+                int64_t sum = 0;
+                const int16_t *row = p + (size_t)(startFrame + i) * channels;
+                for (uint32_t c = 0; c < channels; c++) sum += row[c];
+                out[i] = (int16_t)(sum / (int64_t)channels);
+            }
+        }
+    } else if (!f->isFloat && f->bits == 32) {
+        if (planar) {
+            const int32_t *ptrs[8];
+            for (uint32_t c = 0; c < channels; c++) ptrs[c] = (const int32_t *)abl->mBuffers[c].mData;
+            for (uint32_t i = 0; i < frames; i++) {
+                double sum = 0.0;
+                for (uint32_t c = 0; c < channels; c++) sum += ptrs[c] ? ptrs[c][startFrame + i] : 0;
+                long iv = lrint((sum / (double)channels) / 65536.0);
+                if (iv > 32767) iv = 32767;
+                else if (iv < -32768) iv = -32768;
+                out[i] = (int16_t)iv;
+            }
+        } else {
+            const int32_t *p = (const int32_t *)abl->mBuffers[0].mData;
+            for (uint32_t i = 0; i < frames; i++) {
+                double sum = 0.0;
+                const int32_t *row = p + (size_t)(startFrame + i) * channels;
+                for (uint32_t c = 0; c < channels; c++) sum += row[c];
+                long iv = lrint((sum / (double)channels) / 65536.0);
+                if (iv > 32767) iv = 32767;
+                else if (iv < -32768) iv = -32768;
+                out[i] = (int16_t)iv;
+            }
+        }
+    } else {
+        memset(out, 0, (size_t)frames * sizeof(int16_t));
+    }
+}
+
+static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *abl, const AudioTimeStamp *inInputTime) {
+    if (!src || !abl) return;
+    if (!atomic_load_explicit(&src->running, memory_order_acquire)) return;
+    if (abl->mNumberBuffers == 0) return;
+    const AudioBuffer *b0 = &abl->mBuffers[0];
+    if (!b0->mData || b0->mDataByteSize == 0) return;
+    const PlumeStreamFormat *f = &src->format;
+    if (f->sampleRate == 0 || f->channels == 0 || f->bits == 0) return;
+    uint32_t bytesPerSample = f->bits / 8;
+    if (bytesPerSample == 0) return;
+    uint32_t bytesPerFrame = (f->nonInterleaved ? 1u : f->channels) * bytesPerSample;
+    if (bytesPerFrame == 0) return;
+    uint32_t frames = (uint32_t)(b0->mDataByteSize / bytesPerFrame);
+    if (frames == 0) return;
+    uint64_t hostTicks = mach_absolute_time();
+    if (inInputTime && (inInputTime->mFlags & kAudioTimeStampHostTimeValid) && inInputTime->mHostTime != 0) {
+        hostTicks = inInputTime->mHostTime;
+    }
+    uint64_t startNs = plumeHostTicksToNs(hostTicks);
+    uint32_t rate = f->sampleRate;
+    int16_t tmp[1024];
+    for (uint32_t off = 0; off < frames; off += 1024) {
+        uint32_t n = frames - off;
+        if (n > 1024) n = 1024;
+        plumeSystemConvertChunk(abl, f, off, n, tmp);
+        uint64_t chunkNs = startNs + (uint64_t)(((__uint128_t)off * 1000000000ULL) / rate);
+        plumeBroadcast(src->slots, rate, chunkNs, tmp, n);
+    }
+}
+
+@interface PlumeAudioEngine : NSObject
+@property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, PlumeAudioSession *> *sessions;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, PlumeAudioSession *> *stoppedSessions;
+@property (nonatomic, strong) NSMutableArray<NSString *> *stoppedOrder;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, PlumeMicSource *> *micSources;
+@property (nonatomic, strong) id sleepObserver;
+@property (nonatomic, strong) PlumeSystemSource *systemSource;
+@property (nonatomic, copy) AudioObjectPropertyListenerBlock inputListener;
+@property (nonatomic, copy) AudioObjectPropertyListenerBlock outputListener;
+- (void)startWithRequest:(NSDictionary *)req reply:(void (^)(NSString *sessionId, NSString *code, NSString *message))reply;
+- (void)stopWithSessionId:(NSString *)sid reply:(void (^)(NSDictionary *fields))reply;
+- (void)interruptAllWithReason:(NSString *)reason emitInterrupted:(BOOL)emit;
+- (void)shutdownWithReason:(NSString *)reason;
+@end
+
+@implementation PlumeAudioEngine
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        mach_timebase_info(&gPlumeTimebase);
+        _queue = dispatch_queue_create("plume.audio", DISPATCH_QUEUE_SERIAL);
+        _sessions = [NSMutableDictionary dictionary];
+        _stoppedSessions = [NSMutableDictionary dictionary];
+        _stoppedOrder = [NSMutableArray array];
+        _micSources = [NSMutableDictionary dictionary];
+        [self installHardwareListeners];
+        __weak PlumeAudioEngine *weakSleep = self;
+        _sleepObserver = [[[NSWorkspace sharedWorkspace] notificationCenter] addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+            (void)note;
+            PlumeAudioEngine *eng = weakSleep;
+            if (eng) [eng interruptAllWithReason:@"sleep" emitInterrupted:YES];
+        }];
+    }
+    return self;
+}
+
+- (void)installHardwareListeners {
+    __weak PlumeAudioEngine *weakSelf = self;
+    AudioObjectPropertyAddress inAddr = {kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectPropertyAddress devAddr = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectPropertyListenerBlock inBlk = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
+        (void)inNumberAddresses;
+        (void)inAddresses;
+        PlumeAudioEngine *s = weakSelf;
+        if (!s) return;
+        [s handleInputHardwareChanged];
+    };
+    self.inputListener = inBlk;
+    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &inAddr, self.queue, inBlk);
+    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &devAddr, self.queue, inBlk);
+
+    AudioObjectPropertyAddress outAddr = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioObjectPropertyListenerBlock outBlk = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
+        (void)inNumberAddresses;
+        (void)inAddresses;
+        PlumeAudioEngine *s = weakSelf;
+        if (!s) return;
+        [s handleOutputHardwareChanged];
+    };
+    self.outputListener = outBlk;
+    AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &outAddr, self.queue, outBlk);
+}
+
+- (void)handleInputHardwareChanged {
+    for (NSString *key in [self.micSources.allKeys copy]) {
+        PlumeMicSource *src = self.micSources[key];
+        if (src.subscribers.count == 0) continue;
+        [self configureMicSource:src force:NO];
+    }
+}
+
+- (void)handleOutputHardwareChanged {
+    PlumeSystemSource *src = self.systemSource;
+    if (!src || src.subscribers.count == 0) return;
+    [self configureSystemSource:src force:YES];
+}
+
+- (void)addWarningToSession:(PlumeAudioSession *)s kind:(NSString *)kind message:(NSString *)message {
+    [s.metaLock lock];
+    [s.warnings addObject:@{@"kind": kind ?: @"", @"message": message ?: @""}];
+    [s writeManifestLocked];
+    [s.metaLock unlock];
+    emitEvent(@"record_warning", @{
+        @"session_id": s.sessionId ?: @"",
+        @"kind": kind ?: @"",
+        @"message": message ?: @"",
+    });
+}
+
+- (void)noteMicFallbackForSession:(PlumeAudioSession *)s {
+    BOOL willWarn = !s.warnedMicFallback;
+    if (willWarn) s.warnedMicFallback = YES;
+    NSString *message = @"Le micro choisi n'est plus disponible, le micro du système prend le relais.";
+    [s.metaLock lock];
+    s.micDeviceChanges += 1;
+    if (willWarn) [s.warnings addObject:@{@"kind": @"mic_fallback", @"message": message}];
+    [s writeManifestLocked];
+    [s.metaLock unlock];
+    if (willWarn) {
+        emitEvent(@"record_warning", @{
+            @"session_id": s.sessionId ?: @"",
+            @"kind": @"mic_fallback",
+            @"message": message,
+        });
+    }
+}
+
+- (void)notifyMicFallbackForSource:(PlumeMicSource *)src {
+    for (PlumeAudioSession *s in src.subscribers) {
+        [self noteMicFallbackForSession:s];
+    }
+}
+
+- (void)notifyMicUnavailableForSource:(PlumeMicSource *)src {
+    for (PlumeAudioSession *s in src.subscribers) {
+        if (s.warnedMicUnavailable) continue;
+        s.warnedMicUnavailable = YES;
+        [self addWarningToSession:s kind:@"mic_unavailable" message:@"Le micro n'est pas accessible."];
+    }
+}
+
+- (void)noteMicDeviceChangeForSource:(PlumeMicSource *)src {
+    for (PlumeAudioSession *s in src.subscribers) {
+        [s.metaLock lock];
+        s.micDeviceChanges += 1;
+        [s writeManifestLocked];
+        [s.metaLock unlock];
+    }
+}
+
+- (void)notifySystemUnavailableForSource:(PlumeSystemSource *)src {
+    for (PlumeAudioSession *s in src.subscribers) {
+        if (s.warnedSystemUnavailable) continue;
+        s.warnedSystemUnavailable = YES;
+        [self addWarningToSession:s kind:@"system_unavailable" message:@"Le son du système n'est pas accessible."];
+    }
+}
+
+- (void)noteSystemDeviceChangeForSource:(PlumeSystemSource *)src {
+    for (PlumeAudioSession *s in src.subscribers) {
+        [s.metaLock lock];
+        s.sysDeviceChanges += 1;
+        [s writeManifestLocked];
+        [s.metaLock unlock];
+    }
+}
+
+- (void)teardownMicSource:(PlumeMicSource *)src {
+    atomic_store_explicit(&src->running, false, memory_order_release);
+    if (src.configObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:src.configObserver];
+        src.configObserver = nil;
+    }
+    if (src.engine) {
+        AVAudioEngine *e = src.engine;
+        src.engine = nil;
+        @try { [e.inputNode removeTapOnBus:0]; } @catch (__unused NSException *ex) {}
+        [e stop];
+    }
+}
+
+- (BOOL)startMicEngineForSource:(PlumeMicSource *)src device:(AudioDeviceID)dev {
+    AVAudioEngine *engine = [[AVAudioEngine alloc] init];
+    AVAudioInputNode *input = engine.inputNode;
+    AudioUnit au = input.audioUnit;
+    if (!au) return NO;
+    if (dev != kAudioObjectUnknown) {
+        OSStatus st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, sizeof(dev));
+        if (st != noErr) return NO;
+    }
+    AVAudioFormat *fmt = [input inputFormatForBus:0];
+    if (!fmt || fmt.sampleRate <= 0 || fmt.channelCount == 0) fmt = [input outputFormatForBus:0];
+    if (!fmt || fmt.sampleRate <= 0 || fmt.channelCount == 0) return NO;
+    src->fRate = (uint32_t)llround(fmt.sampleRate);
+    src->fChannels = (uint32_t)fmt.channelCount;
+    src->fCommon = (NSInteger)fmt.commonFormat;
+    src->fInterleaved = fmt.isInterleaved;
+    __unsafe_unretained PlumeMicSource *us = src;
+    @try {
+        [input installTapOnBus:0 bufferSize:4096 format:fmt block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+            plumeMicCallback(us, buffer, when);
+        }];
+    } @catch (NSException *ex) {
+        return NO;
+    }
+    __weak PlumeAudioEngine *weakSelf = self;
+    __weak PlumeMicSource *weakSrc = src;
+    id token = [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioEngineConfigurationChangeNotification object:engine queue:nil usingBlock:^(NSNotification *note) {
+        (void)note;
+        PlumeAudioEngine *eng = weakSelf;
+        PlumeMicSource *strongSrc = weakSrc;
+        if (eng && strongSrc) {
+            dispatch_async(eng.queue, ^{
+                [eng configureMicSource:strongSrc force:YES];
+            });
+        }
+    }];
+    src.configObserver = token;
+    [engine prepare];
+    NSError *err = nil;
+    if (![engine startAndReturnError:&err]) {
+        [[NSNotificationCenter defaultCenter] removeObserver:token];
+        src.configObserver = nil;
+        @try { [input removeTapOnBus:0]; } @catch (__unused NSException *ex) {}
+        [engine stop];
+        return NO;
+    }
+    src.engine = engine;
+    atomic_store_explicit(&src->running, true, memory_order_release);
+    return YES;
+}
+
+- (void)configureMicSource:(PlumeMicSource *)src force:(BOOL)force {
+    if (!src || src.subscribers.count == 0) return;
+    if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusAuthorized) {
+        [self teardownMicSource:src];
+        [self notifyMicUnavailableForSource:src];
+        return;
+    }
+    NSString *req = src.requestedUID ?: @"";
+    AudioDeviceID dev = kAudioObjectUnknown;
+    BOOL fellBackNow = NO;
+    if (req.length > 0) {
+        if (!src->usingFallback) {
+            AudioDeviceID d = deviceIDForUID(req);
+            if (d != kAudioObjectUnknown && deviceHasInput(d)) dev = d;
+            else {
+                src->usingFallback = YES;
+                fellBackNow = YES;
+            }
+        }
+        if (src->usingFallback) {
+            AudioDeviceID def = defaultInputDevice();
+            if (def != kAudioObjectUnknown && deviceHasInput(def)) dev = def;
+        }
+    } else {
+        AudioDeviceID def = defaultInputDevice();
+        if (def != kAudioObjectUnknown && deviceHasInput(def)) dev = def;
+    }
+    if (dev == kAudioObjectUnknown) {
+        [self teardownMicSource:src];
+        [self notifyMicUnavailableForSource:src];
+        return;
+    }
+    BOOL hadEngine = (src.engine != nil);
+    BOOL hadPrev = src->startedOnce;
+    AudioDeviceID prevDev = src->lastDeviceID;
+    if (fellBackNow) [self notifyMicFallbackForSource:src];
+    if (!force && hadEngine && dev == prevDev) return;
+    if (hadEngine) [self teardownMicSource:src];
+    BOOL ok = [self startMicEngineForSource:src device:dev];
+    if (!ok && req.length > 0 && !src->usingFallback) {
+        src->usingFallback = YES;
+        [self notifyMicFallbackForSource:src];
+        fellBackNow = YES;
+        AudioDeviceID def = defaultInputDevice();
+        if (def != kAudioObjectUnknown && deviceHasInput(def)) {
+            ok = [self startMicEngineForSource:src device:def];
+            dev = def;
+        }
+    }
+    if (ok) {
+        src->lastDeviceID = dev;
+        src->startedOnce = YES;
+        if (hadPrev && prevDev != kAudioObjectUnknown && prevDev != dev && !fellBackNow) {
+            [self noteMicDeviceChangeForSource:src];
+        }
+    } else {
+        [self teardownMicSource:src];
+        [self notifyMicUnavailableForSource:src];
+    }
+}
+
+- (void)acquireMicroForSession:(PlumeAudioSession *)s {
+    if (!s.micEnabled) return;
+    NSString *key = @"default";
+    BOOL fallbackAtStart = NO;
+    if (s.micUID.length > 0) {
+        AudioDeviceID d = deviceIDForUID(s.micUID);
+        if (d != kAudioObjectUnknown && deviceHasInput(d)) key = s.micUID;
+        else fallbackAtStart = YES;
+    }
+    PlumeMicSource *src = self.micSources[key];
+    if (!src) {
+        src = [[PlumeMicSource alloc] init];
+        src.requestedUID = [key isEqualToString:@"default"] ? @"" : key;
+        self.micSources[key] = src;
+    }
+    if (!plumeSlotsSubscribe(src->slots, &s->micRing)) {
+        if (!s.warnedMicUnavailable) {
+            s.warnedMicUnavailable = YES;
+            [self addWarningToSession:s kind:@"mic_unavailable" message:@"Le micro n'est pas accessible."];
+        }
+        return;
+    }
+    [src.subscribers addObject:s];
+    s.micSourceKey = key;
+    if (fallbackAtStart && !s.warnedMicFallback) [self noteMicFallbackForSession:s];
+    if (src->usingFallback && s.micUID.length > 0 && !s.warnedMicFallback) {
+        [self noteMicFallbackForSession:s];
+    }
+    [self configureMicSource:src force:NO];
+}
+
+- (void)stopSystemTap:(PlumeSystemSource *)src {
+    atomic_store_explicit(&src->running, false, memory_order_release);
+    if (src->aggID != kAudioObjectUnknown) {
+        if (src->ioProc) {
+            AudioDeviceStop(src->aggID, src->ioProc);
+            AudioDeviceDestroyIOProcID(src->aggID, src->ioProc);
+            src->ioProc = NULL;
+        }
+        AudioHardwareDestroyAggregateDevice(src->aggID);
+        src->aggID = kAudioObjectUnknown;
+    }
+    if (src->tapID != kAudioObjectUnknown) {
+        AudioHardwareDestroyProcessTap(src->tapID);
+        src->tapID = kAudioObjectUnknown;
+    }
+}
+
+- (BOOL)startSystemTapForSource:(PlumeSystemSource *)src outUID:(NSString *)outUID {
+    if (@available(macOS 14.2, *)) {
+        // continue
+    } else {
+        return NO;
+    }
+    NSMutableArray<NSNumber *> *exclude = [NSMutableArray array];
+    pid_t me = getpid();
+    pid_t parent = getppid();
+    if (me > 0) [exclude addObject:@(me)];
+    if (parent > 0 && parent != me) [exclude addObject:@(parent)];
+    CATapDescription *desc = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:exclude];
+    if (!desc) return NO;
+    desc.UUID = [NSUUID UUID];
+    desc.name = @"Plume System Audio";
+    desc.privateTap = YES;
+    desc.muteBehavior = CATapUnmuted;
+
+    AudioObjectID tapID = kAudioObjectUnknown;
+    OSStatus st = AudioHardwareCreateProcessTap(desc, &tapID);
+    if (st != noErr || tapID == kAudioObjectUnknown) return NO;
+    AudioStreamBasicDescription asbd;
+    UInt32 sz = sizeof(asbd);
+    AudioObjectPropertyAddress fa = {kAudioTapPropertyFormat, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    st = AudioObjectGetPropertyData(tapID, &fa, 0, NULL, &sz, &asbd);
+    if (st != noErr || sz < sizeof(asbd)) {
+        AudioHardwareDestroyProcessTap(tapID);
+        return NO;
+    }
+    src->format.sampleRate = asbd.mSampleRate > 0 ? (uint32_t)llround(asbd.mSampleRate) : 48000;
+    src->format.channels = asbd.mChannelsPerFrame > 0 ? asbd.mChannelsPerFrame : 2;
+    src->format.bits = asbd.mBitsPerChannel > 0 ? asbd.mBitsPerChannel : 32;
+    src->format.isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0;
+    src->format.nonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+
+    NSString *tapUID = desc.UUID.UUIDString;
+    NSMutableDictionary *agg = [NSMutableDictionary dictionary];
+    agg[@"name"] = @"Plume System Aggregate";
+    agg[@"uid"] = [NSUUID UUID].UUIDString;
+    agg[@"private"] = @YES;
+    agg[@"stacked"] = @NO;
+    agg[@"tapautostart"] = @NO;
+    if (outUID.length) {
+        agg[@"master"] = outUID;
+        agg[@"subdevices"] = @[@{@"uid": outUID}];
+    }
+    agg[@"taps"] = @[@{@"uid": tapUID, @"drift": @YES}];
+
+    AudioObjectID aggID = kAudioObjectUnknown;
+    st = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)agg, &aggID);
+    if (st != noErr || aggID == kAudioObjectUnknown) {
+        AudioHardwareDestroyProcessTap(tapID);
+        return NO;
+    }
+
+    __unsafe_unretained PlumeSystemSource *us = src;
+    AudioDeviceIOProcID procID = NULL;
+    st = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, src->ioQueue, ^(const AudioTimeStamp *inNow, const AudioBufferList *inInputData, const AudioTimeStamp *inInputTime, AudioBufferList *outOutputData, const AudioTimeStamp *inOutputTime) {
+        (void)inNow;
+        (void)outOutputData;
+        (void)inOutputTime;
+        plumeSystemCallback(us, inInputData, inInputTime);
+    });
+    if (st != noErr || !procID) {
+        AudioHardwareDestroyAggregateDevice(aggID);
+        AudioHardwareDestroyProcessTap(tapID);
+        return NO;
+    }
+    st = AudioDeviceStart(aggID, procID);
+    if (st != noErr) {
+        AudioDeviceDestroyIOProcID(aggID, procID);
+        AudioHardwareDestroyAggregateDevice(aggID);
+        AudioHardwareDestroyProcessTap(tapID);
+        return NO;
+    }
+    src->tapID = tapID;
+    src->aggID = aggID;
+    src->ioProc = procID;
+    atomic_store_explicit(&src->running, true, memory_order_release);
+    return YES;
+}
+
+- (void)configureSystemSource:(PlumeSystemSource *)src force:(BOOL)force {
+    if (!src || src.subscribers.count == 0) return;
+    AudioDeviceID outDev = defaultOutputDevice();
+    NSString *outUID = deviceUIDForID(outDev);
+    if (outDev == kAudioObjectUnknown || !outUID.length) {
+        [self stopSystemTap:src];
+        [self notifySystemUnavailableForSource:src];
+        return;
+    }
+    BOOL hadPrev = src->startedOnce;
+    AudioDeviceID prevDev = src->lastOutputID;
+    if (!force && src->ioProc != NULL && src->lastOutputID == outDev) return;
+    [self stopSystemTap:src];
+    BOOL ok = [self startSystemTapForSource:src outUID:outUID];
+    if (ok) {
+        src->lastOutputID = outDev;
+        src->startedOnce = YES;
+        if (hadPrev && prevDev != kAudioObjectUnknown && prevDev != outDev) {
+            [self noteSystemDeviceChangeForSource:src];
+        }
+    } else {
+        [self stopSystemTap:src];
+        [self notifySystemUnavailableForSource:src];
+    }
+}
+
+- (void)acquireSystemForSession:(PlumeAudioSession *)s {
+    if (!s.systemEnabled) return;
+    if (!self.systemSource) self.systemSource = [[PlumeSystemSource alloc] init];
+    PlumeSystemSource *src = self.systemSource;
+    if (!plumeSlotsSubscribe(src->slots, &s->sysRing)) {
+        if (!s.warnedSystemUnavailable) {
+            s.warnedSystemUnavailable = YES;
+            [self addWarningToSession:s kind:@"system_unavailable" message:@"Le son du système n'est pas accessible."];
+        }
+        return;
+    }
+    [src.subscribers addObject:s];
+    s.hasSystemSource = YES;
+    [self configureSystemSource:src force:NO];
+}
+
+- (void)unsubscribeSession:(PlumeAudioSession *)s {
+    if (s.micSourceKey.length) {
+        PlumeMicSource *src = self.micSources[s.micSourceKey];
+        if (src) {
+            plumeSlotsUnsubscribe(src->slots, &s->micRing);
+            [src.subscribers removeObjectIdenticalTo:s];
+            if (src.subscribers.count == 0) {
+                [self teardownMicSource:src];
+                [self.micSources removeObjectForKey:s.micSourceKey];
+            }
+        }
+        s.micSourceKey = @"";
+    }
+    if (s.hasSystemSource && self.systemSource) {
+        PlumeSystemSource *src = self.systemSource;
+        plumeSlotsUnsubscribe(src->slots, &s->sysRing);
+        [src.subscribers removeObjectIdenticalTo:s];
+        if (src.subscribers.count == 0) {
+            [self stopSystemTap:src];
+            self.systemSource = nil;
+        }
+        s.hasSystemSource = NO;
+    }
+}
+
+- (void)finalizeSession:(PlumeAudioSession *)s state:(NSString *)state reason:(NSString *)reason emitInterrupted:(BOOL)emit {
+    [self unsubscribeSession:s];
+    [s.metaLock lock];
+    s.state = state ?: @"stopped";
+    s.reason = reason ?: @"";
+    [s.metaLock unlock];
+    atomic_store_explicit(&s->stopTimeNs, plumeNowNs(), memory_order_release);
+    plumeRingClose(&s->micRing);
+    plumeRingClose(&s->sysRing);
+    atomic_store_explicit(&s->stopRequested, true, memory_order_release);
+    if (s->doneSem) dispatch_semaphore_wait(s->doneSem, DISPATCH_TIME_FOREVER);
+    [self.sessions removeObjectForKey:s.sessionId];
+    if (s.sessionId) {
+        if (!self.stoppedSessions[s.sessionId]) [self.stoppedOrder addObject:s.sessionId];
+        self.stoppedSessions[s.sessionId] = s;
+        while (self.stoppedOrder.count > 16) {
+            NSString *old = self.stoppedOrder.firstObject;
+            [self.stoppedOrder removeObjectAtIndex:0];
+            [self.stoppedSessions removeObjectForKey:old];
+        }
+    }
+    if (emit) {
+        emitEvent(@"record_interrupted", @{
+            @"session_id": s.sessionId ?: @"",
+            @"reason": reason ?: @"",
+            @"elapsed_ms": @(s.elapsedMs),
+            @"mic_bytes": @(s.micBytes),
+            @"system_bytes": @(s.sysBytes),
+        });
+    }
+}
+
+- (NSDictionary *)stopFieldsForSession:(PlumeAudioSession *)s alreadyStopped:(BOOL)already {
+    BOOL interrupted = [s.state isEqualToString:@"interrupted"];
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    d[@"session_id"] = s.sessionId ?: @"";
+    d[@"elapsed_ms"] = @(s.elapsedMs);
+    d[@"duration_ms"] = @(s.durationMs);
+    d[@"mic_bytes"] = @(s.micBytes);
+    d[@"system_bytes"] = @(s.sysBytes);
+    d[@"interrupted"] = @(interrupted);
+    d[@"reason"] = interrupted ? (s.reason ?: @"") : @"";
+    if (already) d[@"already_stopped"] = @YES;
+    return d;
+}
+
+- (void)startSessionOnQueue:(NSDictionary *)req reply:(void (^)(NSString *sessionId, NSString *code, NSString *message))reply {
+    NSString *dir = strArg(req, @"session_dir");
+    if (!dir.length) {
+        reply(nil, @"bad_request", @"session_dir requis");
+        return;
+    }
+    NSString *sessionId = strArg(req, @"session_id");
+    if (!sessionId.length) sessionId = [NSString stringWithFormat:@"s%@", [NSUUID UUID].UUIDString];
+    if (self.sessions[sessionId]) {
+        reply(nil, @"session_exists", @"Cette session existe déjà");
+        return;
+    }
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *micPath = [dir stringByAppendingPathComponent:@"mic.pcm"];
+    NSString *sysPath = [dir stringByAppendingPathComponent:@"system.pcm"];
+    NSString *manifestPath = [dir stringByAppendingPathComponent:@"session.json"];
+    int mfd = open(micPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int sfd = open(sysPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (mfd < 0 || sfd < 0) {
+        if (mfd >= 0) close(mfd);
+        if (sfd >= 0) close(sfd);
+        reply(nil, @"io", @"Impossible d'ouvrir les fichiers de session");
+        return;
+    }
+    PlumeAudioSession *s = [[PlumeAudioSession alloc] init];
+    if (!plumeRingInit(&s->micRing, kPlumeRingCapacity, kPlumeMetaCapacity) ||
+        !plumeRingInit(&s->sysRing, kPlumeRingCapacity, kPlumeMetaCapacity)) {
+        plumeRingFree(&s->micRing);
+        plumeRingFree(&s->sysRing);
+        close(mfd);
+        close(sfd);
+        reply(nil, @"io", @"Impossible d'initialiser les tampons audio");
+        return;
+    }
+    s->ringsInitialized = YES;
+    s.sessionId = sessionId;
+    s.dir = dir;
+    s.micPath = micPath;
+    s.sysPath = sysPath;
+    s.manifestPath = manifestPath;
+    s.micEnabled = boolArg(req, @"mic_enabled", NO);
+    s.systemEnabled = boolArg(req, @"system_enabled", NO);
+    s.micUID = strArg(req, @"mic_uid") ?: @"";
+    s.originNs = plumeNowNs();
+    s.startedAt = (uint64_t)time(NULL);
+    s.metaLock = [[NSLock alloc] init];
+    s.state = @"recording";
+    s.reason = @"";
+    s.gaps = [NSMutableArray array];
+    s.warnings = [NSMutableArray array];
+    s->micTrack = (PlumeTrack){ .fd = mfd, .enabled = s.micEnabled, .writtenSamples = 0 };
+    s->sysTrack = (PlumeTrack){ .fd = sfd, .enabled = s.systemEnabled, .writtenSamples = 0 };
+    atomic_init(&s->stopRequested, false);
+    atomic_init(&s->stopTimeNs, 0);
+    [s persistManifest];
+    self.sessions[sessionId] = s;
+    [self.stoppedSessions removeObjectForKey:sessionId];
+    [self.stoppedOrder removeObject:sessionId];
+    [s startWriter];
+    [self acquireMicroForSession:s];
+    [self acquireSystemForSession:s];
+    reply(sessionId, nil, nil);
+}
+
+- (void)startWithRequest:(NSDictionary *)req reply:(void (^)(NSString *sessionId, NSString *code, NSString *message))reply {
+    dispatch_async(self.queue, ^{
+        @autoreleasepool {
+            [self startSessionOnQueue:req reply:reply];
+        }
+    });
+}
+
+- (void)stopWithSessionId:(NSString *)sid reply:(void (^)(NSDictionary *fields))reply {
+    NSString *sessionId = sid ?: @"";
+    dispatch_async(self.queue, ^{
+        @autoreleasepool {
+            if (sessionId.length > 0) {
+                PlumeAudioSession *s = self.sessions[sessionId];
+                if (s) {
+                    [self finalizeSession:s state:@"stopped" reason:@"" emitInterrupted:NO];
+                    reply([self stopFieldsForSession:s alreadyStopped:NO]);
+                } else {
+                    PlumeAudioSession *archived = self.stoppedSessions[sessionId];
+                    if (archived) {
+                        reply([self stopFieldsForSession:archived alreadyStopped:YES]);
+                    } else {
+                        reply(@{
+                            @"session_id": sessionId,
+                            @"elapsed_ms": @0,
+                            @"duration_ms": @0,
+                            @"mic_bytes": @0,
+                            @"system_bytes": @0,
+                            @"interrupted": @NO,
+                            @"reason": @"",
+                            @"already_stopped": @YES,
+                        });
+                    }
+                }
+                return;
+            }
+            NSArray<PlumeAudioSession *> *active = [self.sessions.allValues sortedArrayUsingComparator:^NSComparisonResult(PlumeAudioSession *a, PlumeAudioSession *b) {
+                if (a.startedAt < b.startedAt) return NSOrderedAscending;
+                if (a.startedAt > b.startedAt) return NSOrderedDescending;
+                return [a.sessionId compare:b.sessionId];
+            }];
+            if (active.count == 0) {
+                reply(@{
+                    @"session_id": @"",
+                    @"elapsed_ms": @0,
+                    @"duration_ms": @0,
+                    @"mic_bytes": @0,
+                    @"system_bytes": @0,
+                    @"interrupted": @NO,
+                    @"reason": @"",
+                    @"already_stopped": @YES,
+                });
+                return;
+            }
+            PlumeAudioSession *last = nil;
+            for (PlumeAudioSession *s in active) {
+                [self finalizeSession:s state:@"stopped" reason:@"" emitInterrupted:NO];
+                last = s;
+            }
+            reply([self stopFieldsForSession:last alreadyStopped:NO]);
+        }
+    });
+}
+
+- (void)interruptAllOnQueueWithReason:(NSString *)reason emitInterrupted:(BOOL)emit {
+    NSArray<PlumeAudioSession *> *active = [self.sessions.allValues sortedArrayUsingComparator:^NSComparisonResult(PlumeAudioSession *a, PlumeAudioSession *b) {
+        if (a.startedAt < b.startedAt) return NSOrderedAscending;
+        if (a.startedAt > b.startedAt) return NSOrderedDescending;
+        return [a.sessionId compare:b.sessionId];
+    }];
+    for (PlumeAudioSession *s in active) {
+        [self finalizeSession:s state:@"interrupted" reason:reason emitInterrupted:emit];
+    }
+}
+
+- (void)interruptAllWithReason:(NSString *)reason emitInterrupted:(BOOL)emit {
+    dispatch_sync(self.queue, ^{
+        @autoreleasepool {
+            [self interruptAllOnQueueWithReason:reason emitInterrupted:emit];
+        }
+    });
+}
+
+- (void)shutdownWithReason:(NSString *)reason {
+    dispatch_sync(self.queue, ^{
+        @autoreleasepool {
+            [self interruptAllOnQueueWithReason:reason emitInterrupted:YES];
+        }
+    });
+}
+
+@end
+
+static PlumeAudioEngine *gAudioEngine;
 
 #pragma mark - Détection des applications qui utilisent le micro
 
@@ -2126,6 +3129,13 @@ static void handlePillHide(id rid) {
 
 static IOPMAssertionID gSleepAssertion = kIOPMNullAssertionID;
 
+static void releaseSleepAssertion(void) {
+    if (gSleepAssertion != kIOPMNullAssertionID) {
+        IOPMAssertionRelease(gSleepAssertion);
+        gSleepAssertion = kIOPMNullAssertionID;
+    }
+}
+
 static void handlePreventSleep(NSDictionary *req, id rid) {
     BOOL enabled = boolArg(req, @"enabled", NO);
     if (enabled) {
@@ -2138,10 +3148,7 @@ static void handlePreventSleep(NSDictionary *req, id rid) {
             }
         }
     } else {
-        if (gSleepAssertion != kIOPMNullAssertionID) {
-            IOPMAssertionRelease(gSleepAssertion);
-            gSleepAssertion = kIOPMNullAssertionID;
-        }
+        releaseSleepAssertion();
     }
     respondFields(rid, @{@"enabled": @(enabled)});
 }
@@ -2334,19 +3341,16 @@ static void dispatchCommand(NSDictionary *req) {
 
     // Enregistrement
     if ([cmd isEqualToString:@"record.start"]) {
-        [gRecorder startWithRequest:req reply:^(BOOL ok, NSString *code, NSString *message) {
-            if (ok) respondFields(rid, @{});
+        [gAudioEngine startWithRequest:req reply:^(NSString *sessionId, NSString *code, NSString *message) {
+            if (sessionId) respondFields(rid, @{@"session_id": sessionId});
             else respondError(rid, code, message);
         }];
         return;
     }
     if ([cmd isEqualToString:@"record.stop"]) {
-        [gRecorder stopWithReply:^(uint64_t elapsedMs, uint64_t micBytes, uint64_t sysBytes) {
-            respondFields(rid, @{
-                @"elapsed_ms": @(elapsedMs),
-                @"mic_bytes": @(micBytes),
-                @"system_bytes": @(sysBytes),
-            });
+        NSString *sessionId = strArg(req, @"session_id");
+        [gAudioEngine stopWithSessionId:sessionId reply:^(NSDictionary *fields) {
+            respondFields(rid, fields);
         }];
         return;
     }
@@ -2407,6 +3411,15 @@ static void handleLine(NSData *line) {
     }
 }
 
+static void handleStdinClose(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gAudioEngine) [gAudioEngine shutdownWithReason:@"exit"];
+        releaseSleepAssertion();
+        stopPlumeTapNow();
+        exit(0);
+    });
+}
+
 static void startStdinReader(void) {
     NSThread *t = [[NSThread alloc] initWithBlock:^{
         NSMutableData *buf = [NSMutableData data];
@@ -2437,11 +3450,11 @@ static void startStdinReader(void) {
                     }
                 }
             } else if (n == 0) {
-                dispatch_async(dispatch_get_main_queue(), ^{ stopPlumeTapNow(); exit(0); });
+                handleStdinClose();
                 break;
             } else {
                 if (errno == EINTR) continue;
-                dispatch_async(dispatch_get_main_queue(), ^{ stopPlumeTapNow(); exit(0); });
+                handleStdinClose();
                 break;
             }
         }
@@ -2457,7 +3470,7 @@ int main(int argc, const char *argv[]) {
         signal(SIGPIPE, SIG_IGN);
         gOutLock = [[NSLock alloc] init];
         gTapLock = [[NSLock alloc] init];
-        gRecorder = [[PlumeRecorder alloc] init];
+        gAudioEngine = [[PlumeAudioEngine alloc] init];
         gPasteQueue = dispatch_queue_create("plume.paste", DISPATCH_QUEUE_SERIAL);
 
         [NSApplication sharedApplication];

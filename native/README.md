@@ -72,8 +72,8 @@ Réponse positive : `{"id":12,"ok":true,...}`. Réponse négative : `{"id":12,"o
 | `keychain.delete` | `service`, `account` | `{}` (idempotent) |
 | `http.request` | `method`, `url`, `headers`, `body_base64` ou `multipart`, `timeout_s` | `status`, `headers`, `body` ; `body_base64` en plus si le corps n'est pas de l'UTF-8 valide |
 | `audio.inputs` | | `devices`: `[{uid, name, is_default}]` (périphériques ayant une entrée) |
-| `record.start` | `session_dir`, `mic_enabled`, `system_enabled`, `mic_uid` | `{}` ; crée `mic.pcm` et `system.pcm` (PCM s16le mono 16 kHz), puis démarre les pistes |
-| `record.stop` | | `elapsed_ms`, `mic_bytes`, `system_bytes` ; idempotent |
+| `record.start` | `session_dir`, `mic_enabled`, `system_enabled`, `mic_uid`, `session_id` (facultatif ; généré si absent) | `session_id` ; crée `mic.pcm`, `system.pcm` (PCM s16le mono 16 kHz) et `session.json`, puis démarre les pistes ; doublon actif : erreur `session_exists` |
+| `record.stop` | `session_id` (facultatif ; vide ou absent : toutes les sessions actives) | `session_id`, `elapsed_ms`, `duration_ms`, `mic_bytes`, `system_bytes`, `interrupted`, `reason`, et `already_stopped:true` au rappel ou pour une session inconnue ; idempotent |
 | `detect.start` / `detect.stop` | | `{}` ; sonde les processus qui utilisent l'entrée audio toutes les 500 ms |
 | `hotkey.register` | `slot`: `dictation` ou `meeting`, `key_code`, `modifiers` (masques Carbon : control 4096, option 2048, command 256, shift 512) | `slot`, `key_code`, `modifiers` masqués ou erreur `hotkey_failed`, `hotkey_conflict`, `hotkey_taken`, `accessibility` |
 | `hotkey.unregister` | `slot` | `{}` |
@@ -95,9 +95,15 @@ Session `NSURLSession` éphémère (pas de cache, pas de cookies, pas de stockag
 
 ### Enregistrement (`record.start` / `record.stop`)
 
-- Micro : `AVAudioEngine` sur l'entrée, choix du périphérique par UID via `kAudioOutputUnitProperty_CurrentDevice`, tap sur le bus 0 et conversion `AVAudioConverter` vers 16 kHz mono Int16. Si le micro choisi est absent ou débranché, le micro système prend le relais et l'événement `record_warning` de type `mic_fallback` est émis. Si l'autorisation micro n'est pas accordée, `record_warning` de type `mic_unavailable` est émis et la piste micro reste vide. Un changement de configuration de l'`AVAudioEngine` reconstruit le micro sans arrêter la session.
-- Son du système : `AudioHardwareCreateProcessTap` avec un `CATapDescription` stéréo global (privé, non muet), agrégat privé et IOProc. Si le tap ou l'agrégat échoue, `record_warning` de type `system_unavailable` est émis et l'enregistrement continue avec le micro. Un changement de périphérique de sortie par défaut détruit puis reconstruit le tap et l'agrégat sans fermer les fichiers.
-- Les octets PCM sont accumulés par les callbacks audio puis écrits sur disque toutes les 100 ms environ, avec `fsync` toutes les 500 ms. Chaque tick émet `record_levels {elapsed_ms, mic_level, system_level}` (niveaux RMS 0..1). `record.stop` vide les tampons, fait `fsync` et ferme les fichiers ; rappelé sans session active, il rend les dernières valeurs.
+Le helper héberge un moteur audio multi-sessions (`PlumeAudioEngine` et `PlumeAudioSession`). Le registre des sessions est protégé par la file série `plume.audio` ; les callbacks audio ne prennent jamais ce verrou. Chaque session crée dans `session_dir` `mic.pcm` et `system.pcm` (PCM s16le mono 16 kHz, vides si la piste est désactivée) et un manifeste `session.json`.
+
+- **Horloge et alignement** : chaque session prend son origine sur `mach_continuous_time()` et son `started_at` en secondes epoch. Chaque source horodate ses blocs avec son horloge matérielle (`AVAudioTime` du tap micro ou `AudioTimeStamp` de l'IOProc système) convertie sur la même base ; le fil d'écriture de la session place chaque bloc à la position d'échantillon `floor((t - origine) * 16000 / 1e9)`. Un trou en début de piste ou entre deux blocs est comblé par du silence jusqu'à 2 secondes ; au-delà, le fichier est étendu par un trou creux (`ftruncate`/`lseek`) et le trou est noté dans `gaps`. À l'arrêt, chaque piste active est complétée ou tronquée à `elapsed_ms * 16` échantillons : `mic.pcm` et `system.pcm` ont exactement la même longueur, tandis qu'une piste désactivée reste vide.
+- **Anneaux et conversion** : chaque session possède un anneau sans verrou par piste, de capacité `1 << 17` échantillons s16le, accompagné d'une file d'horodatages. Le callback audio convertit seulement le format d'échantillon (float ou int vers s16, moyenne stéréo vers mono) sans allocation ni verrou, puis pousse dans les anneaux des sessions abonnées. Le rééchantillonnage vers 16 kHz (accumulateur de phase et interpolation linéaire à état) et l'écriture s'exécutent sur le fil dédié de la session ; une source déjà à 16 kHz mono s16 est copiée directement. Un dépassement d'anneau incrémente `overflows` et émet une fois par session `record_warning` de type `audio_overflow`.
+- **Micro** : `AVAudioEngine` sur l'entrée, choix du périphérique par UID via `kAudioOutputUnitProperty_CurrentDevice`, tap sur le bus 0. Un changement de configuration de l'`AVAudioEngine` ou des propriétés HAL `kAudioHardwarePropertyDevices` et `kAudioHardwarePropertyDefaultInputDevice` bascule sur le micro par défaut sans arrêter la session, incrémente `device_changes` et émet une fois par session `record_warning` `mic_fallback` (« Le micro choisi n'est plus disponible, le micro du système prend le relais. »). Si l'autorisation micro n'est pas accordée, `record_warning` `mic_unavailable` est émis et la piste micro reste du silence aligné. Plusieurs sessions partagent une même source micro par UID, avec comptage de références.
+- **Son du système** : `AudioHardwareCreateProcessTap` avec un `CATapDescription` stéréo global (privé, non muet) qui exclut le processus helper et son parent, agrégat privé et IOProc, partagé par toutes les sessions qui demandent le système. Si le tap ou l'agrégat échoue, `record_warning` `system_unavailable` est émis et la piste système reste du silence aligné. Un changement de périphérique de sortie par défaut détruit puis reconstruit le tap et l'agrégat sans fermer les fichiers ; le trou correspondant suit la règle des trous.
+- **Écriture et niveaux** : le fil d'écriture de chaque session vide les anneaux, met à jour les compteurs et émet `record_levels {session_id, elapsed_ms, mic_level, system_level}` (niveaux RMS 0..1) toutes les 100 ms environ. Toutes les 500 ms environ, il fait `fsync` des fichiers et réécrit `session.json` atomiquement (`session.json.tmp`, `fsync`, `rename`).
+- **Manifeste `session.json`** : `version` (1), `session_id`, `state` (`recording`, `stopped`, `interrupted` ou `failed`), `reason`, `started_at`, `elapsed_ms`, `duration_ms`, `sample_rate` (16000), `channels` (1), `format` (`s16le`), `mic_enabled`, `system_enabled`, `mic_uid`, `tracks.mic` et `tracks.system` (`bytes`, `samples`, `overflows`, `device_changes`), `gaps` (`[{track, start_sample, end_sample}]`) et `warnings` (`[{kind, message}]`). Il est réécrit à chaque changement d'état ou avertissement.
+- **Arrêt, veille et sortie** : `record.stop` cible une session par `session_id` (ou toutes les sessions actives si vide ou absent), arrête ses sources, vide ses anneaux, complète les pistes, fait `fsync`, ferme les fichiers et écrit `state:"stopped"` ; la réponse porte `session_id`, `elapsed_ms`, `duration_ms`, `mic_bytes`, `system_bytes`, `interrupted:false` et `reason:""`. Un rappel pour la même session rend les dernières valeurs avec `already_stopped:true` ; une session inconnue rend zéro avec `already_stopped:true`. L'observateur `NSWorkspaceWillSleepNotification` sur la file principale finalise chaque session active en `state:"interrupted"`, `reason:"sleep"`, complète les pistes sur la même longueur et émet `record_interrupted {session_id, reason:"sleep", elapsed_ms, mic_bytes, system_bytes}` ; la fermeture de stdin fait de même avec `reason:"exit"`, libère l'assertion de veille et les sources puis quitte. Deux `record.start` avec le même `session_id` actif rendent `session_exists`.
 
 ### Cible et collage (`target.capture`, `paste.text`)
 
@@ -154,8 +160,9 @@ Un seul tap clavier `CGEventTap` (`kCGSessionEventTap`, `kCGHeadInsertEventTap`,
 
 | Événement | Champs | Quand |
 | --- | --- | --- |
-| `record_levels` | `elapsed_ms`, `mic_level`, `system_level` | toutes les ~100 ms pendant un enregistrement |
-| `record_warning` | `kind` (`mic_fallback`, `mic_unavailable`, `system_unavailable`), `message` | micro choisi indisponible, micro refusé, ou son du système indisponible |
+| `record_levels` | `session_id`, `elapsed_ms`, `mic_level`, `system_level` | toutes les ~100 ms par session active |
+| `record_warning` | `session_id`, `kind` (`mic_fallback`, `mic_unavailable`, `system_unavailable`, `audio_overflow`), `message` | micro choisi indisponible, micro refusé, son du système indisponible, ou dépassement de l'anneau (une fois par session) |
+| `record_interrupted` | `session_id`, `reason` (`sleep` ou `exit`), `elapsed_ms`, `mic_bytes`, `system_bytes` | veille système ou fermeture de stdin pendant une session active |
 | `mic_processes` | `apps`: `[{bundle_id, name, pid}]` | au démarrage de `detect.start` puis à chaque changement (processus autres que le helper utilisant l'entrée audio) |
 | `hotkey` | `slot`, `phase` (`pressed` ou `released`), `repeat` (`false`) | appui ou relâchement du raccourci enregistré, consommé par le tap ou le hook |
 | `escape` | `pressed` (`true` ou `false`), `repeat` (`false`) | appui ou relâchement d'Échap nue pendant que `escape.monitor` est actif, consommé par le tap ou le hook |
@@ -179,7 +186,7 @@ Le service `kTCCServiceAudioCapture` n'a pas d'API publique de statut ni de dema
 
 ## Tester le son du système avec un son connu
 
-1. Générer un son de 440 Hz et le jouer avec `afplay` pendant un enregistrement piloté par un petit script Python :
+1. Générer un son de 440 Hz et le jouer avec `afplay` pendant un enregistrement piloté par un petit script Python, puis vérifier le manifeste et l'égalité des pistes :
 
 ```sh
 python3 - <<'EOF'
@@ -195,12 +202,15 @@ def call(obj):
         r = json.loads(p.stdout.readline())
         if r.get('id') == obj['id']:
             print(r); return r
-call({'id': 1, 'cmd': 'record.start', 'session_dir': '/tmp/plume-session', 'mic_enabled': False, 'system_enabled': True})
+call({'id': 1, 'cmd': 'record.start', 'session_id': 'm1', 'session_dir': '/tmp/plume-session', 'mic_enabled': True, 'system_enabled': True, 'mic_uid': ''})
 time.sleep(0.4)
 af = subprocess.Popen(['afplay', '/tmp/plume-ton.wav'])
 time.sleep(2.3); af.wait()
-call({'id': 2, 'cmd': 'record.stop'})
+call({'id': 2, 'cmd': 'record.stop', 'session_id': 'm1'})
 p.stdin.close(); p.wait()
+m = json.load(open('/tmp/plume-session/session.json'))
+print('manifeste', m['state'], m['duration_ms'], m['tracks'])
+print('longueurs', os.path.getsize('/tmp/plume-session/mic.pcm'), os.path.getsize('/tmp/plume-session/system.pcm'))
 EOF
 ```
 
@@ -217,11 +227,66 @@ print('durée ms', len(data) / 32, 'rms', round(rms, 4), 'pic', max(abs(v) for v
 EOF
 ```
 
-Le son de 440 Hz à l'amplitude 9000 donne un RMS d'environ 0,14 à 0,19 et un pic proche de 9000. Les événements `record_levels` montrent aussi `system_level` non nul pendant la lecture. Pour vérifier le changement de périphérique, brancher ou retirer un casque pendant l'enregistrement : les fichiers restent ouverts et le tap est reconstruit.
+Le son de 440 Hz à l'amplitude 9000 donne un RMS d'environ 0,14 à 0,19 et un pic proche de 9000. Les événements `record_levels` portent `session_id: "m1"` et montrent aussi `system_level` non nul pendant la lecture. Pour vérifier le changement de périphérique, brancher ou retirer un casque pendant l'enregistrement : les fichiers restent ouverts, le tap système est reconstruit et un éventuel trou est noté dans `gaps`.
+
+### Sonde Python des sessions concurrentes
+
+Le script suivant lance deux sessions (`m1` réunion, `d1` dictée), vérifie le doublon actif, attend les événements `record_levels` distincts, arrête une seule session, rappelle `record.stop` pour vérifier l'idempotence, puis ferme stdin en pleine session pour vérifier `state:"interrupted"`, `reason:"exit"` et l'égalité des longueurs :
+
+```sh
+python3 - <<'EOF'
+import json, os, subprocess, threading, time, shutil
+base = '/tmp/plume-c8'
+shutil.rmtree(base, ignore_errors=True); os.makedirs(base)
+p = subprocess.Popen(['./build/plume-native'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+events, responses, cv = [], {}, threading.Condition()
+def reader():
+    for line in p.stdout:
+        obj = json.loads(line)
+        with cv:
+            if 'event' in obj:
+                events.append(obj)
+            else:
+                responses[obj['id']] = obj
+            cv.notify_all()
+threading.Thread(target=reader, daemon=True).start()
+nid = 1
+def call(obj, timeout=5):
+    global nid
+    obj = dict(obj, id=nid); rid = nid; nid += 1
+    p.stdin.write(json.dumps(obj) + '\n'); p.stdin.flush()
+    end = time.time() + timeout
+    with cv:
+        while rid not in responses and time.time() < end: cv.wait(0.1)
+        r = responses.get(rid); print(r); return r
+start = lambda sid, mic, sys: call({'cmd': 'record.start', 'session_id': sid, 'session_dir': f'{base}/{sid}', 'mic_enabled': mic, 'system_enabled': sys, 'mic_uid': ''})
+assert start('m1', False, True)['ok']
+assert start('d1', True, False)['ok']
+assert start('m1', False, True)['error'] == 'session_exists'
+time.sleep(1.2)
+call({'cmd': 'record.stop', 'session_id': 'm1'})
+call({'cmd': 'record.stop', 'session_id': 'm1'})  # already_stopped:true
+assert start('e1', True, True)['ok']
+time.sleep(0.6)
+p.stdin.close(); p.wait(timeout=5)
+assert any(e.get('event') == 'record_warning' and e.get('session_id') for e in events)
+levels = sorted({e['session_id'] for e in events if e.get('event') == 'record_levels'})
+print('sessions avec niveaux', levels)
+for sid in ('m1', 'd1', 'e1'):
+    m = json.load(open(f'{base}/{sid}/session.json'))
+    a = os.path.getsize(f'{base}/{sid}/mic.pcm'); b = os.path.getsize(f'{base}/{sid}/system.pcm')
+    print(sid, m['state'], m['reason'], m['duration_ms'], a, b, m['gaps'], m['warnings'])
+assert json.load(open(f'{base}/e1/session.json'))['state'] == 'interrupted'
+EOF
+```
+
+Sans autorisation TCC accordée au binaire lancé depuis le terminal, les sessions émettent `mic_unavailable` ou `system_unavailable` par `session_id` et les pistes concernées restent du silence aligné (longueurs égales à l'arrêt) ; avec les autorisations accordées à Plume.app, le ton de 440 Hz se retrouve dans `system.pcm` et `mic.pcm` contient le micro.
 
 ## Tests manuels effectués
 
-Les tests ont été lancés sur macOS 26.7.3 (arm64) avec un serveur HTTP/HTTPS local en Python dans `/tmp` : `ping`, lignes partielles et très longues (texte UTF-8 de 200 000 caractères), `permissions.status`, `clipboard.set_text`/`get_text`, `keychain.set`/`get`/`delete` avec une valeur factice, `http.request` (GET, POST base64, multipart avec fichier de 300 Ko, corps binaire non UTF-8, erreur de connexion, délai dépassé, HTTPS auto-signé sur `localhost`), `audio.inputs`, `import_audio` (WAV et M4A, fichier illisible refusé sans sortie résiduelle), `sound.play`, `prevent_sleep`, `pill.show`/`update`/`hide` (capture d'écran vérifiée), `hotkey.register`/`unregister` avec événements `pressed` et `released`, `escape.monitor` avec événement `escape`, `detect.start`/`stop`, `record.start`/`stop` avec le son du système (ton de 440 Hz retrouvé dans `system.pcm`) et sans autorisation micro (`mic_unavailable`, réponse propre), `record.start` en double et `record.stop` répété. Aucun secret n'est apparu sur stdout ou stderr.
+Les tests ont été lancés sur macOS 26.7.3 (arm64) avec un serveur HTTP/HTTPS local en Python dans `/tmp` : `ping`, lignes partielles et très longues (texte UTF-8 de 200 000 caractères), `permissions.status`, `clipboard.set_text`/`get_text`, `keychain.set`/`get`/`delete` avec une valeur factice, `http.request` (GET, POST base64, multipart avec fichier de 300 Ko, corps binaire non UTF-8, erreur de connexion, délai dépassé, HTTPS auto-signé sur `localhost`), `audio.inputs`, `import_audio` (WAV et M4A, fichier illisible refusé sans sortie résiduelle), `sound.play`, `prevent_sleep`, `pill.show`/`update`/`hide` (capture d'écran vérifiée), `hotkey.register`/`unregister` avec événements `pressed` et `released`, `escape.monitor` avec événement `escape`, `detect.start`/`stop`. Les sondes de l'ancien enregistreur unique (ton de 440 Hz dans `system.pcm`, `record.start` en double avec `already_recording`) sont remplacées par les sondes du moteur multi-sessions ci-dessous. Aucun secret n'est apparu sur stdout ou stderr.
+
+Sondes du moteur audio multi-sessions (macOS 26.7.3 arm64, helper lancé depuis le terminal sans autorisation micro ni « Enregistrement de l'audio du système ») : trois sessions concurrentes `m1` (système seul), `d1` (micro seul) et `m2` (micro et système) démarrent (`ok:true, session_id`), le doublon actif `m1` rend `session_exists`, les événements `record_levels` portent des `session_id` distincts (`m1`, `d1`, `m2`) et les avertissements `mic_unavailable` et `system_unavailable` sont routés par `session_id`, une seule fois par session ; `record.stop` ciblé sur `m1` rend `elapsed_ms:1257, duration_ms:1257, mic_bytes:0, system_bytes:40224` (piste désactivée vide), sur `d1` rend `mic_bytes:40288, system_bytes:0`, et sur `m2` rend `mic_bytes:52864, system_bytes:52864` pour `elapsed_ms:1652`, soit exactement `1652 * 16` échantillons par piste ; le rappel de `record.stop` sur `m2` rend les mêmes valeurs avec `already_stopped:true` et un identifiant inconnu rend zéro avec `already_stopped:true`. Les manifestes `session.json` sont du JSON valide avec `state:"stopped"`, les champs `tracks`, `gaps`, `warnings` et les longueurs de fichiers égales pour les pistes actives. Une session `e1` interrompue par la fermeture de stdin émet `record_interrupted {session_id:"e1", reason:"exit", elapsed_ms:643, mic_bytes:20576, system_bytes:20576}`, le processus quitte avec le code 0, le manifeste porte `state:"interrupted"`, `reason:"exit"` et les deux fichiers font 20576 octets. Un `record.start` sans `session_id` génère un identifiant `s<UUID>` rendu dans la réponse ; `record.stop` sans `session_id` arrête toutes les sessions actives. Une session de 2,6 s avec sources indisponibles produit des fichiers creux (`st_blocks` nul, taille 84320 octets) et deux entrées `gaps` `{track:"mic"|"system", start_sample:0, end_sample:42160}` avec longueurs égales. Restent non rejouées pendant cette session : la capture audio réelle avec autorisations TCC accordées (ton 440 Hz, niveaux non nuls, choix du micro par UID et `mic_fallback`), le débranchement matériel d'un micro ou d'une sortie, et l'interruption par une veille réelle (`pmset sleepnow` ou menu Pomme), car elles exigent une autorisation TCC, du matériel ou une suspension de la machine ; le code correspondant est en place et à confirmer par un geste dans Plume.app.
 
 Sondes du collage et de la cible (helper macOS) : `clipboard.set_text` avec une chaîne factice rend `ok:true` et `change_count`, et `clipboard.get_text` relit la chaîne ; `target.capture` rend `{platform:"mac", pid, bundle_id, name}` ; `paste.text` vide rend `empty`, un texte de 16 Mio + 1 octet rend `too_large`, un texte de 16 Mio pile n'est pas rejeté pour la taille, une cible absente ou malformée rend `target_gone` immédiatement et une application existante qui ne devient pas au premier plan rend `target_gone` après environ 0,5 s, chaque fois sans modifier le presse-papiers ; un presse-papiers `org.nspasteboard.ConcealedType`, un type `com.example.onepassword` ou un type promesse `com.apple.pasteboard.promised-file-url` est refusé avec `clipboard_protected`, contenu et `changeCount` intacts ; un presse-papiers de 17 Mio est refusé avec `clipboard_too_large`, contenu et `changeCount` intacts ; sans autorisation Accessibilité (helper lancé hors de l'arbre TCC du terminal par `launchctl submit`), `paste.text` rend `pasted:false, reason:"accessibility", restored:false, left_text:true` et laisse le texte dans le presse-papiers ; un `ping` envoyé pendant un collage en attente répond immédiatement et deux collages en attente s'exécutent l'un après l'autre (environ 0,5 s puis 1,1 s).
 
