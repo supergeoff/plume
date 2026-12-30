@@ -155,6 +155,44 @@ dans les Réglages Système, ce que rend l'état 2. L'accessibilité sert au col
 affiche l'état avec `native_accessibility_trusted()` et déclenche la demande système avec
 `native_request_accessibility()`.
 
+## Lot C : sessions audio, reprise et import
+
+Le lot C ne change pas les fonctions C du module du processus principal. Le moteur audio
+multi-sessions vit dans le helper séparé (`native/plume-native.m` sous macOS, `native/win/audio_win.c`
+sous Windows) ; `plume_app_dock_set_state` et l'icône de la barre des tâches continuent de refléter
+l'enregistrement, et Blood pilote `prevent_sleep` tant qu'une session est active.
+
+- **Sessions concurrentes** : Blood ouvre une session helper par dictée (`d<id>`) et par réunion
+  (`m<id>`), avec `record.start` (`session_id`, `mic_enabled`, `system_enabled`, `mic_uid`) et
+  `record.stop`. Les deux peuvent tourner ensemble ; `shutdown_runtime` arrête chaque session active
+  avant de fermer le helper. Les événements `record_levels`, `record_warning` et
+  `record_interrupted` sont routés par `session_id` ; le détail du protocole et de `session.json` est
+  dans `native/README.md` et `docs/contracts.md`.
+- **Reprise** : au lancement, une réunion restée `recording` avec de l'audio est clôturée en
+  `recorded` avec `halted` et `recovery_id` s'il est vide, sans essai automatique. La modale
+  « Reprendre une réunion interrompue » propose « Ignorer » (`recovery:ignore`, qui pose
+  `halted: "Reprise ignorée"`) et « Traiter » (`recovery:process`, qui ajoute `meeting_resume`). Le
+  détail d'une réunion arrêtée non transcrite offre « Reprendre la transcription »
+  (`meeting:resume:<id>`). Une interruption de veille (événement `record_interrupted`) produit le
+  même état et la même proposition.
+- **Micro seul** : le réglage `meeting_mic_only` (clé SQLite `meeting_mic_only`, défaut `false`),
+  exposé dans Réglages › Réunions par l'interrupteur « Micro seulement » et l'action
+  `setting:toggle:meeting_mic_only`, envoie `system_enabled:false` et crée la réunion avec
+  `has_system:false` ; `system.pcm` reste vide. Le changer pendant un enregistrement ne modifie pas
+  la session en cours.
+- **Import et parties bornées** : l'import est refusé pendant un enregistrement ou une dictée, l'URL
+  audio est validée avant toute extraction et un échec supprime le dossier créé. Les parties sont
+  bornées par `max_mb` (`effective_chunk_limits`, `max_samples_for_bytes`, `fits_payload`), recoupées
+  une fois dans un silence si besoin, et leurs bornes sont mémorisées dans `meeting_part_ranges`.
+- **Essais persistants** : la table `retries` conserve les essais en attente entre deux lancements
+  et un essai non consommé est replanifié sans être perdu.
+- **Vérifications** : `blood check --all-errors`, `blood lint`, `blood test`, `./scripts/build-native.sh` et
+  `./scripts/verify.sh --fast` passent à la clôture. Les sondes macOS exécutées (sessions concurrentes,
+  routage par `session_id`, idempotence, fermeture de stdin, trous, échecs d'écriture simulés) et ce qui
+  reste à confirmer (capture réelle avec autorisations TCC, débranchement matériel, veille réelle,
+  gestes dans Plume.app) sont consignés dans `native/README.md`. Sous Windows, la compilation réelle et
+  les sondes manuelles restent à faire sur une machine Windows.
+
 ## Limites et précautions
 
 - `UNUserNotificationCenter` et `SMAppService` exigent un bundle `.app` avec un identifiant. Hors
