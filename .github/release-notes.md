@@ -1,8 +1,9 @@
 ## Plume pour macOS
 
-Cette version propose une interface refondue alignée sur le style Stack UI : navigation par barre
-latérale (Réunions, Dictées, Réglages), listes groupées, fils d'Ariane, réglages en lignes et
-formulaires serveur en grille. Les fonctions de dictée et de réunions restent inchangées.
+Cette version affine l'interface version 3 : barre latérale unique avec Réglages en bas, couleurs
+opaques en thème sombre, police Figtree à graisses fixes, composants et écrans alignés sur Stack UI,
+pastille capsule et rendu lissé à 100 %, 125 % et 150 % sous Windows. Les fonctions de dictée et de
+réunions restent inchangées.
 
 Téléchargez `Plume-<version>-macos-arm64.dmg`, ouvrez-le et glissez Plume dans le dossier Applications.
 Le fichier `Plume-<version>-macos-arm64.zip` contient la même application, et `SHA256SUMS.txt` permet de vérifier les fichiers.
