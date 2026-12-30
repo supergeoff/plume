@@ -779,28 +779,45 @@ static void plumeRingWaitIdle(PlumeRing *ring) {
     }
 }
 
-static BOOL plumeSlotsSubscribe(_Atomic(PlumeRing *) *slots, PlumeRing *ring) {
+typedef struct {
+    _Atomic(PlumeRing *) ring;
+    _Atomic bool active;
+    _Atomic uint32_t users;
+} PlumeSlot;
+
+static BOOL plumeSlotsSubscribe(PlumeSlot *slots, PlumeRing *ring) {
     for (int i = 0; i < kPlumeMaxSubscribers; i++) {
-        if (!atomic_load_explicit(&slots[i], memory_order_acquire)) {
-            atomic_store_explicit(&slots[i], ring, memory_order_release);
+        if (!atomic_load_explicit(&slots[i].active, memory_order_seq_cst)) {
+            atomic_store_explicit(&slots[i].ring, ring, memory_order_seq_cst);
+            atomic_store_explicit(&slots[i].active, true, memory_order_seq_cst);
             return YES;
         }
     }
     return NO;
 }
 
-static void plumeSlotsUnsubscribe(_Atomic(PlumeRing *) *slots, PlumeRing *ring) {
+static void plumeSlotsUnsubscribe(PlumeSlot *slots, PlumeRing *ring) {
     for (int i = 0; i < kPlumeMaxSubscribers; i++) {
-        if (atomic_load_explicit(&slots[i], memory_order_acquire) == ring) {
-            atomic_store_explicit(&slots[i], NULL, memory_order_release);
+        if (atomic_load_explicit(&slots[i].active, memory_order_seq_cst)) {
+            PlumeRing *current = atomic_load_explicit(&slots[i].ring, memory_order_seq_cst);
+            if (current != ring) continue;
+            atomic_store_explicit(&slots[i].active, false, memory_order_seq_cst);
+            while (atomic_load_explicit(&slots[i].users, memory_order_seq_cst) > 0) {
+                usleep(50);
+            }
+            atomic_store_explicit(&slots[i].ring, NULL, memory_order_seq_cst);
         }
     }
 }
 
-static void plumeBroadcast(_Atomic(PlumeRing *) *slots, uint32_t sampleRate, uint64_t timeNs, const int16_t *samples, uint32_t frames) {
+static void plumeBroadcast(PlumeSlot *slots, uint32_t sampleRate, uint64_t timeNs, const int16_t *samples, uint32_t frames) {
     for (int i = 0; i < kPlumeMaxSubscribers; i++) {
-        PlumeRing *ring = atomic_load_explicit(&slots[i], memory_order_acquire);
-        if (ring) plumeRingPush(ring, sampleRate, timeNs, samples, frames);
+        atomic_fetch_add_explicit(&slots[i].users, 1, memory_order_seq_cst);
+        if (atomic_load_explicit(&slots[i].active, memory_order_seq_cst)) {
+            PlumeRing *ring = atomic_load_explicit(&slots[i].ring, memory_order_seq_cst);
+            if (ring) plumeRingPush(ring, sampleRate, timeNs, samples, frames);
+        }
+        atomic_fetch_sub_explicit(&slots[i].users, 1, memory_order_seq_cst);
     }
 }
 
@@ -817,6 +834,7 @@ typedef struct {
     double levelSumSq;
     uint64_t levelCount;
     uint64_t seenOverflows;
+    BOOL failed;
 } PlumeTrack;
 
 @class PlumeAudioSession;
@@ -866,17 +884,23 @@ typedef struct {
 @property (nonatomic) BOOL warnedMicUnavailable;
 @property (nonatomic) BOOL warnedSystemUnavailable;
 @property (nonatomic) BOOL warnedOverflow;
+@property (nonatomic) BOOL ioFailed;
+@property (nonatomic) BOOL warnedIOError;
+@property (nonatomic, copy) NSString *ioErrorMessage;
+@property (nonatomic, copy) NSString *pendingState;
+@property (nonatomic, copy) NSString *pendingReason;
 - (NSDictionary *)manifestDictionaryLocked;
 - (BOOL)writeManifestLocked;
-- (void)persistManifest;
+- (BOOL)persistManifest;
 - (void)startWriter;
 - (void)writerMain;
 @end
 
 @interface PlumeMicSource : NSObject {
 @public
-    _Atomic(PlumeRing *) slots[kPlumeMaxSubscribers];
+    PlumeSlot slots[kPlumeMaxSubscribers];
     _Atomic bool running;
+    _Atomic uint32_t callbacks;
     uint32_t fRate;
     uint32_t fChannels;
     NSInteger fCommon;
@@ -901,8 +925,9 @@ typedef struct {
 
 @interface PlumeSystemSource : NSObject {
 @public
-    _Atomic(PlumeRing *) slots[kPlumeMaxSubscribers];
+    PlumeSlot slots[kPlumeMaxSubscribers];
     _Atomic bool running;
+    _Atomic uint32_t callbacks;
     AudioObjectID tapID;
     AudioObjectID aggID;
     AudioDeviceIOProcID ioProc;
@@ -926,6 +951,59 @@ static void plumeMirrorTrack(PlumeAudioSession *s, BOOL isMic) {
     [s.metaLock unlock];
 }
 
+static BOOL plumeRecordIOFailureLocked(PlumeAudioSession *s, NSString *message) {
+    NSString *msg = message ?: @"L'écriture audio a échoué.";
+    if (!s.ioFailed) {
+        s.ioFailed = YES;
+        s.ioErrorMessage = msg;
+        s.state = @"failed";
+        s.reason = msg;
+    }
+    if (!s.warnedIOError) {
+        s.warnedIOError = YES;
+        [s.warnings addObject:@{@"kind": @"io_error", @"message": msg}];
+        return YES;
+    }
+    return NO;
+}
+
+static void plumeEmitIOWarning(PlumeAudioSession *s) {
+    NSString *msg = nil;
+    NSString *sid = nil;
+    [s.metaLock lock];
+    msg = s.ioErrorMessage;
+    sid = s.sessionId ?: @"";
+    [s.metaLock unlock];
+    emitEvent(@"record_warning", @{
+        @"session_id": sid ?: @"",
+        @"kind": @"io_error",
+        @"message": msg ?: @"L'écriture audio a échoué.",
+    });
+}
+
+static void plumeMarkIOError(PlumeAudioSession *s, NSString *message, BOOL persist) {
+    BOOL emit = NO;
+    [s.metaLock lock];
+    emit = plumeRecordIOFailureLocked(s, message);
+    if (persist) [s writeManifestLocked];
+    [s.metaLock unlock];
+    if (emit) plumeEmitIOWarning(s);
+}
+
+static void plumeMarkTrackError(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic) {
+    if (!t->failed) {
+        t->failed = YES;
+        if (t->fd >= 0) {
+            struct stat st;
+            if (fstat(t->fd, &st) == 0 && st.st_size >= 0) {
+                t->writtenSamples = (uint64_t)st.st_size / 2ULL;
+            }
+        }
+        plumeMirrorTrack(s, isMic);
+    }
+    plumeMarkIOError(s, @"L'écriture audio a échoué.", YES);
+}
+
 static void plumeAddGap(PlumeAudioSession *s, const char *trackName, uint64_t startSample, uint64_t endSample) {
     NSString *track = [NSString stringWithUTF8String:trackName] ?: @"";
     [s.metaLock lock];
@@ -933,21 +1011,30 @@ static void plumeAddGap(PlumeAudioSession *s, const char *trackName, uint64_t st
     [s.metaLock unlock];
 }
 
-static BOOL plumeFillGapTo(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, uint64_t targetSample) {
+static BOOL plumeFillGapTo(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, BOOL isMic, uint64_t targetSample) {
     if (targetSample <= t->writtenSamples) return YES;
-    if (t->fd < 0) return NO;
+    if (t->fd < 0 || t->failed) return NO;
     uint64_t gap = targetSample - t->writtenSamples;
     if (gap > kPlumeSparseGapSamples) {
-        plumeAddGap(s, trackName, t->writtenSamples, targetSample);
         off_t endOff = (off_t)(targetSample * 2ULL);
-        if (ftruncate(t->fd, endOff) != 0) return NO;
-        if (lseek(t->fd, endOff, SEEK_SET) < 0) return NO;
+        if (ftruncate(t->fd, endOff) != 0) {
+            plumeMarkTrackError(s, t, isMic);
+            return NO;
+        }
+        if (lseek(t->fd, endOff, SEEK_SET) < 0) {
+            plumeMarkTrackError(s, t, isMic);
+            return NO;
+        }
+        plumeAddGap(s, trackName, t->writtenSamples, targetSample);
     } else {
         static const int16_t zeros[4096];
         uint64_t left = gap;
         while (left > 0) {
             uint32_t n = (uint32_t)(left > 4096 ? 4096 : left);
-            if (!writeAll(t->fd, zeros, (size_t)n * sizeof(int16_t))) return NO;
+            if (!writeAll(t->fd, zeros, (size_t)n * sizeof(int16_t))) {
+                plumeMarkTrackError(s, t, isMic);
+                return NO;
+            }
             left -= n;
         }
     }
@@ -956,7 +1043,8 @@ static BOOL plumeFillGapTo(PlumeAudioSession *s, const char *trackName, PlumeTra
 }
 
 static void plumeWriteTrackSamples(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, BOOL isMic, const int16_t *buf, uint32_t n) {
-    if (!t->enabled || t->fd < 0 || n == 0) return;
+    (void)trackName;
+    if (!t->enabled || t->fd < 0 || n == 0 || t->failed) return;
     if (t->trim > 0) {
         uint64_t skip = t->trim > n ? n : t->trim;
         t->trim -= skip;
@@ -964,7 +1052,10 @@ static void plumeWriteTrackSamples(PlumeAudioSession *s, const char *trackName, 
         n -= (uint32_t)skip;
         if (n == 0) return;
     }
-    if (!writeAll(t->fd, buf, (size_t)n * sizeof(int16_t))) return;
+    if (!writeAll(t->fd, buf, (size_t)n * sizeof(int16_t))) {
+        plumeMarkTrackError(s, t, isMic);
+        return;
+    }
     t->writtenSamples += n;
     double sum = 0.0;
     for (uint32_t i = 0; i < n; i++) {
@@ -977,7 +1068,7 @@ static void plumeWriteTrackSamples(PlumeAudioSession *s, const char *trackName, 
 }
 
 static void plumeProcessTrackInput(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, BOOL isMic, const int16_t *in, uint32_t frames, uint32_t rate) {
-    if (frames == 0) return;
+    if (frames == 0 || t->failed) return;
     if (rate == kPlumeSampleRate) {
         plumeWriteTrackSamples(s, trackName, t, isMic, in, frames);
         return;
@@ -993,7 +1084,7 @@ static void plumeProcessTrackInput(PlumeAudioSession *s, const char *trackName, 
     double limit = (double)(frames - 1);
     int16_t outBuf[2048];
     uint32_t outN = 0;
-    while (p < limit) {
+    while (p < limit && !t->failed) {
         long i0 = (long)floor(p);
         double frac = p - (double)i0;
         int32_t s0 = (i0 < 0) ? t->rPrev : (i0 < (long)frames ? in[i0] : in[frames - 1]);
@@ -1009,7 +1100,7 @@ static void plumeProcessTrackInput(PlumeAudioSession *s, const char *trackName, 
         }
         p += step;
     }
-    if (outN > 0) plumeWriteTrackSamples(s, trackName, t, isMic, outBuf, outN);
+    if (outN > 0 && !t->failed) plumeWriteTrackSamples(s, trackName, t, isMic, outBuf, outN);
     t->rPhase = p - (double)frames;
     t->rPrev = in[frames - 1];
 }
@@ -1017,7 +1108,7 @@ static void plumeProcessTrackInput(PlumeAudioSession *s, const char *trackName, 
 static void plumeDrainTrack(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, BOOL isMic, PlumeRing *ring) {
     PlumeBlockMeta meta;
     while (plumeRingPopMeta(ring, &meta)) {
-        if (!t->enabled || t->fd < 0) {
+        if (!t->enabled || t->fd < 0 || t->failed) {
             uint64_t left = meta.frames;
             int16_t tmp[512];
             while (left > 0) {
@@ -1030,11 +1121,11 @@ static void plumeDrainTrack(PlumeAudioSession *s, const char *trackName, PlumeTr
         uint32_t rate = meta.sampleRate ? meta.sampleRate : kPlumeSampleRate;
         uint64_t blockPos = plumeSamplePosition(meta.timeNs, s.originNs);
         if (!t->aligned) {
-            if (blockPos > t->writtenSamples) plumeFillGapTo(s, trackName, t, blockPos);
+            if (blockPos > t->writtenSamples) plumeFillGapTo(s, trackName, t, isMic, blockPos);
             t->aligned = YES;
             t->rInit = NO;
         } else if (blockPos > t->writtenSamples + kPlumeGapToleranceSamples) {
-            plumeFillGapTo(s, trackName, t, blockPos);
+            plumeFillGapTo(s, trackName, t, isMic, blockPos);
             t->rInit = NO;
         } else if (t->writtenSamples > blockPos + kPlumeGapToleranceSamples) {
             t->trim += t->writtenSamples - blockPos;
@@ -1046,22 +1137,28 @@ static void plumeDrainTrack(PlumeAudioSession *s, const char *trackName, PlumeTr
             if (n > 1024) n = 1024;
             int16_t in[1024];
             plumeRingRead(ring, in, n);
-            plumeProcessTrackInput(s, trackName, t, isMic, in, n, rate);
+            if (!t->failed) plumeProcessTrackInput(s, trackName, t, isMic, in, n, rate);
             consumed += n;
         }
         plumeMirrorTrack(s, isMic);
     }
 }
 
-static void plumeCompleteTrack(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, uint64_t finalSamples) {
-    if (!t->enabled || t->fd < 0) return;
+static void plumeCompleteTrack(PlumeAudioSession *s, const char *trackName, PlumeTrack *t, BOOL isMic, uint64_t finalSamples) {
+    if (!t->enabled || t->fd < 0 || t->failed) return;
     if (t->writtenSamples > finalSamples) {
         off_t endOff = (off_t)(finalSamples * 2ULL);
-        ftruncate(t->fd, endOff);
-        lseek(t->fd, endOff, SEEK_SET);
+        if (ftruncate(t->fd, endOff) != 0) {
+            plumeMarkTrackError(s, t, isMic);
+            return;
+        }
+        if (lseek(t->fd, endOff, SEEK_SET) < 0) {
+            plumeMarkTrackError(s, t, isMic);
+            return;
+        }
         t->writtenSamples = finalSamples;
     } else if (t->writtenSamples < finalSamples) {
-        plumeFillGapTo(s, trackName, t, finalSamples);
+        plumeFillGapTo(s, trackName, t, isMic, finalSamples);
     }
 }
 
@@ -1071,6 +1168,7 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
     t->seenOverflows = ov;
     NSString *message = isMic ? @"Des échantillons audio ont été perdus (micro)." : @"Des échantillons audio ont été perdus (son du système).";
     BOOL warn = NO;
+    BOOL manifestError = NO;
     [s.metaLock lock];
     if (isMic) s.micOverflows = ov;
     else s.sysOverflows = ov;
@@ -1079,7 +1177,9 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
         [s.warnings addObject:@{@"kind": @"audio_overflow", @"message": message}];
         warn = YES;
     }
-    [s writeManifestLocked];
+    if (![s writeManifestLocked]) {
+        manifestError = plumeRecordIOFailureLocked(s, @"L'écriture du manifeste a échoué.");
+    }
     [s.metaLock unlock];
     if (warn) {
         emitEvent(@"record_warning", @{
@@ -1088,6 +1188,7 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
             @"message": message,
         });
     }
+    if (manifestError) plumeEmitIOWarning(s);
 }
 
 @implementation PlumeAudioSession
@@ -1135,8 +1236,8 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
     int fd = open(tmpPath.UTF8String, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return NO;
     BOOL ok = writeAll(fd, data.bytes, data.length);
-    if (ok) fsync(fd);
-    close(fd);
+    if (ok && fsync(fd) != 0) ok = NO;
+    if (close(fd) != 0) ok = NO;
     if (!ok) {
         unlink(tmpPath.UTF8String);
         return NO;
@@ -1148,10 +1249,11 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
     return YES;
 }
 
-- (void)persistManifest {
+- (BOOL)persistManifest {
     [self.metaLock lock];
-    [self writeManifestLocked];
+    BOOL ok = [self writeManifestLocked];
     [self.metaLock unlock];
+    return ok;
 }
 
 - (void)startWriter {
@@ -1187,14 +1289,22 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
 }
 
 - (void)maintenanceAt:(uint64_t)nowNs {
-    if (self->micTrack.fd >= 0) fsync(self->micTrack.fd);
-    if (self->sysTrack.fd >= 0) fsync(self->sysTrack.fd);
+    if (self->micTrack.fd >= 0 && fsync(self->micTrack.fd) != 0) {
+        plumeMarkTrackError(self, &self->micTrack, YES);
+    }
+    if (self->sysTrack.fd >= 0 && fsync(self->sysTrack.fd) != 0) {
+        plumeMarkTrackError(self, &self->sysTrack, NO);
+    }
     uint64_t elapsedMs = nowNs > self.originNs ? (nowNs - self.originNs) / 1000000ULL : 0;
+    BOOL manifestError = NO;
     [self.metaLock lock];
     self.elapsedMs = elapsedMs;
     self.durationMs = elapsedMs;
-    [self writeManifestLocked];
+    if (![self writeManifestLocked]) {
+        manifestError = plumeRecordIOFailureLocked(self, @"L'écriture du manifeste a échoué.");
+    }
     [self.metaLock unlock];
+    if (manifestError) plumeEmitIOWarning(self);
 }
 
 - (void)writerMain {
@@ -1229,19 +1339,25 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
             uint64_t stopNs = atomic_load_explicit(&self->stopTimeNs, memory_order_acquire);
             uint64_t elapsedMs = stopNs > self.originNs ? (stopNs - self.originNs) / 1000000ULL : 0;
             uint64_t finalSamples = elapsedMs * (uint64_t)(kPlumeSampleRate / 1000);
-            plumeCompleteTrack(self, "mic", &self->micTrack, finalSamples);
-            plumeCompleteTrack(self, "system", &self->sysTrack, finalSamples);
+            plumeCompleteTrack(self, "mic", &self->micTrack, YES, finalSamples);
+            plumeCompleteTrack(self, "system", &self->sysTrack, NO, finalSamples);
             if (self->micTrack.fd >= 0) {
-                fsync(self->micTrack.fd);
-                close(self->micTrack.fd);
+                if (fsync(self->micTrack.fd) != 0) plumeMarkTrackError(self, &self->micTrack, YES);
+                if (close(self->micTrack.fd) != 0) plumeMarkTrackError(self, &self->micTrack, YES);
                 self->micTrack.fd = -1;
             }
             if (self->sysTrack.fd >= 0) {
-                fsync(self->sysTrack.fd);
-                close(self->sysTrack.fd);
+                if (fsync(self->sysTrack.fd) != 0) plumeMarkTrackError(self, &self->sysTrack, NO);
+                if (close(self->sysTrack.fd) != 0) plumeMarkTrackError(self, &self->sysTrack, NO);
                 self->sysTrack.fd = -1;
             }
+            BOOL manifestError = NO;
             [self.metaLock lock];
+            BOOL failed = self.ioFailed || self->micTrack.failed || self->sysTrack.failed;
+            NSString *finalState = failed ? @"failed" : (self.pendingState ?: @"stopped");
+            NSString *finalReason = failed ? (self.ioErrorMessage ?: @"L'écriture audio a échoué.") : (self.pendingReason ?: @"");
+            self.state = finalState;
+            self.reason = finalReason;
             self.elapsedMs = elapsedMs;
             self.durationMs = elapsedMs;
             self.micSamples = self->micTrack.enabled ? self->micTrack.writtenSamples : 0;
@@ -1250,8 +1366,13 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
             self.sysBytes = self.sysSamples * 2ULL;
             self.micOverflows = atomic_load_explicit(&self->micRing.overflows, memory_order_relaxed);
             self.sysOverflows = atomic_load_explicit(&self->sysRing.overflows, memory_order_relaxed);
-            [self writeManifestLocked];
+            if (![self writeManifestLocked]) {
+                manifestError = plumeRecordIOFailureLocked(self, @"L'écriture du manifeste a échoué.");
+                self.state = @"failed";
+                self.reason = self.ioErrorMessage;
+            }
             [self.metaLock unlock];
+            if (manifestError) plumeEmitIOWarning(self);
             if (self->doneSem) dispatch_semaphore_signal(self->doneSem);
         }
     }
@@ -1273,8 +1394,13 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
 - (instancetype)init {
     self = [super init];
     if (self) {
-        for (int i = 0; i < kPlumeMaxSubscribers; i++) atomic_init(&self->slots[i], NULL);
+        for (int i = 0; i < kPlumeMaxSubscribers; i++) {
+            atomic_init(&self->slots[i].ring, NULL);
+            atomic_init(&self->slots[i].active, false);
+            atomic_init(&self->slots[i].users, 0);
+        }
         atomic_init(&self->running, false);
+        atomic_init(&self->callbacks, 0);
         self->usingFallback = NO;
         self->startedOnce = NO;
         self->lastDeviceID = kAudioObjectUnknown;
@@ -1285,13 +1411,20 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
 
 @end
 
+static int kPlumeSystemIOQueueKey;
+
 @implementation PlumeSystemSource
 
 - (instancetype)init {
     self = [super init];
     if (self) {
-        for (int i = 0; i < kPlumeMaxSubscribers; i++) atomic_init(&self->slots[i], NULL);
+        for (int i = 0; i < kPlumeMaxSubscribers; i++) {
+            atomic_init(&self->slots[i].ring, NULL);
+            atomic_init(&self->slots[i].active, false);
+            atomic_init(&self->slots[i].users, 0);
+        }
         atomic_init(&self->running, false);
+        atomic_init(&self->callbacks, 0);
         self->tapID = kAudioObjectUnknown;
         self->aggID = kAudioObjectUnknown;
         self->ioProc = NULL;
@@ -1299,6 +1432,7 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
         self->lastOutputID = kAudioObjectUnknown;
         self->ioQueue = dispatch_queue_create("plume.audio.system.io", DISPATCH_QUEUE_SERIAL);
         dispatch_set_target_queue(self->ioQueue, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+        dispatch_queue_set_specific(self->ioQueue, &kPlumeSystemIOQueueKey, (void *)1, NULL);
         _subscribers = [NSMutableArray array];
     }
     return self;
@@ -1519,7 +1653,7 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
 @property (nonatomic, copy) AudioObjectPropertyListenerBlock inputListener;
 @property (nonatomic, copy) AudioObjectPropertyListenerBlock outputListener;
 - (void)startWithRequest:(NSDictionary *)req reply:(void (^)(NSString *sessionId, NSString *code, NSString *message))reply;
-- (void)stopWithSessionId:(NSString *)sid reply:(void (^)(NSDictionary *fields))reply;
+- (void)stopWithSessionId:(NSString *)sid reply:(void (^)(NSDictionary *fields, NSString *code, NSString *message))reply;
 - (void)interruptAllWithReason:(NSString *)reason emitInterrupted:(BOOL)emit;
 - (void)shutdownWithReason:(NSString *)reason;
 @end
@@ -1588,25 +1722,32 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
 }
 
 - (void)addWarningToSession:(PlumeAudioSession *)s kind:(NSString *)kind message:(NSString *)message {
+    BOOL manifestError = NO;
     [s.metaLock lock];
     [s.warnings addObject:@{@"kind": kind ?: @"", @"message": message ?: @""}];
-    [s writeManifestLocked];
+    if (![s writeManifestLocked]) {
+        manifestError = plumeRecordIOFailureLocked(s, @"L'écriture du manifeste a échoué.");
+    }
     [s.metaLock unlock];
     emitEvent(@"record_warning", @{
         @"session_id": s.sessionId ?: @"",
         @"kind": kind ?: @"",
         @"message": message ?: @"",
     });
+    if (manifestError) plumeEmitIOWarning(s);
 }
 
 - (void)noteMicFallbackForSession:(PlumeAudioSession *)s {
     BOOL willWarn = !s.warnedMicFallback;
     if (willWarn) s.warnedMicFallback = YES;
     NSString *message = @"Le micro choisi n'est plus disponible, le micro du système prend le relais.";
+    BOOL manifestError = NO;
     [s.metaLock lock];
     s.micDeviceChanges += 1;
     if (willWarn) [s.warnings addObject:@{@"kind": @"mic_fallback", @"message": message}];
-    [s writeManifestLocked];
+    if (![s writeManifestLocked]) {
+        manifestError = plumeRecordIOFailureLocked(s, @"L'écriture du manifeste a échoué.");
+    }
     [s.metaLock unlock];
     if (willWarn) {
         emitEvent(@"record_warning", @{
@@ -1615,6 +1756,7 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
             @"message": message,
         });
     }
+    if (manifestError) plumeEmitIOWarning(s);
 }
 
 - (void)notifyMicFallbackForSource:(PlumeMicSource *)src {
@@ -1633,10 +1775,14 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
 
 - (void)noteMicDeviceChangeForSource:(PlumeMicSource *)src {
     for (PlumeAudioSession *s in src.subscribers) {
+        BOOL manifestError = NO;
         [s.metaLock lock];
         s.micDeviceChanges += 1;
-        [s writeManifestLocked];
+        if (![s writeManifestLocked]) {
+            manifestError = plumeRecordIOFailureLocked(s, @"L'écriture du manifeste a échoué.");
+        }
         [s.metaLock unlock];
+        if (manifestError) plumeEmitIOWarning(s);
     }
 }
 
@@ -1650,10 +1796,14 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
 
 - (void)noteSystemDeviceChangeForSource:(PlumeSystemSource *)src {
     for (PlumeAudioSession *s in src.subscribers) {
+        BOOL manifestError = NO;
         [s.metaLock lock];
         s.sysDeviceChanges += 1;
-        [s writeManifestLocked];
+        if (![s writeManifestLocked]) {
+            manifestError = plumeRecordIOFailureLocked(s, @"L'écriture du manifeste a échoué.");
+        }
         [s.metaLock unlock];
+        if (manifestError) plumeEmitIOWarning(s);
     }
 }
 
@@ -1668,6 +1818,9 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
         src.engine = nil;
         @try { [e.inputNode removeTapOnBus:0]; } @catch (__unused NSException *ex) {}
         [e stop];
+    }
+    while (atomic_load_explicit(&src->callbacks, memory_order_acquire) > 0) {
+        usleep(50);
     }
 }
 
@@ -1687,10 +1840,13 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
     src->fChannels = (uint32_t)fmt.channelCount;
     src->fCommon = (NSInteger)fmt.commonFormat;
     src->fInterleaved = fmt.isInterleaved;
-    __unsafe_unretained PlumeMicSource *us = src;
+    PlumeMicSource *tapSrc = src;
     @try {
         [input installTapOnBus:0 bufferSize:4096 format:fmt block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
-            plumeMicCallback(us, buffer, when);
+            PlumeMicSource *keep = tapSrc;
+            atomic_fetch_add_explicit(&keep->callbacks, 1, memory_order_acq_rel);
+            plumeMicCallback(keep, buffer, when);
+            atomic_fetch_sub_explicit(&keep->callbacks, 1, memory_order_release);
         }];
     } @catch (NSException *ex) {
         return NO;
@@ -1822,8 +1978,16 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
             AudioDeviceDestroyIOProcID(src->aggID, src->ioProc);
             src->ioProc = NULL;
         }
+        if (dispatch_get_specific(&kPlumeSystemIOQueueKey) == NULL) {
+            dispatch_sync(src->ioQueue, ^{});
+        }
+        while (atomic_load_explicit(&src->callbacks, memory_order_acquire) > 0) {
+            usleep(50);
+        }
         AudioHardwareDestroyAggregateDevice(src->aggID);
         src->aggID = kAudioObjectUnknown;
+    } else if (dispatch_get_specific(&kPlumeSystemIOQueueKey) == NULL) {
+        dispatch_sync(src->ioQueue, ^{});
     }
     if (src->tapID != kAudioObjectUnknown) {
         AudioHardwareDestroyProcessTap(src->tapID);
@@ -1886,13 +2050,16 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
         return NO;
     }
 
-    __unsafe_unretained PlumeSystemSource *us = src;
+    PlumeSystemSource *ioSrc = src;
     AudioDeviceIOProcID procID = NULL;
     st = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, src->ioQueue, ^(const AudioTimeStamp *inNow, const AudioBufferList *inInputData, const AudioTimeStamp *inInputTime, AudioBufferList *outOutputData, const AudioTimeStamp *inOutputTime) {
         (void)inNow;
         (void)outOutputData;
         (void)inOutputTime;
-        plumeSystemCallback(us, inInputData, inInputTime);
+        PlumeSystemSource *keep = ioSrc;
+        atomic_fetch_add_explicit(&keep->callbacks, 1, memory_order_acq_rel);
+        plumeSystemCallback(keep, inInputData, inInputTime);
+        atomic_fetch_sub_explicit(&keep->callbacks, 1, memory_order_release);
     });
     if (st != noErr || !procID) {
         AudioHardwareDestroyAggregateDevice(aggID);
@@ -1983,8 +2150,8 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
 - (void)finalizeSession:(PlumeAudioSession *)s state:(NSString *)state reason:(NSString *)reason emitInterrupted:(BOOL)emit {
     [self unsubscribeSession:s];
     [s.metaLock lock];
-    s.state = state ?: @"stopped";
-    s.reason = reason ?: @"";
+    s.pendingState = state ?: @"stopped";
+    s.pendingReason = reason ?: @"";
     [s.metaLock unlock];
     atomic_store_explicit(&s->stopTimeNs, plumeNowNs(), memory_order_release);
     plumeRingClose(&s->micRing);
@@ -2080,7 +2247,14 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
     s->sysTrack = (PlumeTrack){ .fd = sfd, .enabled = s.systemEnabled, .writtenSamples = 0 };
     atomic_init(&s->stopRequested, false);
     atomic_init(&s->stopTimeNs, 0);
-    [s persistManifest];
+    if (![s persistManifest]) {
+        close(mfd);
+        close(sfd);
+        s->micTrack.fd = -1;
+        s->sysTrack.fd = -1;
+        reply(nil, @"io", @"Impossible d'écrire le manifeste de session");
+        return;
+    }
     self.sessions[sessionId] = s;
     [self.stoppedSessions removeObjectForKey:sessionId];
     [self.stoppedOrder removeObject:sessionId];
@@ -2098,7 +2272,7 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
     });
 }
 
-- (void)stopWithSessionId:(NSString *)sid reply:(void (^)(NSDictionary *fields))reply {
+- (void)stopWithSessionId:(NSString *)sid reply:(void (^)(NSDictionary *fields, NSString *code, NSString *message))reply {
     NSString *sessionId = sid ?: @"";
     dispatch_async(self.queue, ^{
         @autoreleasepool {
@@ -2106,11 +2280,21 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
                 PlumeAudioSession *s = self.sessions[sessionId];
                 if (s) {
                     [self finalizeSession:s state:@"stopped" reason:@"" emitInterrupted:NO];
-                    reply([self stopFieldsForSession:s alreadyStopped:NO]);
+                    if ([s.state isEqualToString:@"failed"]) {
+                        NSString *msg = s.ioErrorMessage.length ? s.ioErrorMessage : (s.reason.length ? s.reason : @"L'écriture audio a échoué.");
+                        reply(nil, @"io", msg);
+                    } else {
+                        reply([self stopFieldsForSession:s alreadyStopped:NO], nil, nil);
+                    }
                 } else {
                     PlumeAudioSession *archived = self.stoppedSessions[sessionId];
                     if (archived) {
-                        reply([self stopFieldsForSession:archived alreadyStopped:YES]);
+                        if ([archived.state isEqualToString:@"failed"]) {
+                            NSString *msg = archived.ioErrorMessage.length ? archived.ioErrorMessage : (archived.reason.length ? archived.reason : @"L'écriture audio a échoué.");
+                            reply(nil, @"io", msg);
+                        } else {
+                            reply([self stopFieldsForSession:archived alreadyStopped:YES], nil, nil);
+                        }
                     } else {
                         reply(@{
                             @"session_id": sessionId,
@@ -2121,7 +2305,7 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
                             @"interrupted": @NO,
                             @"reason": @"",
                             @"already_stopped": @YES,
-                        });
+                        }, nil, nil);
                     }
                 }
                 return;
@@ -2141,15 +2325,22 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
                     @"interrupted": @NO,
                     @"reason": @"",
                     @"already_stopped": @YES,
-                });
+                }, nil, nil);
                 return;
             }
             PlumeAudioSession *last = nil;
+            PlumeAudioSession *failed = nil;
             for (PlumeAudioSession *s in active) {
                 [self finalizeSession:s state:@"stopped" reason:@"" emitInterrupted:NO];
                 last = s;
+                if (!failed && [s.state isEqualToString:@"failed"]) failed = s;
             }
-            reply([self stopFieldsForSession:last alreadyStopped:NO]);
+            if (failed) {
+                NSString *msg = failed.ioErrorMessage.length ? failed.ioErrorMessage : (failed.reason.length ? failed.reason : @"L'écriture audio a échoué.");
+                reply(nil, @"io", msg);
+            } else {
+                reply([self stopFieldsForSession:last alreadyStopped:NO], nil, nil);
+            }
         }
     });
 }
@@ -3349,8 +3540,9 @@ static void dispatchCommand(NSDictionary *req) {
     }
     if ([cmd isEqualToString:@"record.stop"]) {
         NSString *sessionId = strArg(req, @"session_id");
-        [gAudioEngine stopWithSessionId:sessionId reply:^(NSDictionary *fields) {
-            respondFields(rid, fields);
+        [gAudioEngine stopWithSessionId:sessionId reply:^(NSDictionary *fields, NSString *code, NSString *message) {
+            if (fields) respondFields(rid, fields);
+            else respondError(rid, code, message);
         }];
         return;
     }
