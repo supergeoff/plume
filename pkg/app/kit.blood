@@ -155,10 +155,14 @@ fn button_style_for<Msg: std.Clone>(mut v: ui.View<Msg>, kind: ButtonKind, theme
         hover_color: .Some(hover_fg)
         pressed_color: .Some(hover_fg)
         radius: 8.0
-        pad: ui.Insets.xy(CONTROL_PAD_X, 0.0)
+        pad: ui.Insets.xy(CONTROL_PAD_X, BUTTON_PAD_Y)
         focus_for: id
     })
 }
+
+/// Marge verticale interne des libellés : elle borne la boîte du texte sous le seuil
+/// `size_pt * 2.2` au-dessus duquel Blood la traite comme un paragraphe à envelopper.
+pub const BUTTON_PAD_Y: f32 = 4.0
 
 pub fn button<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, kind: ButtonKind, theme: ui.tokens.Theme, msg: Msg) {
     let id = v.scope_id().child(key)
@@ -179,7 +183,7 @@ pub fn button_small<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, k
         hover_color: .Some(hover_fg)
         pressed_color: .Some(hover_fg)
         radius: 8.0
-        pad: ui.Insets.xy(FIELD_PAD_X, 0.0)
+        pad: ui.Insets.xy(FIELD_PAD_X, BUTTON_PAD_Y)
         focus_for: id
     })
     v.button_box(key, label, .Hug, .Fixed { pt: BUTTON_SMALL_HEIGHT }, st, msg.clone())
@@ -480,7 +484,7 @@ pub fn secret_input<Msg: std.Clone>(
                 color: .Some(p.muted_foreground)
                 hover_color: .Some(p.foreground)
                 focus_for: act_id
-                pad: ui.Insets.xy(FIELD_PAD_X, 0.0)
+                pad: ui.Insets.xy(FIELD_PAD_X, BUTTON_PAD_Y)
                 radius: 8.0
             })
             v.stack("maskedrow", ui.Box { w: .Fill, h: .Fixed { pt: BUTTON_HEIGHT } }, |mut v| {
@@ -582,7 +586,7 @@ pub fn select<Msg: std.Clone>(
         let id = v.scope_id().child("trigger")
         let st = v.style(ui.Style {
             font: field_font()
-            pad: ui.Insets { left: FIELD_PAD_X, top: 0.0, right: 30.0, bottom: 0.0 }
+            pad: ui.Insets { left: FIELD_PAD_X, top: BUTTON_PAD_Y, right: 30.0, bottom: BUTTON_PAD_Y }
             radius: 8.0
             focus_for: id
             bg: .Some(if open { p.pane } else { p.control })
@@ -977,7 +981,11 @@ pub fn nav_item<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, labe
         focus_for: id
     })
     v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
-        v.icon("ico", symbol, ui.Size.new(16.0, 16.0), ui.IconSpec { pt_size: 16.0, tint: ui.IconTint.StyleInk })
+        if symbol_needs_trace(symbol) {
+            symbol_trace(mut v, "ico", symbol, 16.0, fg)
+        } else {
+            v.icon("ico", symbol, ui.Size.new(16.0, 16.0), ui.IconSpec { pt_size: 16.0, tint: ui.IconTint.StyleInk })
+        }
         let text_st = v.style(ui.Style {
             font: row_font()
             color: .Some(fg)
@@ -1041,7 +1049,37 @@ pub fn key_cap<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, theme:
     })
 }
 
+/// Vrai pour les symboles absents de la table Windows de Blood : le repli est un tracé `v.canvas_static`.
+fn symbol_needs_trace(symbol: str) -> bool {
+    is_windows() && (symbol == "person.2" || symbol == "text.bubble")
+}
+
+/// Tracés repris de `docs/plume-maquettes.html` (grille 24, épaisseur 1,6, bouts ronds).
+fn symbol_trace<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, size: f32, color: ui.Color) {
+    let k = size / 24.0
+    let st = ui.canvas.StrokeStyle { width: 1.6 * k, ink: color, caps: ui.CAP_ROUND }
+    v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }, |mut v| {
+        v.canvas_static("tracé", ui.Size.new(size, size), |mut c| {
+            if symbol == "person.2" {
+                c.arc(ui.canvas.Pt { x: 9.0 * k, y: 8.0 * k }, 3.5 * k, 0.0, 6.2831853, st)
+                c.arc(ui.canvas.Pt { x: 9.0 * k, y: 20.0 * k }, 6.5 * k, 3.1415927, 6.2831853, st)
+                c.arc(ui.canvas.Pt { x: 14.582 * k, y: 8.0 * k }, 3.5 * k, -1.152572, 1.152572, st)
+                c.arc(ui.canvas.Pt { x: 15.0 * k, y: 20.0 * k }, 6.5 * k, -1.095482, 0.0, st)
+            } else {
+                c.line(ui.canvas.Pt { x: 4.0 * k, y: 6.0 * k }, ui.canvas.Pt { x: 20.0 * k, y: 6.0 * k }, st)
+                c.line(ui.canvas.Pt { x: 4.0 * k, y: 12.0 * k }, ui.canvas.Pt { x: 20.0 * k, y: 12.0 * k }, st)
+                c.line(ui.canvas.Pt { x: 4.0 * k, y: 18.0 * k }, ui.canvas.Pt { x: 14.0 * k, y: 18.0 * k }, st)
+            }
+        })
+    })
+    v.decorative()
+}
+
 pub fn icon_line<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, size: f32, color: ui.Color) {
+    if symbol_needs_trace(symbol) {
+        symbol_trace(mut v, key, symbol, size, color)
+        return
+    }
     v.icon(key, symbol, ui.Size.new(size, size), ui.IconSpec { pt_size: size, tint: ui.IconTint.Color { color } })
 }
 
