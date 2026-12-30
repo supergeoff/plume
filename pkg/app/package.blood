@@ -20,7 +20,7 @@ Package {
         windows: Link {
             c_sources: ["win/app_native_win.c"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
-            libs: ["user32", "gdi32", "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "shlwapi"]
+            libs: ["user32", "gdi32", "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "shlwapi", "uxtheme", "comctl32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     } }
