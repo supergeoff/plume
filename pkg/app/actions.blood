@@ -223,7 +223,7 @@ priv fn act_set_detect(mut s: AppState, enabled: bool) {
 }
 
 priv fn act_register_hotkey(mut s: AppState, slot: str, key: u32, mods: u32) {
-    let rid = act_req(mut s, "hotkey_reg", 0u64, slot.clone())
+    let rid = act_req(mut s, "hotkey_init", 0u64, slot.clone())
     let _ = helper_send(s.helper, req_hotkey_register(rid, slot, key, mods))
 }
 
@@ -301,11 +301,18 @@ pub fn shutdown_runtime(mut s: AppState) needs { std.sys.Fs, Native } {
     s.pill_visible = false
 }
 
+fn act_start_hotkey_capture(mut s: AppState, slot: str) needs { Native } {
+    s.hotkey_capture = true
+    s.hotkey_slot = slot.clone()
+    native_capture_hotkey(true)
+}
+
 fn act_cancel_hotkey_capture(mut s: AppState) needs { Native } {
     if s.hotkey_capture {
         s.hotkey_capture = false
         native_capture_hotkey(false)
     }
+    s.hotkey_slot = ""
 }
 
 fn act_show_plume(mut s: AppState) needs { Native } {
@@ -441,10 +448,11 @@ fn handle_action(mut s: AppState, name: str, mut cmds: ui.Cmds<Msg>) needs { std
         s.key_editing = ""
         s.key_value = ""
     } else if name == "hotkey:capture" {
-        if !s.hotkey_capture {
-            s.hotkey_capture = true
-            native_capture_hotkey(true)
-        }
+        act_start_hotkey_capture(mut s, "dictation")
+    } else if name == "hotkey:capture:dictation" {
+        act_start_hotkey_capture(mut s, "dictation")
+    } else if name == "hotkey:capture:meeting" {
+        act_start_hotkey_capture(mut s, "meeting")
     } else if name == "hotkey:cancel" {
         act_cancel_hotkey_capture(mut s)
     } else if name == "confirm:cancel" {
@@ -985,13 +993,9 @@ fn handle_helper_response(mut s: AppState, pending: PendingReq, ok: bool, error:
     } else if kind == "test_text" {
         on_test_text(mut s, line)
     } else if kind == "hotkey_reg" {
-        if !ok && error == "hotkey_taken" {
-            let slot = pending.extra.clone()
-            if slot == "dictation" {
-                s.dict_warning = "Raccourci déjà utilisé par une autre application."
-            }
-            set_status(mut s, "Raccourci déjà utilisé par une autre application.", 2u64)
-        }
+        on_hotkey_reg(mut s, pending, ok, error, line)
+    } else if kind == "hotkey_init" {
+        on_hotkey_init(mut s, pending, ok, error)
     } else if kind == "dict_start" {
         on_dict_start(mut s, pending, ok, error, line)
     } else if kind == "dict_stop" {
@@ -1021,6 +1025,46 @@ fn handle_helper_response(mut s: AppState, pending: PendingReq, ok: bool, error:
     } else if kind == "import" {
         on_import(mut s, pending, ok, error, line)
     }
+}
+
+fn on_hotkey_reg(mut s: AppState, pending: PendingReq, ok: bool, error: str, line: str) needs { std.sys.Clock, std.sys.Fs, Native } {
+    let _ = line
+    let parts = pending.extra.split(":")
+    if parts.len() != 3u64 {
+        return
+    }
+    if !ok {
+        set_status(mut s, core.hotkey_error_label(error), 2u64)
+        return
+    }
+    let slot = parts[0].clone()
+    let key = act_parse_u64(parts[1], 0u64).to_u32()
+    let mods = act_parse_u64(parts[2], 0u64).to_u32()
+    if slot == "meeting" {
+        s.settings.meet_key = key
+        s.settings.meet_mods = mods
+    } else {
+        s.settings.dict_key = key
+        s.settings.dict_mods = mods
+    }
+    let saved = save_settings(s.db, s.settings)
+    s.settings_dirty = false
+    s.hotkey_capture = false
+    s.hotkey_slot = ""
+    native_capture_hotkey(false)
+    if saved {
+        set_status(mut s, "Raccourci enregistré.", 1u64)
+    } else {
+        set_status(mut s, "Raccourci actif, réglage non enregistré.", 2u64)
+    }
+}
+
+fn on_hotkey_init(mut s: AppState, pending: PendingReq, ok: bool, error: str) needs { std.sys.Clock } {
+    if ok {
+        return
+    }
+    let slot = pending.extra.clone()
+    set_status(mut s, "${core.hotkey_capture_title(slot)} indisponible : ${core.hotkey_error_label(error)}", 2u64)
 }
 
 fn handle_helper_event(mut s: AppState, event: str, line: str) needs { std.sys.Clock, std.sys.Fs, Native } {
@@ -1247,12 +1291,15 @@ fn handle_native_action(mut s: AppState, action: str) -> bool needs { std.sys.Cl
         }
         match parse_keycap_hotkey(action) {
             .Some(hk) => {
-                s.hotkey_capture = false
-                s.settings.dict_key = hk.key
-                s.settings.dict_mods = hk.mods
-                act_save_settings(mut s)
-                act_register_hotkey(mut s, "dictation", hk.key, hk.mods)
-                set_status(mut s, "Raccourci de dictée mis à jour.", 1u64)
+                let slot = if s.hotkey_slot.is_empty() { "dictation" } else { s.hotkey_slot.clone() }
+                let current_key = if slot == "meeting" { s.settings.meet_key } else { s.settings.dict_key }
+                let current_mods = if slot == "meeting" { s.settings.meet_mods } else { s.settings.dict_mods }
+                if hk.key == current_key && hk.mods == current_mods {
+                    act_cancel_hotkey_capture(mut s)
+                } else {
+                    let rid = act_req(mut s, "hotkey_reg", 0u64, "${slot}:${hk.key}:${hk.mods}")
+                    let _ = helper_send(s.helper, req_hotkey_register(rid, slot, hk.key, hk.mods))
+                }
             }
             .None => { act_cancel_hotkey_capture(mut s) }
         }

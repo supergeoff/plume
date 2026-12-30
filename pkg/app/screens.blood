@@ -152,10 +152,13 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) needs { std.sys.Clock } {
 
 fn draw_hotkey_capture(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
     let p = pal(th)
+    let slot = if s.hotkey_slot == "meeting" { "meeting" } else { "dictation" }
+    let current_key = if slot == "meeting" { s.settings.meet_key } else { s.settings.dict_key }
+    let current_mods = if slot == "meeting" { s.settings.meet_mods } else { s.settings.dict_mods }
     modal(mut v, "hotkey-capture", 440.0, th, |mut v| {
-        text_line(mut v, "htitle", "Nouveau raccourci de dictée", modal_title_font(), p.foreground)
+        text_line(mut v, "htitle", core.hotkey_capture_title(slot), modal_title_font(), p.foreground)
         text_wrapped(mut v, "hdetail", hotkey_capture_detail(), small_font(), p.muted_foreground)
-        text_line(mut v, "hcurrent", "Actuel : ${shortcut_label(s.settings.dict_key, s.settings.dict_mods)}", caption_font(), p.muted_foreground)
+        text_line(mut v, "hcurrent", "Actuel : ${shortcut_label(current_key, current_mods)}", caption_font(), p.muted_foreground)
         v.row("hactions", ui.Box { w: .Fill, justify: .End, gap: tokens.SPACE_10 }, |mut v| {
             button(mut v, "cancel", "Annuler", ButtonKind.Secondary, th, action_msg("hotkey:cancel"))
         })
@@ -847,7 +850,7 @@ fn draw_settings_dictation(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme
                 setting_texts(mut v, "Raccourci", "Démarre et termine une dictée.", th)
                 v.row("keys-row", ui.Box { w: .Hug, h: .Hug, gap: tokens.SPACE_6, align: .Center }, |mut v| {
                     key_caps(mut v, shortcut_label(s.settings.dict_key, s.settings.dict_mods), th)
-                    icon_button(mut v, "change-hotkey", "pencil", "Changer le raccourci", th, action_msg("hotkey:capture"))
+                    icon_button(mut v, "change-hotkey", "pencil", "Changer le raccourci", th, action_msg("hotkey:capture:dictation"))
                 })
             })
             list_divider(mut v, "d1", th)
@@ -887,7 +890,10 @@ fn draw_settings_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme)
         list_group(mut v, "grp", th, |mut v| {
             list_row(mut v, "r-shortcut", th, |mut v| {
                 setting_texts(mut v, "Raccourci", "Démarre et arrête l'enregistrement.", th)
-                key_caps(mut v, shortcut_label(s.settings.meet_key, s.settings.meet_mods), th)
+                v.row("keys-row", ui.Box { w: .Hug, h: .Hug, gap: tokens.SPACE_6, align: .Center }, |mut v| {
+                    key_caps(mut v, shortcut_label(s.settings.meet_key, s.settings.meet_mods), th)
+                    icon_button(mut v, "change-hotkey", "pencil", "Changer le raccourci", th, action_msg("hotkey:capture:meeting"))
+                })
             })
             list_divider(mut v, "d1", th)
             list_row(mut v, "r-detect", th, |mut v| {

@@ -79,6 +79,7 @@ pub struct AppState {
     pub key_editing: str = ""
     pub key_value: str = ""
     pub hotkey_capture: bool = false
+    pub hotkey_slot: str = ""
     pub audio_connected: bool = false
     pub text_connected: bool = false
     pub audio_test_msg: str = ""

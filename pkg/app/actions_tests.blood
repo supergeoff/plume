@@ -771,3 +771,151 @@ test "actions detail garde le titre en cours de saisie" {
         assert s.edit_title == "Atelier"
     }
 }
+
+test "actions capture raccourci par creneau prepare la verification" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hk-capture")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.meet_key = 0u32
+        s.settings.meet_mods = 2048u32
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        let cmds = ui.Cmds.new<Msg>()
+        handle_action(mut s, "hotkey:capture:meeting", mut cmds)
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        let _ = handle_native_action(mut s, "keycap:15:6144")
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        assert s.settings.meet_key == 0u32
+        assert s.settings.meet_mods == 2048u32
+        let req = app_test_last_pending(s, "hotkey_reg")
+        assert req.id > 0u64
+        assert req.extra == "meeting:15:6144"
+        let sent = app_test_helper_line(s.helper)
+        assert sent == req_hotkey_register(req.id, "meeting", 15u32, 6144u32)
+        helper_stop(s.helper)
+    }
+}
+
+test "actions on_hotkey_reg succes enregistre et sauvegarde les deux creneaux" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hk-ok")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let dict_key_avant = s.settings.dict_key
+        let dict_mods_avant = s.settings.dict_mods
+        s.settings.meet_key = 0u32
+        s.settings.meet_mods = 2048u32
+        s.hotkey_capture = true
+        s.hotkey_slot = "meeting"
+        on_hotkey_reg(mut s, PendingReq { id: 1u64, kind: "hotkey_reg", extra: "meeting:15:6144" }, true, "", "{\"id\":1,\"ok\":true}")
+        assert s.settings.meet_key == 15u32
+        assert s.settings.meet_mods == 6144u32
+        assert s.settings.dict_key == dict_key_avant
+        assert s.settings.dict_mods == dict_mods_avant
+        assert !s.hotkey_capture
+        assert s.hotkey_slot.is_empty()
+        assert s.status_line == "Raccourci enregistré."
+        assert s.status_tone == 1u64
+        let saved = load_settings(s.db)
+        assert saved.meet_key == 15u32
+        assert saved.meet_mods == 6144u32
+        assert saved.dict_key == dict_key_avant
+        assert saved.dict_mods == dict_mods_avant
+
+        s.hotkey_capture = true
+        s.hotkey_slot = "dictation"
+        on_hotkey_reg(mut s, PendingReq { id: 2u64, kind: "hotkey_reg", extra: "dictation:12:256" }, true, "", "{\"id\":2,\"ok\":true}")
+        assert s.settings.dict_key == 12u32
+        assert s.settings.dict_mods == 256u32
+        assert s.settings.meet_key == 15u32
+        assert s.settings.meet_mods == 6144u32
+        assert !s.hotkey_capture
+        assert s.hotkey_slot.is_empty()
+        let saved2 = load_settings(s.db)
+        assert saved2.dict_key == 12u32
+        assert saved2.dict_mods == 256u32
+    }
+}
+
+test "actions on_hotkey_reg echec garde le reglage et la capture" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hk-fail")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.meet_key = 0u32
+        s.settings.meet_mods = 2048u32
+        s.hotkey_capture = true
+        s.hotkey_slot = "meeting"
+        on_hotkey_reg(mut s, PendingReq { id: 3u64, kind: "hotkey_reg", extra: "meeting:15:6144" }, false, "hotkey_taken", "{\"id\":3,\"ok\":false,\"error\":\"hotkey_taken\"}")
+        assert s.settings.meet_key == 0u32
+        assert s.settings.meet_mods == 2048u32
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        assert s.status_line == core.hotkey_error_label("hotkey_taken")
+        assert s.status_tone == 2u64
+
+        let dict_key_avant = s.settings.dict_key
+        let dict_mods_avant = s.settings.dict_mods
+        s.hotkey_slot = "dictation"
+        on_hotkey_reg(mut s, PendingReq { id: 4u64, kind: "hotkey_reg", extra: "dictation:15:6144" }, false, "hotkey_conflict", "{\"id\":4,\"ok\":false,\"error\":\"hotkey_conflict\"}")
+        assert s.settings.dict_key == dict_key_avant
+        assert s.settings.dict_mods == dict_mods_avant
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "dictation"
+        assert s.status_line == core.hotkey_error_label("hotkey_conflict")
+        assert s.status_tone == 2u64
+    }
+}
+
+test "actions capture raccourci identique ferme sans requete" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-hk-same")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.meet_key = 15u32
+        s.settings.meet_mods = 6144u32
+        let cmds = ui.Cmds.new<Msg>()
+        handle_action(mut s, "hotkey:capture:meeting", mut cmds)
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        let _ = handle_native_action(mut s, "keycap:15:6144")
+        assert !s.hotkey_capture
+        assert s.hotkey_slot.is_empty()
+        assert app_test_count_pending(s, "hotkey_reg") == 0u64
+        assert s.settings.meet_key == 15u32
+        assert s.settings.meet_mods == 6144u32
+
+        handle_action(mut s, "hotkey:capture", mut cmds)
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "dictation"
+        handle_action(mut s, "hotkey:cancel", mut cmds)
+        assert !s.hotkey_capture
+        assert s.hotkey_slot.is_empty()
+    }
+}
+
+test "actions hotkey_init echec nomme le creneau" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-hk-init")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.meet_key = 15u32
+        s.settings.meet_mods = 6144u32
+        s.hotkey_capture = true
+        s.hotkey_slot = "meeting"
+        on_hotkey_init(mut s, PendingReq { id: 5u64, kind: "hotkey_init", extra: "meeting" }, false, "hotkey_taken")
+        assert s.settings.meet_key == 15u32
+        assert s.settings.meet_mods == 6144u32
+        assert s.hotkey_capture
+        assert s.hotkey_slot == "meeting"
+        assert s.status_line.contains(core.hotkey_capture_title("meeting"))
+        assert s.status_line.contains(core.hotkey_error_label("hotkey_taken"))
+        assert s.status_tone == 2u64
+        s.status_line = ""
+        on_hotkey_init(mut s, PendingReq { id: 6u64, kind: "hotkey_init", extra: "dictation" }, true, "")
+        assert s.status_line.is_empty()
+    }
+}
