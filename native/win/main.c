@@ -31,6 +31,7 @@ void ui_pill_show_handle(const JVal *req);
 void ui_pill_update_handle(const JVal *req);
 void ui_pill_hide_handle(const JVal *req);
 void import_audio_handle(const JVal *req);
+void ui_helper_init(void);
 
 typedef struct {
     ULONG dwOSVersionInfoSize;
@@ -234,6 +235,7 @@ static void handle_line(const char *line, size_t len) {
 }
 
 int main(void) {
+    ui_helper_init();
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
     plume_output_init();

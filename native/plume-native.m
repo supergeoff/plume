@@ -14,6 +14,9 @@
 #import <Carbon/Carbon.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreText/CoreText.h>
+#include "plume_tokens.h"
+#include <mach-o/dyld.h>
 #import <UserNotifications/UserNotifications.h>
 #import <signal.h>
 #import <dlfcn.h>
@@ -1482,6 +1485,175 @@ static void handlePasteText(NSDictionary *req, id rid) {
 
 #pragma mark - Pastille
 
+static BOOL gPillFontsTried = NO;
+static BOOL gPillFontLoaded = NO;
+static CTFontRef gPillFont = NULL;
+
+static void ensurePillFonts(void) {
+    if (gPillFontsTried) return;
+    gPillFontsTried = YES;
+    char exeBuf[PATH_MAX];
+    uint32_t exeSize = (uint32_t)sizeof(exeBuf);
+    NSString *exeDir = nil;
+    if (_NSGetExecutablePath(exeBuf, &exeSize) == 0) {
+        NSString *exePath = [NSString stringWithUTF8String:exeBuf];
+        exeDir = [exePath stringByDeletingLastPathComponent];
+    }
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    if (exeDir != nil) {
+        [candidates addObject:[exeDir stringByAppendingPathComponent:@"../../../../Resources/fonts/Figtree-Medium.ttf"]];
+        [candidates addObject:[exeDir stringByAppendingPathComponent:@"../Resources/fonts/Figtree-Medium.ttf"]];
+        [candidates addObject:[exeDir stringByAppendingPathComponent:@"fonts/Figtree-Medium.ttf"]];
+        [candidates addObject:[exeDir stringByAppendingPathComponent:@"../design/plume-fonts/Figtree-Medium.ttf"]];
+    }
+    [candidates addObject:@"design/plume-fonts/Figtree-Medium.ttf"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *path in candidates) {
+        if (![fm fileExistsAtPath:path]) continue;
+        NSURL *url = [NSURL fileURLWithPath:path];
+        CFErrorRef err = NULL;
+        BOOL ok = CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, &err);
+        if (err != NULL) CFRelease(err);
+        if (ok) {
+            gPillFontLoaded = YES;
+            break;
+        }
+    }
+    CTFontRef font = NULL;
+    if (gPillFontLoaded) {
+        CTFontDescriptorRef base = CTFontDescriptorCreateWithNameAndSize(CFSTR("Figtree-Medium"), 13.0);
+        if (base != NULL) {
+            NSArray *features = @[ @{
+                (__bridge id)kCTFontFeatureTypeIdentifierKey: @(kNumberSpacingType),
+                (__bridge id)kCTFontFeatureSelectorIdentifierKey: @(kMonospacedNumbersSelector),
+            } ];
+            const void *keys[] = { kCTFontFeatureSettingsAttribute };
+            const void *vals[] = { (__bridge CFTypeRef)features };
+            CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            CTFontDescriptorRef desc = CTFontDescriptorCreateCopyWithAttributes(base, attrs);
+            CFRelease(attrs);
+            CFRelease(base);
+            if (desc != NULL) {
+                font = CTFontCreateWithFontDescriptor(desc, 13.0, NULL);
+                CFRelease(desc);
+            }
+        }
+    }
+    if (font == NULL) {
+        NSString *fallback = gPillFontLoaded ? @"Figtree-Medium" : @".AppleSystemUIFontMedium";
+        font = CTFontCreateWithName((__bridge CFStringRef)fallback, 13.0, NULL);
+    }
+    if (font == NULL) {
+        font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 13.0, NULL);
+    }
+    gPillFont = font;
+}
+
+static NSColor *pillRGB(unsigned int hex) {
+    return [NSColor colorWithSRGBRed:(CGFloat)((hex >> 16) & 255u) / 255.0
+                               green:(CGFloat)((hex >> 8) & 255u) / 255.0
+                                blue:(CGFloat)(hex & 255u) / 255.0
+                               alpha:1.0];
+}
+
+typedef NS_ENUM(NSInteger, PillKind) {
+    PillKindLegacy = 0,
+    PillKindListening,
+    PillKindWorking,
+    PillKindDone,
+    PillKindCopied,
+    PillKindMessage,
+};
+
+static PillKind pillKindForState(NSString *state) {
+    if (![state isKindOfClass:[NSString class]] || state.length == 0) return PillKindLegacy;
+    if ([state isEqualToString:@"listening"]) return PillKindListening;
+    if ([state isEqualToString:@"working"]) return PillKindWorking;
+    if ([state isEqualToString:@"done"]) return PillKindDone;
+    if ([state isEqualToString:@"copied"]) return PillKindCopied;
+    if ([state isEqualToString:@"message"]) return PillKindMessage;
+    return PillKindLegacy;
+}
+
+static CGFloat pillIconWidth(PillKind kind) {
+    switch (kind) {
+        case PillKindListening:
+        case PillKindLegacy: return 27.0;
+        case PillKindWorking: return 23.0;
+        case PillKindDone:
+        case PillKindCopied: return 16.0;
+        case PillKindMessage: return 0.0;
+    }
+    return 0.0;
+}
+
+static NSString *pillDurationText(uint64_t durationMs) {
+    uint64_t totalSec = durationMs / 1000ULL;
+    unsigned long long mm = totalSec / 60ULL;
+    unsigned long long ss = totalSec % 60ULL;
+    return [NSString stringWithFormat:@"%llu:%02llu", mm, ss];
+}
+
+static NSString *pillLabelText(PillKind kind, NSString *text) {
+    NSString *t = [text isKindOfClass:[NSString class]] ? text : @"";
+    switch (kind) {
+        case PillKindListening: return @"";
+        case PillKindLegacy: return t;
+        case PillKindWorking: return t.length > 0 ? t : @"Transcription";
+        case PillKindDone: return t.length > 0 ? t : @"Texte collé";
+        case PillKindCopied: return t.length > 0 ? t : @"Texte copié";
+        case PillKindMessage: return t;
+    }
+    return t;
+}
+
+static CGFloat pillMeasureText(NSString *text) {
+    if (text.length == 0) return 0.0;
+    ensurePillFonts();
+    NSDictionary *attrs = @{ (__bridge NSString *)kCTFontAttributeName: (__bridge id)gPillFont };
+    NSAttributedString *as = [[NSAttributedString alloc] initWithString:text attributes:attrs];
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+    if (line == NULL) return 0.0;
+    double w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    CFRelease(line);
+    return (CGFloat)w;
+}
+
+typedef struct {
+    PillKind kind;
+    NSString *label;
+    NSString *timeText;
+    CGFloat iconW;
+    CGFloat timeW;
+    CGFloat labelW;
+    BOOL showTime;
+    BOOL gapBeforeLabel;
+    CGFloat width;
+} PillMetrics;
+
+static PillMetrics pillComputeMetrics(NSString *state, NSString *text, uint64_t durationMs) {
+    PillMetrics m;
+    m.kind = pillKindForState(state);
+    m.label = pillLabelText(m.kind, text);
+    m.iconW = pillIconWidth(m.kind);
+    m.showTime = (m.kind == PillKindListening || m.kind == PillKindLegacy);
+    m.timeText = m.showTime ? pillDurationText(durationMs) : @"";
+    m.timeW = m.showTime ? pillMeasureText(m.timeText) : 0.0;
+    m.labelW = pillMeasureText(m.label);
+    m.gapBeforeLabel = (m.labelW > 0.0) && (m.iconW > 0.0 || m.timeW > 0.0);
+    CGFloat content = m.iconW;
+    if (m.timeW > 0.0) {
+        if (content > 0.0) content += 10.0;
+        content += m.timeW;
+    }
+    if (m.labelW > 0.0) {
+        if (content > 0.0) content += 10.0;
+        content += m.labelW;
+    }
+    m.width = 2.0 + 32.0 + content;
+    return m;
+}
+
 @interface PillPanel : NSPanel
 @end
 @implementation PillPanel
@@ -1493,64 +1665,136 @@ static void handlePasteText(NSDictionary *req, id rid) {
 @property (nonatomic) float level;
 @property (nonatomic) uint64_t durationMs;
 @property (nonatomic, copy) NSString *statusText;
+@property (nonatomic, copy) NSString *state;
 @end
 
 @implementation PillView
 
 - (BOOL)isFlipped { return NO; }
 
+- (void)drawPillText:(NSString *)text atX:(CGFloat)x height:(CGFloat)h context:(CGContextRef)ctx {
+    if (text.length == 0) return;
+    ensurePillFonts();
+    NSColor *color = pillRGB(PLUME_PILL_CONTENT);
+    NSDictionary *attrs = @{
+        (__bridge NSString *)kCTFontAttributeName: (__bridge id)gPillFont,
+        (__bridge NSString *)kCTForegroundColorAttributeName: (__bridge id)color.CGColor,
+    };
+    NSAttributedString *as = [[NSAttributedString alloc] initWithString:text attributes:attrs];
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+    if (line == NULL) return;
+    CGFloat asc = 0.0, desc = 0.0;
+    CTLineGetTypographicBounds(line, &asc, &desc, NULL);
+    CGFloat baseline = (h - (asc + desc)) / 2.0 + desc + 1.0;
+    CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+    CGContextSetTextPosition(ctx, x, baseline);
+    CTLineDraw(line, ctx);
+    CFRelease(line);
+}
+
+- (void)drawBarsInRect:(NSRect)b level:(float)level {
+    float lv = level;
+    if (!isfinite(lv) || lv < 0.0f) lv = 0.0f;
+    if (lv > 1.0f) lv = 1.0f;
+    const CGFloat pattern[5] = { 0.55, 0.85, 1.0, 0.8, 0.55 };
+    const CGFloat centerY = 20.0;
+    NSColor *content = pillRGB(PLUME_PILL_CONTENT);
+    for (int i = 0; i < 5; i++) {
+        CGFloat frac = (lv - (CGFloat)i * 0.16) / 0.28;
+        if (frac < 0.0) frac = 0.0;
+        if (frac > 1.0) frac = 1.0;
+        CGFloat barH = 6.0 + frac * 12.0 * pattern[i];
+        CGFloat x = 17.0 + (CGFloat)i * 6.0;
+        NSRect bar = NSMakeRect(x, b.size.height - (centerY + barH / 2.0), 3.0, barH);
+        [content setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:1.5 yRadius:1.5] fill];
+    }
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     NSRect b = self.bounds;
-    NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:b xRadius:22 yRadius:22];
-    [[NSColor colorWithSRGBRed:0.08 green:0.08 blue:0.09 alpha:0.93] setFill];
-    [bg fill];
+    CGFloat h = b.size.height;
+    CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+    CGContextClearRect(ctx, b);
 
-    float level = self.level;
-    if (!isfinite(level) || level < 0) level = 0;
-    if (level > 1) level = 1;
+    NSColor *bg = pillRGB(PLUME_PILL_BG);
+    NSColor *border = pillRGB(PLUME_PILL_BORDER);
+    NSColor *content = pillRGB(PLUME_PILL_CONTENT);
 
-    const CGFloat maxBarH = 24.0;
-    const CGFloat minBarH = 4.0;
-    const CGFloat barW = 3.5;
-    const CGFloat gap = 3.5;
-    CGFloat barsTotalW = 5 * barW + 4 * gap;
-    CGFloat barsX = 20.0;
-    CGFloat midY = self.statusText.length ? b.size.height - 30.0 : b.size.height / 2.0;
-    CGFloat pattern[5] = { 0.55, 0.85, 1.0, 0.8, 0.55 };
-    for (int i = 0; i < 5; i++) {
-        CGFloat frac = (level - (CGFloat)i * 0.16) / 0.28;
-        if (frac < 0) frac = 0;
-        if (frac > 1) frac = 1;
-        CGFloat h = minBarH + frac * (maxBarH - minBarH) * pattern[i];
-        NSRect bar = NSMakeRect(barsX + (CGFloat)i * (barW + gap), midY - h / 2.0, barW, h);
-        NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:bar xRadius:barW / 2.0 yRadius:barW / 2.0];
-        CGFloat alpha = frac > 0.02 ? 0.95 : 0.32;
-        [[NSColor colorWithWhite:1.0 alpha:alpha] setFill];
-        [p fill];
+    NSRect outer = NSInsetRect(b, 0.5, 0.5);
+    NSBezierPath *capsule = [NSBezierPath bezierPathWithRoundedRect:outer
+                                                            xRadius:(h - 1.0) / 2.0
+                                                            yRadius:(h - 1.0) / 2.0];
+    [bg setFill];
+    [capsule fill];
+    [border setStroke];
+    capsule.lineWidth = 1.0;
+    [capsule stroke];
+
+    PillMetrics m = pillComputeMetrics(self.state, self.statusText, self.durationMs);
+    CGFloat x = 17.0;
+
+    if (m.kind == PillKindListening || m.kind == PillKindLegacy) {
+        [self drawBarsInRect:b level:self.level];
+        x += 27.0 + 10.0;
+        [self drawPillText:m.timeText atX:x height:h context:ctx];
+        x += m.timeW;
+        if (m.labelW > 0.0) {
+            x += 10.0;
+            [self drawPillText:m.label atX:x height:h context:ctx];
+        }
+        return;
     }
 
-    uint64_t totalSec = self.durationMs / 1000ULL;
-    unsigned long long mm = totalSec / 60ULL;
-    unsigned long long ss = totalSec % 60ULL;
-    NSString *dur = [NSString stringWithFormat:@"%02llu:%02llu", mm, ss];
-    NSDictionary *durAttrs = @{
-        NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightMedium],
-        NSForegroundColorAttributeName: [NSColor colorWithWhite:1.0 alpha:0.95],
-    };
-    NSSize durSize = [dur sizeWithAttributes:durAttrs];
-    CGFloat durX = barsX + barsTotalW + 12.0;
-    CGFloat durY = self.statusText.length ? (b.size.height - 30.0 - durSize.height / 2.0) : (b.size.height - durSize.height) / 2.0;
-    [dur drawAtPoint:NSMakePoint(durX, durY) withAttributes:durAttrs];
-
-    if (self.statusText.length) {
-        NSDictionary *txtAttrs = @{
-            NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightRegular],
-            NSForegroundColorAttributeName: [NSColor colorWithWhite:1.0 alpha:0.66],
+    if (m.kind == PillKindWorking) {
+        NSColor *colors[3] = {
+            pillRGB(0xececec),
+            pillRGB(0x8a8a8a),
+            pillRGB(0x5c5c5c),
         };
-        NSRect tr = NSMakeRect(durX, 8.0, b.size.width - durX - 16.0, 16.0);
-        [self.statusText drawWithRect:tr options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine attributes:txtAttrs];
+        for (int i = 0; i < 3; i++) {
+            NSRect dot = NSMakeRect(17.0 + (CGFloat)i * 9.0, h - (20.0 + 2.5), 5.0, 5.0);
+            [colors[i] setFill];
+            [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+        }
+        x += 23.0 + 10.0;
+    } else if (m.kind == PillKindDone) {
+        NSBezierPath *check = [NSBezierPath bezierPath];
+        check.lineWidth = 1.6 * 16.0 / 24.0;
+        check.lineCapStyle = NSLineCapStyleRound;
+        check.lineJoinStyle = NSLineJoinStyleRound;
+        [check moveToPoint:NSMakePoint(17.0 + 5.0 * 2.0 / 3.0, h - (12.0 + 12.5 * 2.0 / 3.0))];
+        [check lineToPoint:NSMakePoint(17.0 + 9.5 * 2.0 / 3.0, h - (12.0 + 17.0 * 2.0 / 3.0))];
+        [check lineToPoint:NSMakePoint(17.0 + 19.0 * 2.0 / 3.0, h - (12.0 + 7.5 * 2.0 / 3.0))];
+        [content setStroke];
+        [check stroke];
+        x += 16.0 + 10.0;
+    } else if (m.kind == PillKindCopied) {
+        const CGFloat sw = 1.6 * 16.0 / 24.0;
+        const CGFloat u = 2.0 / 3.0;
+        NSBezierPath *back = [NSBezierPath bezierPath];
+        back.lineWidth = sw;
+        back.lineCapStyle = NSLineCapStyleRound;
+        back.lineJoinStyle = NSLineJoinStyleRound;
+        [back moveToPoint:NSMakePoint(17.0 + 5.0 * u, h - (12.0 + 15.0 * u))];
+        [back lineToPoint:NSMakePoint(17.0 + 4.0 * u, h - (12.0 + 15.0 * u))];
+        [back lineToPoint:NSMakePoint(17.0 + 4.0 * u, h - (12.0 + 4.0 * u))];
+        [back lineToPoint:NSMakePoint(17.0 + 15.0 * u, h - (12.0 + 4.0 * u))];
+        [back lineToPoint:NSMakePoint(17.0 + 15.0 * u, h - (12.0 + 5.0 * u))];
+        [content setStroke];
+        [back stroke];
+        CGFloat fx = 17.0 + 9.0 * u;
+        CGFloat fyTop = 12.0 + 9.0 * u;
+        CGFloat fw = 11.0 * u;
+        NSRect front = NSMakeRect(fx, h - (fyTop + fw), fw, fw);
+        NSBezierPath *frontPath = [NSBezierPath bezierPathWithRoundedRect:front xRadius:2.0 * u yRadius:2.0 * u];
+        frontPath.lineWidth = sw;
+        [frontPath stroke];
+        x += 16.0 + 10.0;
     }
+
+    [self drawPillText:m.label atX:x height:h context:ctx];
 }
 
 @end
@@ -1560,14 +1804,9 @@ static PillView *gPillView;
 
 static void layoutPill(void) {
     if (!gPillPanel || !gPillView) return;
-    CGFloat w = 150.0;
-    CGFloat h = 56.0;
-    if (gPillView.statusText.length) {
-        NSDictionary *txtAttrs = @{ NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightRegular] };
-        NSSize ts = [gPillView.statusText sizeWithAttributes:txtAttrs];
-        w = MAX(176.0, MIN(360.0, 20.0 + 38.0 + 12.0 + ts.width + 20.0));
-        h = 64.0;
-    }
+    PillMetrics m = pillComputeMetrics(gPillView.state, gPillView.statusText, gPillView.durationMs);
+    CGFloat w = ceil(m.width);
+    CGFloat h = 40.0;
     NSScreen *screen = [NSScreen screens].firstObject ?: [NSScreen mainScreen];
     NSRect sf = screen ? screen.frame : NSMakeRect(0, 0, 1440, 900);
     CGFloat x = sf.origin.x + (sf.size.width - w) / 2.0;
@@ -1579,11 +1818,12 @@ static void layoutPill(void) {
 
 static void ensurePillPanel(void) {
     if (gPillPanel) return;
-    NSRect initial = NSMakeRect(0, 0, 150, 56);
+    ensurePillFonts();
+    NSRect initial = NSMakeRect(0, 0, 99, 40);
     PillPanel *p = [[PillPanel alloc] initWithContentRect:initial styleMask:(NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskBorderless) backing:NSBackingStoreBuffered defer:NO];
     p.opaque = NO;
     p.backgroundColor = [NSColor clearColor];
-    p.hasShadow = YES;
+    p.hasShadow = NO;
     p.level = NSStatusWindowLevel;
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
     p.hidesOnDeactivate = NO;
@@ -1593,6 +1833,8 @@ static void ensurePillPanel(void) {
     PillView *v = [[PillView alloc] initWithFrame:initial];
     v.wantsLayer = YES;
     v.layer.backgroundColor = [NSColor clearColor].CGColor;
+    v.state = @"";
+    v.statusText = @"";
     p.contentView = v;
     gPillPanel = p;
     gPillView = v;
@@ -1600,6 +1842,10 @@ static void ensurePillPanel(void) {
 
 static void handlePillShow(id rid) {
     ensurePillPanel();
+    gPillView.level = 0.0f;
+    gPillView.durationMs = 0;
+    gPillView.statusText = @"";
+    gPillView.state = @"";
     layoutPill();
     [gPillPanel orderFrontRegardless];
     [gPillView setNeedsDisplay:YES];
@@ -1618,6 +1864,8 @@ static void handlePillUpdate(NSDictionary *req, id rid) {
     gPillView.durationMs = (uint64_t)dur;
     NSString *text = strArg(req, @"text");
     gPillView.statusText = text ?: @"";
+    NSString *state = strArg(req, @"state");
+    gPillView.state = state ?: @"";
     layoutPill();
     if (!gPillPanel.isVisible) [gPillPanel orderFrontRegardless];
     [gPillView setNeedsDisplay:YES];

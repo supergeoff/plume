@@ -224,9 +224,14 @@ pub fn req_pill_show(id: u64) -> str {
     "${req_head(id, "pill.show")}}"
 }
 
-pub fn req_pill_update(id: u64, level: f32, duration_ms: u64, text: str) -> str {
+pub fn req_pill_update(id: u64, level: f32, duration_ms: u64, text: str, state: str) -> str {
     let lvl = if level < 0.0f32 { 0.0f32 } else if level > 1.0f32 { 1.0f32 } else { level }
-    "${req_head(id, "pill.update")},\"level\":${lvl},\"duration_ms\":${duration_ms},\"text\":${jstr(text)}}"
+    let base = "${req_head(id, "pill.update")},\"level\":${lvl},\"duration_ms\":${duration_ms},\"text\":${jstr(text)}"
+    if state.is_empty() {
+        "${base}}"
+    } else {
+        "${base},\"state\":${jstr(state)}}"
+    }
 }
 
 pub fn req_pill_hide(id: u64) -> str {
@@ -479,9 +484,12 @@ test "helper base64 et requêtes JSON" {
     let rec = req_record_start(8u64, "/tmp/s", true, false, "uid-1")
     assert rec.contains("\"mic_enabled\":true")
     assert rec.contains("\"system_enabled\":false")
-    let pill = req_pill_update(9u64, 1.5f32, 4200u64, "Enregistrement")
+    let pill = req_pill_update(9u64, 1.5f32, 4200u64, "Transcription", "working")
     assert pill.contains("\"level\":1")
     assert pill.contains("\"duration_ms\":4200")
+    assert pill.contains("\"state\":\"working\"")
+    let legacy = req_pill_update(10u64, 0.0f32, 1000u64, "x", "")
+    assert !legacy.contains("\"state\"")
 }
 
 test "helper parse_resp et extraction" {

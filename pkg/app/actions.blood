@@ -1227,7 +1227,7 @@ fn handle_helper_event(mut s: AppState, event: str, line: str) needs { std.sys.C
             if s.pill_visible && s.helper != 0u64 {
                 let rid = s.next_id
                 s.next_id += 1u64
-                let _ = helper_send(s.helper, req_pill_update(rid, mic, elapsed, s.dict_pill_text))
+                let _ = helper_send(s.helper, req_pill_update(rid, mic, elapsed, s.dict_pill_text, "listening"))
             }
         }
         if s.rec_active && s.rec_meeting_id != 0u64 {
@@ -1893,15 +1893,15 @@ fn hide_pill(mut s: AppState) {
     s.dict_pill_until_ms = 0u64
 }
 
-fn pill_update(mut s: AppState, level: f32, duration_ms: u64, text: str) {
+fn pill_update(mut s: AppState, level: f32, duration_ms: u64, text: str, state: str) {
     if s.helper != 0u64 && s.pill_visible {
         let rid = s.next_id
         s.next_id += 1u64
-        let _ = helper_send(s.helper, req_pill_update(rid, level, duration_ms, text))
+        let _ = helper_send(s.helper, req_pill_update(rid, level, duration_ms, text, state))
     }
 }
 
-fn pill_show(mut s: AppState, text: str, duration_ms: u64) {
+fn pill_show(mut s: AppState, text: str, duration_ms: u64, state: str) {
     if s.helper == 0u64 {
         return
     }
@@ -1913,10 +1913,10 @@ fn pill_show(mut s: AppState, text: str, duration_ms: u64) {
     let _ = helper_send(s.helper, req_pill_show(rid))
     let rid2 = s.next_id
     s.next_id += 1u64
-    let _ = helper_send(s.helper, req_pill_update(rid2, 0.0f32, duration_ms, text))
+    let _ = helper_send(s.helper, req_pill_update(rid2, 0.0f32, duration_ms, text, state))
 }
 
-fn pill_result(mut s: AppState, text: str) needs { std.sys.Clock } {
+fn pill_result(mut s: AppState, text: str, state: str) needs { std.sys.Clock } {
     if s.helper == 0u64 {
         set_status(mut s, text, 1u64)
         return
@@ -1926,10 +1926,10 @@ fn pill_result(mut s: AppState, text: str) needs { std.sys.Clock } {
     let now = now_ms()
     s.dict_pill_until_ms = now + 1900u64
     if !s.pill_visible {
-        pill_show(mut s, text, s.dict_elapsed_ms)
+        pill_show(mut s, text, s.dict_elapsed_ms, state)
         s.dict_pill_until_ms = now + 1900u64
     } else {
-        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, text)
+        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, text, state)
     }
 }
 
@@ -1992,7 +1992,7 @@ fn on_dict_start(mut s: AppState, pending: PendingReq, ok: bool, error: str, lin
         dict_fail(mut s, id, msg)
         return
     }
-    pill_show(mut s, "Écoute…", 0u64)
+    pill_show(mut s, "Écoute…", 0u64, "listening")
     escape_monitor(mut s, true)
     native_status_set_state(1i32)
     act_fire_sound(mut s, "start")
@@ -2006,10 +2006,11 @@ fn stop_dictation(mut s: AppState, cancelled: bool) needs { std.sys.Clock, std.s
     s.dict_phase = 2u64
     if cancelled {
         s.dict_pill_text = "Annulé"
+        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text, "message")
     } else {
-        s.dict_pill_text = "Transcription…"
+        s.dict_pill_text = "Transcription"
+        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text, "working")
     }
-    pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text)
     let kind = if cancelled { "dict_stop_cancel" } else { "dict_stop" }
     let rid = act_req(mut s, kind, s.dict_id, "")
     let _ = helper_send(s.helper, req_record_stop(rid))
@@ -2046,7 +2047,7 @@ fn dict_halt(mut s: AppState, id: u64, label: str, attempt: u64, immediate: bool
     if immediate {
         native_notify("dict-${id}-err", "Dictée non transcrite", notice)
         s.dict_phase = 3u64
-        pill_show(mut s, notice, s.dict_elapsed_ms)
+        pill_show(mut s, notice, s.dict_elapsed_ms, "message")
         s.dict_pill_until_ms = now_ms() + 2600u64
     }
 }
@@ -2098,8 +2099,8 @@ fn on_dict_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line
         .None => {}
     }
     s.dict_phase = 2u64
-    s.dict_pill_text = "Transcription…"
-    pill_update(mut s, 0.0f32, elapsed, s.dict_pill_text)
+    s.dict_pill_text = "Transcription"
+    pill_update(mut s, 0.0f32, elapsed, s.dict_pill_text, "working")
     native_status_set_state(2i32)
     act_fire_sound(mut s, "stop")
     send_dictation_audio(mut s, id, 0u64, now_ms(), false, true)
@@ -2173,7 +2174,7 @@ fn dict_wait_retry(mut s: AppState, id: u64, fresh: bool, attempt: u64, delay_ms
         s.dict_phase = 3u64
         s.dict_pill_text = "Attente du serveur"
         s.dict_pill_until_ms = now + 2600u64
-        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text)
+        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text, "working")
         native_status_set_state(0i32)
     } else {
         set_status(mut s, "En attente du serveur audio. La dictée sera transcrite automatiquement.", 2u64)
@@ -2316,14 +2317,14 @@ fn finish_dictation(mut s: AppState, id: u64, raw: str, clean: str, clean_ok: bo
         .CopyRaw { text } => { request_copy(mut s, id, text, immediate) }
         .HistoryOnly => {
             native_status_set_state(0i32)
-            if immediate { pill_result(mut s, "Terminé") } else { set_status(mut s, "Dictée transcrite dans l'historique.", 0u64) }
+            if immediate { pill_result(mut s, "Terminé", "message") } else { set_status(mut s, "Dictée transcrite dans l'historique.", 0u64) }
         }
         .NotifyPending { raw_text } => { notify_dict_pending(mut s, id, raw_text) }
         .PasteImpossible { text } => {
             let rid = act_req(mut s, "clip_set", id, if immediate { "pill-impossible" } else { "history" })
             let _ = helper_send(s.helper, req_clipboard_set_text(rid, text))
             native_status_set_state(0i32)
-            if immediate { pill_result(mut s, "Collage impossible") } else { set_status(mut s, "Collage impossible, texte copié dans le presse-papiers.", 2u64) }
+            if immediate { pill_result(mut s, "Collage impossible", "copied") } else { set_status(mut s, "Collage impossible, texte copié dans le presse-papiers.", 2u64) }
         }
     }
 }
@@ -2338,9 +2339,9 @@ fn request_paste(mut s: AppState, id: u64, text: str, immediate: bool) needs { N
     let _ = helper_send(s.helper, req_paste_text(rid, text))
     if immediate {
         s.dict_phase = 3u64
-        s.dict_pill_text = "Collage…"
+        s.dict_pill_text = "Transcription"
         s.dict_pill_until_ms = now_ms() + 4000u64
-        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text)
+        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text, "working")
     }
 }
 
@@ -2348,10 +2349,11 @@ fn on_paste(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { s
     let immediate = pending.extra == "1"
     let pasted = ok && resp_bool(line, "pasted")
     let label = if pasted { "Texte collé" } else { "Collage impossible" }
+    let state = if pasted { "done" } else { "copied" }
     if immediate && s.dict_phase == 3u64 {
         s.dict_pill_text = label.clone()
         s.dict_pill_until_ms = now_ms() + 1900u64
-        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, label)
+        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, label, state)
     } else {
         set_status(mut s, label, if pasted { 1u64 } else { 2u64 })
     }
@@ -2368,7 +2370,7 @@ fn request_copy(mut s: AppState, id: u64, text: str, immediate: bool) needs { Na
         s.dict_phase = 3u64
         s.dict_pill_text = "Texte copié"
         s.dict_pill_until_ms = now_ms() + 1900u64
-        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text)
+        pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text, "copied")
     }
 }
 
@@ -2384,7 +2386,7 @@ fn on_clip_set(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs 
     s.dict_phase = 3u64
     s.dict_pill_text = label.clone()
     s.dict_pill_until_ms = now_ms() + 1900u64
-    pill_update(mut s, 0.0f32, s.dict_elapsed_ms, label)
+    pill_update(mut s, 0.0f32, s.dict_elapsed_ms, label, "copied")
 }
 
 fn notify_dict_pending(mut s: AppState, id: u64, raw_text: str) needs { std.sys.Clock, Native } {
