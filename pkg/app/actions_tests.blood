@@ -56,6 +56,21 @@ priv fn app_test_count_pending(s: AppState, kind: str) -> u64 {
     count
 }
 
+priv fn app_test_dead_helper() -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let raw = test_echo_helper()
+    helper_stop(raw)
+    raw
+}
+
+priv fn app_test_retry_at(s: AppState, kind: str, id: u64, part: u64) -> u64 {
+    for i in 0..s.retries.len() {
+        if s.retries[i].kind == kind && s.retries[i].id == id && s.retries[i].part == part {
+            return s.retries[i].at_ms
+        }
+    }
+    0u64
+}
+
 test "actions chemins et nombres" {
     assert act_base_name("/a/b/c.txt") == "c.txt"
     assert act_base_name("C:\\dossiers\\reunion.flac") == "reunion.flac"
@@ -371,6 +386,204 @@ test "actions essai consomme abandonne ou reprogramme sans ecrasement" {
         let rows = load_retries(s.db)
         assert rows.len() == 1u64 && rows[0].kind == "export" && rows[0].id == mid2
         assert rows[0].at_ms == at
+    }
+}
+
+test "actions echec envoi dictee conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-send-dead-dict")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation {
+            created_at: 1000u64
+            status: "pending"
+            has_audio: true
+        })
+        let ddir = dictation_audio_dir(s.data_dir, did)
+        assert act_ensure_dir(ddir)
+        let pcm = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(ddir, "mic.pcm"), pcm.view_of())
+        let d = get_dictation(s.db, did) ?? Dictation {}
+        let _ = update_dictation(s.db, Dictation { audio_dir: ddir, ..d })
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "dict_send", did, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "dict_send", did, 0u64)
+        assert app_test_retry_at(s, "dict_send", did, 0u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "dict_send" && rows[0].at_ms == 6000u64
+        assert (get_dictation(s.db, did) ?? Dictation {}).status == "pending"
+        assert !app_test_has_pending(s, "dict_transcribe")
+    }
+}
+
+test "actions echec nettoyage dictee conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-clean-dead")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let did = insert_dictation(s.db, Dictation {
+            created_at: 1000u64
+            status: "transcribing"
+            raw_text: "Bonjour."
+            clean_ok: false
+        })
+        s.settings.cleanup_enabled = true
+        s.settings.clean_model = "modele"
+        s.settings.text_url = "https://texte.exemple/v1"
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "dict_clean_resume", did, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "dict_clean_resume", did, 0u64)
+        assert app_test_retry_at(s, "dict_clean_resume", did, 0u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "dict_clean_resume" && rows[0].at_ms == 6000u64
+        let d = get_dictation(s.db, did) ?? Dictation {}
+        assert d.raw_text == "Bonjour."
+        assert !app_test_has_pending(s, "dict_clean")
+    }
+}
+
+test "actions echec envoi partie conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-send-dead-part")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "recorded"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let bytes = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "part-1.flac"), bytes.view_of())
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir, ..m })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "pending" })
+        reload_meetings(mut s)
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "meeting_send", mid, 1u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "meeting_send", mid, 1u64)
+        assert app_test_retry_at(s, "meeting_send", mid, 1u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "meeting_send" && rows[0].at_ms == 6000u64
+        let parts = list_parts(s.db, mid)
+        assert parts.len() == 1u64 && parts[0].status == "pending"
+        assert (get_meeting(s.db, mid) ?? Meeting {}).status == "recorded"
+        assert !app_test_has_pending(s, "meeting_send")
+    }
+}
+
+test "actions echec suivi partie conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-poll-dead")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "transcribing"
+            task_id: "trn_1"
+        })
+        reload_meetings(mut s)
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "meeting_poll", mid, 1u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "meeting_poll", mid, 1u64)
+        assert app_test_retry_at(s, "meeting_poll", mid, 1u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "meeting_poll" && rows[0].at_ms == 6000u64
+        assert !app_test_has_pending(s, "meeting_poll")
+    }
+}
+
+test "actions echec resume conserve essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-summary-dead")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.text_url = "https://texte.exemple/v1"
+        s.settings.summary_model = "modele"
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "done"
+            transcribed: true
+        })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "done", progress: 100u64 })
+        let segs: Vec<core.Segment> = [
+            core.Segment { start_ms: 0u64, end_ms: 1000u64, speaker: "A", text: "Bonjour." }
+        ]
+        assert replace_segments(s.db, mid, 1u64, segs.view_of())
+        reload_meetings(mut s)
+        s.helper = app_test_dead_helper()
+        assert s.helper != 0u64
+        add_retry(mut s, "summary", mid, 0u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert has_retry(s, "summary", mid, 0u64)
+        assert app_test_retry_at(s, "summary", mid, 0u64) == 6000u64
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64 && rows[0].kind == "summary" && rows[0].at_ms == 6000u64
+        assert (get_meeting(s.db, mid) ?? Meeting {}).summary_pending
+        assert !app_test_has_pending(s, "meeting_summary")
+    }
+}
+
+test "actions liste due perimee ne renvoie pas une partie" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-stale-due")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "recorded"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let bytes = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "part-1.flac"), bytes.view_of())
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir, ..m })
+        assert upsert_part(s.db, PartRow { meeting_id: mid, part: 1u64, status: "pending" })
+        reload_meetings(mut s)
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        let raw = test_echo_helper()
+        assert raw != 0u64
+        s.helper = raw
+        add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
+        add_retry(mut s, "meeting_send", mid, 1u64, 1000u64, 0u64)
+        process_retries(mut s, 1000u64)
+        assert app_test_count_pending(s, "meeting_send") == 1u64
+        assert s.retries.len() == 0u64
+        helper_stop(raw)
+    }
+}
+
+test "actions essai du reverifie existence et echeance" {
+    provide { std.sys.Host } {
+        let s = AppState {}
+        add_retry(mut s, "summary", 7u64, 0u64, 2000u64, 0u64)
+        assert retry_due_now(s, "summary", 7u64, 0u64, 1999u64) is .None
+        match retry_due_now(s, "summary", 7u64, 0u64, 2000u64) {
+            .Some(x) => { assert x.at_ms == 2000u64 && x.id == 7u64 }
+            .None => { assert false }
+        }
+        add_retry(mut s, "summary", 7u64, 0u64, 3000u64, 1u64)
+        assert retry_due_now(s, "summary", 7u64, 0u64, 2500u64) is .None
+        drop_retry(mut s, "summary", 7u64, 0u64)
+        assert retry_due_now(s, "summary", 7u64, 0u64, 9000u64) is .None
     }
 }
 
