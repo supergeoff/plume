@@ -60,6 +60,7 @@ pub struct AppState {
     pub detect_apps: Vec<core.DetectedApp> = []
     pub detector_raw: u64 = 0u64
     pub retries: Vec<RetryItem> = []
+    pub recovery_id: u64 = 0u64
     pub meeting_search: Vec<SearchBlob> = []
     pub status_until_ms: u64 = 0u64
     pub dict_pill_until_ms: u64 = 0u64

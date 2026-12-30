@@ -486,6 +486,13 @@ fn handle_action(mut s: AppState, name: str, mut cmds: ui.Cmds<Msg>) needs { std
     } else if name.starts_with("meeting:open:") {
         let id = act_parse_u64(name[13..].clone(), 0u64)
         open_meeting_detail(mut s, id)
+    } else if name == "recovery:process" {
+        process_recovery(mut s)
+    } else if name == "recovery:ignore" {
+        ignore_recovery(mut s)
+    } else if name.starts_with("meeting:resume:") {
+        let id = act_parse_u64(name[15..].clone(), 0u64)
+        resume_halted_meeting(mut s, id)
     } else if name.starts_with("meeting:resend:") {
         let id = act_parse_u64(name[15..].clone(), 0u64)
         resend_meeting(mut s, id)
@@ -1462,6 +1469,7 @@ fn notify_meeting_detected(mut s: AppState, app: core.DetectedApp, now: u64) nee
 fn act_schedule_resume(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     let now_s = now_s_approx()
     let nowm = now_s * 1000u64
+    s.recovery_id = 0u64
     for i in 0..s.dictations.len() {
         let d = s.dictations[i].clone()
         if d.status == "recording" {
@@ -1484,11 +1492,11 @@ fn act_schedule_resume(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     reload_meetings(mut s)
     for i in 0..s.meetings.len() {
         let m = s.meetings[i].clone()
-        if m.halted.is_empty() {
+        if m.status == "recording" {
+            detect_interrupted_meeting(mut s, m.id, nowm)
+        } else if m.halted.is_empty() {
             if m.status == "importing" {
                 halt_meeting(mut s, m.id, "Import interrompu. Relance l'import du fichier.")
-            } else if m.status == "recording" {
-                finalize_interrupted_meeting(mut s, m.id, nowm)
             } else if m.summary_pending {
                 let upd = Meeting { summary_pending: false, ..m }
                 let _ = update_meeting(s.db, upd)
@@ -1528,26 +1536,71 @@ pub fn now_s_approx() -> u64 needs { std.sys.Clock } {
     now_ms() / 1000u64
 }
 
-fn finalize_interrupted_meeting(mut s: AppState, id: u64, nowm: u64) needs { std.sys.Fs } {
+fn detect_interrupted_meeting(mut s: AppState, id: u64, nowm: u64) needs { std.sys.Fs } {
+    let _ = nowm
     match get_meeting(s.db, id) {
         .Some(m) => {
             let mic_path = session_file(m.audio_dir, "mic.pcm")
             let sys_path = session_file(m.audio_dir, "system.pcm")
             let mic_len = act_read_bytes(mic_path).len()
             let sys_len = act_read_bytes(sys_path).len()
-            if mic_len + sys_len <= 64u64 {
+            if mic_len + sys_len < 128u64 {
                 let upd = Meeting { status: "recorded", halted: "Enregistrement interrompu, aucun audio", ..m }
                 let _ = update_meeting(s.db, upd)
                 return
             }
-            let dur_ms = core.pcm_duration_ms((mic_len / 2u64) * 2u64, 16000u64)
-            let upd = Meeting { status: "recorded", duration_ms: dur_ms, ..m }
+            let max_len = if mic_len > sys_len { mic_len } else { sys_len }
+            let dur_ms = core.pcm_duration_ms((max_len / 2u64) * 2u64, 16000u64)
+            let upd = Meeting { status: "recorded", duration_ms: dur_ms, halted: "Enregistrement interrompu.", ..m }
             let _ = update_meeting(s.db, upd)
-            remove_meeting_retries(mut s, id)
-            add_retry(mut s, "meeting_resume", id, 0u64, nowm, 0u64)
+            if s.recovery_id == 0u64 {
+                s.recovery_id = id
+            }
         }
         .None => {}
     }
+}
+
+fn process_recovery(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
+    let id = s.recovery_id
+    s.recovery_id = 0u64
+    if id == 0u64 { return }
+    match get_meeting(s.db, id) {
+        .Some(m) => {
+            let upd = Meeting { halted: "", ..m }
+            let _ = update_meeting(s.db, upd)
+        }
+        .None => {}
+    }
+    reload_meetings(mut s)
+    add_retry(mut s, "meeting_resume", id, 0u64, now_ms(), 0u64)
+    set_status(mut s, "Transcription de la réunion en cours…", 2u64)
+}
+
+fn ignore_recovery(mut s: AppState) needs { std.sys.Fs } {
+    let id = s.recovery_id
+    s.recovery_id = 0u64
+    if id == 0u64 { return }
+    match get_meeting(s.db, id) {
+        .Some(m) => {
+            let upd = Meeting { halted: "Reprise ignorée", ..m }
+            let _ = update_meeting(s.db, upd)
+        }
+        .None => {}
+    }
+    reload_meetings(mut s)
+}
+
+fn resume_halted_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs } {
+    match get_meeting(s.db, id) {
+        .Some(m) => {
+            let upd = Meeting { halted: "", next_try_at: 0u64, ..m }
+            let _ = update_meeting(s.db, upd)
+        }
+        .None => {}
+    }
+    reload_meetings(mut s)
+    add_retry(mut s, "meeting_resume", id, 0u64, now_ms(), 0u64)
 }
 
 // --- File d'attente des essais ---

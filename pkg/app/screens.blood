@@ -147,6 +147,25 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) needs { std.sys.Clock } {
         if s.hotkey_capture {
             draw_hotkey_capture(s, mut v, th)
         }
+        if s.recovery_id != 0u64 {
+            match find_meeting(s, s.recovery_id) {
+                .Some(m) => draw_recovery(m, mut v, th),
+                .None => {}
+            }
+        }
+    })
+}
+
+fn draw_recovery(m: Meeting, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
+    let p = pal(th)
+    let body = "La réunion « ${m.title} » s'est arrêtée sans se terminer (${core.format_duration_short(m.duration_ms / 1000u64)} d'audio). Veux-tu la transcrire maintenant ?"
+    modal(mut v, "recovery", 460.0, th, |mut v| {
+        text_line(mut v, "rtitle", "Reprendre une réunion interrompue", modal_title_font(), p.foreground)
+        text_wrapped(mut v, "rtext", body, small_font(), p.muted_foreground)
+        v.row("ractions", ui.Box { w: .Fill, justify: .End, gap: tokens.SPACE_10 }, |mut v| {
+            button(mut v, "ignore", "Ignorer", ButtonKind.Secondary, th, action_msg("recovery:ignore"))
+            button(mut v, "process", "Traiter", ButtonKind.Primary, th, action_msg("recovery:process"))
+        })
     })
 }
 
@@ -454,11 +473,16 @@ fn draw_meeting_detail(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) ne
     let tabs: [str] = ["Résumé", "Transcription", "Locuteurs et fichiers"]
     v.row("tabs-row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: tokens.SPACE_12 }, |mut v| {
         segmented_at(mut v, "tabs", tabs, s.detail_tab, th, 460.0, |ix| action_msg("meeting:tab:${ix}"))
-        if s.detail_tab == 0u64 {
-            button_icon(mut v, "redo", "arrow.clockwise", "Refaire", ButtonKind.Ghost, th, action_msg("meeting:summary:${m.id}"))
-        } else if s.detail_tab == 1u64 {
-            button_icon(mut v, "retry-tr", "arrow.clockwise", "Transcrire de nouveau", ButtonKind.Ghost, th, action_msg("meeting:retranscribe:${m.id}"))
-        }
+        v.row("tab-acts", ui.Box { w: .Hug, h: .Hug, gap: tokens.SPACE_8, align: .Center }, |mut v| {
+            if !m.transcribed && m.halted.len() > 0u64 {
+                button(mut v, "resume", "Reprendre la transcription", ButtonKind.Secondary, th, action_msg("meeting:resume:${m.id}"))
+            }
+            if s.detail_tab == 0u64 {
+                button_icon(mut v, "redo", "arrow.clockwise", "Refaire", ButtonKind.Ghost, th, action_msg("meeting:summary:${m.id}"))
+            } else if s.detail_tab == 1u64 {
+                button_icon(mut v, "retry-tr", "arrow.clockwise", "Transcrire de nouveau", ButtonKind.Ghost, th, action_msg("meeting:retranscribe:${m.id}"))
+            }
+        })
     })
     if s.rec_active && s.rec_meeting_id == m.id && s.rec_warning.len() > 0u64 {
         notice(mut v, "rwarn-d", s.rec_warning, Tone.Warn, th)

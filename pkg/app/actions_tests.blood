@@ -746,8 +746,150 @@ test "actions reprise au demarrage dictee et reunion" {
         act_schedule_resume(mut s)
         assert (get_dictation(s.db, did) ?? Dictation {}).status == "pending"
         assert has_retry(s, "dict_send", did, 0u64)
-        assert (get_meeting(s.db, mid) ?? Meeting {}).status == "recorded"
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.status == "recorded"
+        assert m.halted == "Enregistrement interrompu."
+        assert s.recovery_id == mid
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+    }
+}
+
+test "actions reprise detecte reunion interrompue avec audio" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-audio")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recording"
+            has_system: true
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let mic = app_test_bytes(128u64)
+        let sys = app_test_bytes(32000u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), mic.view_of())
+        assert act_write_bytes(session_file(mdir, "system.pcm"), sys.view_of())
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir, ..m })
+        reload_meetings(mut s)
+        s.retries.clear()
+        act_schedule_resume(mut s)
+        let after = get_meeting(s.db, mid) ?? Meeting {}
+        assert after.status == "recorded"
+        assert after.halted == "Enregistrement interrompu."
+        assert after.duration_ms == 1000u64
+        assert s.recovery_id == mid
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions reprise detecte reunion interrompue sans audio" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-empty")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion vide"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir, ..m })
+        reload_meetings(mut s)
+        s.retries.clear()
+        act_schedule_resume(mut s)
+        let after = get_meeting(s.db, mid) ?? Meeting {}
+        assert after.status == "recorded"
+        assert after.halted == "Enregistrement interrompu, aucun audio"
+        assert s.recovery_id == 0u64
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions reprise traiter ajoute l'essai et efface l'arret" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-process")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recorded"
+            duration_ms: 4000u64
+            halted: "Enregistrement interrompu."
+        })
+        reload_meetings(mut s)
+        s.retries.clear()
+        s.recovery_id = mid
+        let cmds = ui.Cmds.new<Msg>()
+        let before = now_ms()
+        handle_action(mut s, "recovery:process", mut cmds)
+        let after = now_ms()
+        assert s.recovery_id == 0u64
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.halted.is_empty()
         assert has_retry(s, "meeting_resume", mid, 0u64)
+        let rows = load_retries(s.db)
+        assert rows.len() == 1u64
+        assert rows[0].kind == "meeting_resume" && rows[0].id == mid && rows[0].part == 0u64
+        assert rows[0].at_ms >= before && rows[0].at_ms <= after
+        assert rows[0].at_ms == app_test_retry_at(s, "meeting_resume", mid, 0u64)
+        assert s.status_line == "Transcription de la réunion en cours…"
+    }
+}
+
+test "actions reprise ignorer marque la reunion sans essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-ignore")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recorded"
+            halted: "Enregistrement interrompu."
+        })
+        reload_meetings(mut s)
+        s.retries.clear()
+        s.recovery_id = mid
+        let cmds = ui.Cmds.new<Msg>()
+        handle_action(mut s, "recovery:ignore", mut cmds)
+        assert s.recovery_id == 0u64
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.halted == "Reprise ignorée"
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions reprise bouton reprend la transcription" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-recovery-resume")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion interrompue"
+            created_at: 1000u64
+            status: "recorded"
+            halted: "Reprise ignorée"
+            next_try_at: 5000u64
+        })
+        reload_meetings(mut s)
+        s.retries.clear()
+        let cmds = ui.Cmds.new<Msg>()
+        handle_action(mut s, "meeting:resume:${mid}", mut cmds)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.halted.is_empty()
+        assert m.next_try_at == 0u64
+        assert has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 1u64
     }
 }
 
