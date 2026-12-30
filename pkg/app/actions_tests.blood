@@ -114,6 +114,29 @@ priv fn app_test_retry_at(s: AppState, kind: str, id: u64, part: u64) -> u64 {
     0u64
 }
 
+priv fn app_test_pcm_halves(half: u64, first_value: i32, second_value: i32) -> Vec<u8> {
+    let out = Vec.with_capacity_u8(half * 4u64)
+    let u1 = if first_value < 0i32 { (first_value.to_i64() + 65536i64).to_u64() } else { first_value.to_u64() }
+    let b10 = (u1 & 255u64).to_u8()
+    let b11 = ((u1 >> 8u64) & 255u64).to_u8()
+    let i = 0u64
+    while i < half {
+        out.push(b10)
+        out.push(b11)
+        i += 1u64
+    }
+    let u2 = if second_value < 0i32 { (second_value.to_i64() + 65536i64).to_u64() } else { second_value.to_u64() }
+    let b20 = (u2 & 255u64).to_u8()
+    let b21 = ((u2 >> 8u64) & 255u64).to_u8()
+    let j = 0u64
+    while j < half {
+        out.push(b20)
+        out.push(b21)
+        j += 1u64
+    }
+    out
+}
+
 test "actions chemins et nombres" {
     assert act_base_name("/a/b/c.txt") == "c.txt"
     assert act_base_name("C:\\dossiers\\reunion.flac") == "reunion.flac"
@@ -2264,5 +2287,400 @@ test "store init migre une base existante" {
             .Some(v) => assert v.0 == 0u64 && v.1 == 16000u64
             .None => assert false
         }
+    }
+}
+
+test "actions import refuse url invalide et enregistrement en cours" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-refus")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_url: "" }
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Règle le serveur audio dans les réglages."
+        assert s.status_tone == 2u64
+        assert s.pending.len() == 0u64
+        s.status_line = ""
+        s.settings = Settings { audio_url: "http://exemple.fr/v1" }
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Règle le serveur audio dans les réglages."
+        assert s.status_tone == 2u64
+        s.status_line = ""
+        s.settings = Settings { audio_url: "https://audio.exemple/v1" }
+        s.rec_active = true
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert s.status_tone == 2u64
+        s.rec_active = false
+        s.rec_starting = true
+        s.status_line = ""
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        s.rec_starting = false
+        s.dict_phase = 1u64
+        s.status_line = ""
+        start_import(mut s, "/tmp/factice.wav")
+        assert list_meetings(s.db).len() == 0u64
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert s.pending.len() == 0u64
+    }
+}
+
+test "actions import valide cree la reunion et envoie la requete" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-import-ok")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_url: "https://audio.exemple/v1" }
+        s.helper = test_echo_helper()
+        assert s.helper != 0u64
+        start_import(mut s, "/tmp/factice.wav")
+        let ms = list_meetings(s.db)
+        assert ms.len() == 1u64
+        assert ms[0].status == "importing"
+        assert ms[0].kind == "import"
+        assert ms[0].import_name == "factice.wav"
+        assert !ms[0].audio_dir.is_empty()
+        assert act_exists(ms[0].audio_dir)
+        assert app_test_has_pending(s, "import")
+        let sent = app_test_helper_line(s.helper)
+        assert sent.contains("\"import_audio\"")
+        assert s.status_line == "Import du fichier en cours…"
+        helper_stop(s.helper)
+    }
+}
+
+test "actions import echec nettoie le dossier et marque l'arret" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-echec")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Import refusé"
+            kind: "import"
+            created_at: 1000u64
+            status: "importing"
+            has_system: true
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let partial = app_test_bytes(64u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), partial.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir.clone(), ..m0 })
+        reload_meetings(mut s)
+        add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
+        on_import(mut s, PendingReq { id: 1u64, kind: "import", ref_id: mid, extra: "" }, false, "unsupported_media", "")
+        assert !act_exists(mdir)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.audio_dir.is_empty()
+        assert !m.has_system
+        assert m.status == "recorded"
+        assert m.halted.contains("Format non reconnu")
+        assert m.halted.contains("(WAV, M4A, MP3, MP4, MOV, FLAC)")
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions import succes avec url invalide garde l'audio sans essai" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-url")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_url: "https://audio.exemple/v1" }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Import"
+            kind: "import"
+            created_at: 1000u64
+            status: "importing"
+            has_system: true
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let mic = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), mic.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir.clone(), ..m0 })
+        reload_meetings(mut s)
+        s.settings.audio_url = ""
+        on_import(mut s, PendingReq { id: 1u64, kind: "import", ref_id: mid, extra: "" }, true, "", "{\"duration_ms\":4200}")
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.status == "recorded"
+        assert m.audio_dir == mdir
+        assert m.has_system == false
+        assert m.duration_ms == 4200u64
+        assert act_exists(mdir)
+        assert m.halted == "Adresse du serveur audio invalide. Règle-la puis reprends la transcription."
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+    }
+}
+
+test "actions import succes avec url valide ajoute l'essai de reprise" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-import-reprise")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_url: "https://audio.exemple/v1" }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Import"
+            kind: "import"
+            created_at: 1000u64
+            status: "importing"
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let mic = app_test_bytes(128u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), mic.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { audio_dir: mdir.clone(), ..m0 })
+        reload_meetings(mut s)
+        on_import(mut s, PendingReq { id: 1u64, kind: "import", ref_id: mid, extra: "" }, true, "", "{\"duration_ms\":4200}")
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.status == "recorded"
+        assert m.audio_dir == mdir
+        assert m.halted.is_empty()
+        assert m.duration_ms == 4200u64
+        assert has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 1u64
+        assert s.status_line == "Transcription du fichier en cours…"
+    }
+}
+
+test "actions import bloque pendant un enregistrement" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-import-busy")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let cmds = ui.Cmds.new<Msg>()
+        s.rec_active = true
+        handle_action(mut s, "import:pick", mut cmds)
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert s.status_tone == 2u64
+        assert import_blocked(s)
+        s.rec_active = false
+        s.rec_starting = true
+        s.status_line = ""
+        handle_action(mut s, "import:pick", mut cmds)
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert s.status_tone == 2u64
+        assert import_blocked(s)
+        s.rec_starting = false
+        s.dict_phase = 1u64
+        s.status_line = ""
+        handle_action(mut s, "import:pick", mut cmds)
+        assert s.status_line == "Arrête l'enregistrement avant d'importer un fichier."
+        assert import_blocked(s)
+        s.dict_phase = 0u64
+        assert !import_blocked(s)
+    }
+}
+
+test "actions parties bornees par max_mb et plages contigues" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-parts-borne")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion longue"
+            created_at: 1000u64
+            status: "recording"
+            has_system: false
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let total_samples = 2_000_000u64
+        let pcm = app_test_bytes(total_samples * 2u64)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), pcm.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let _ = update_meeting(s.db, placed)
+        assert set_part_range(s.db, mid, 9u64, 0u64, 10u64)
+        assert prepare_meeting_parts(mut s, placed, 1000u64)
+        let mp = get_meeting(s.db, mid) ?? Meeting {}
+        assert mp.audio_dir == mdir
+        assert mp.parts_count == 3u64
+        let parts = list_parts(s.db, mid)
+        assert parts.len() == 3u64
+        let max_part_samples = 60u64 * 16000u64
+        let expect_start = 0u64
+        let covered = 0u64
+        for i in 0..parts.len() {
+            let part_no = parts[i].part
+            match get_part_range(s.db, mid, part_no) {
+                .Some(r) => {
+                    assert r.0 == expect_start
+                    assert r.1 > r.0
+                    assert r.1 - r.0 <= max_part_samples
+                    assert part_sample_range(s.db, mid, part_no, total_samples) == .Some((r.0, r.1))
+                    expect_start = r.1
+                    covered += r.1 - r.0
+                }
+                .None => { assert false }
+            }
+            let flac = act_read_bytes(session_file(mdir, "part-${part_no}.flac"))
+            assert flac.len() > 0u64
+            assert flac.len() <= 1048576u64
+        }
+        assert covered == total_samples
+        assert expect_start == total_samples
+        assert get_part_range(s.db, mid, 9u64) is .None
+    }
+}
+
+test "actions detection moi lit seulement la plage enregistree" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-detect-plage")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Détection par partie"
+            created_at: 1000u64
+            status: "transcribing"
+            has_system: true
+        })
+        let mdir = meeting_audio_dir(s.data_dir, mid)
+        assert act_ensure_dir(mdir)
+        let mic = app_test_pcm_halves(32000u64, 0i32, 16000i32)
+        let sys = app_test_pcm_halves(32000u64, 16000i32, 0i32)
+        assert act_write_bytes(session_file(mdir, "mic.pcm"), mic.view_of())
+        assert act_write_bytes(session_file(mdir, "system.pcm"), sys.view_of())
+        let m0 = get_meeting(s.db, mid) ?? Meeting {}
+        let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
+        let _ = update_meeting(s.db, placed)
+        assert set_part_range(s.db, mid, 1u64, 0u64, 32000u64)
+        assert set_part_range(s.db, mid, 2u64, 32000u64, 64000u64)
+        match part_sample_range(s.db, mid, 2u64, 64000u64) {
+            .Some(r) => assert r.0 == 32000u64 && r.1 == 64000u64
+            .None => assert false
+        }
+        assert part_sample_range(s.db, mid, 3u64, 64000u64) is .None
+        match part_sample_range(s.db, 999u64, 1u64, 64000u64) {
+            .Some(r) => assert r.0 == 0u64 && r.1 == 64000u64
+            .None => assert false
+        }
+        assert set_speaker_name(s.db, mid, 1u64, "A", "")
+        assert set_speaker_name(s.db, mid, 2u64, "A", "")
+        let speakers: Vec<core.Speaker> = [core.Speaker { label: "A", name: "A" }]
+        let segs: Vec<core.Segment> = [core.Segment { start_ms: 0u64, end_ms: 2000u64, speaker: "A", text: "Bonjour." }]
+        detect_me_for_part(mut s, placed, 2u64, speakers.view_of(), segs.view_of())
+        let rows2 = list_speakers(s.db, mid, 2u64)
+        assert rows2.len() == 1u64 && rows2[0].name == "Moi"
+        detect_me_for_part(mut s, placed, 1u64, speakers.view_of(), segs.view_of())
+        let rows1 = list_speakers(s.db, mid, 1u64)
+        assert rows1.len() == 1u64 && rows1[0].name == ""
+    }
+}
+
+test "actions arret reunion ecrit cause et sous-titre" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-halt-cause")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let lab_u = core.halt_reason_label(core.ErrorKind.Unauthorized)
+        let lab_f = core.halt_reason_label(core.ErrorKind.FileRejected)
+        let lab_p = core.halt_reason_label(core.ErrorKind.PayloadTooLarge)
+        assert lab_u.len() > 0u64
+        assert lab_f.len() > 0u64
+        assert lab_p.len() > 0u64
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Réunion"
+            created_at: 1000u64
+            status: "transcribing"
+            next_try_at: 5000u64
+            progress: 40u64
+        })
+        reload_meetings(mut s)
+        add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
+        halt_meeting(mut s, mid, lab_u)
+        let m = get_meeting(s.db, mid) ?? Meeting {}
+        assert m.halted == lab_u
+        assert m.status == "recorded"
+        assert m.next_try_at == 0u64
+        assert m.progress == 0u64
+        assert !has_retry(s, "meeting_resume", mid, 0u64)
+        assert load_retries(s.db).len() == 0u64
+        assert meeting_halt_subtitle(m) == lab_u
+        assert meeting_halt_subtitle(Meeting { halted: "" }) == ""
+        let long = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        let sub = meeting_halt_subtitle(Meeting { halted: long })
+        assert sub.len() == 80u64
+        assert sub.ends_with("…")
+        let accents = "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        let sub2 = meeting_halt_subtitle(Meeting { halted: accents })
+        assert sub2.len() <= 80u64
+        assert sub2.ends_with("…")
+    }
+}
+
+test "actions causes arret reprises par envoi et suivi" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-halt-send")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting {
+            title: "Envoi refusé"
+            created_at: 1000u64
+            status: "recorded"
+        })
+        reload_meetings(mut s)
+        on_meeting_send(
+            mut s,
+            PendingReq { id: 1u64, kind: "meeting_send", ref_id: mid, extra: "1:0" },
+            true,
+            "{\"status\":401,\"body\":\"refuse\"}",
+        )
+        let m1 = get_meeting(s.db, mid) ?? Meeting {}
+        assert m1.halted == core.halt_reason_label(core.ErrorKind.Unauthorized)
+        assert m1.status == "recorded"
+        let mid2 = insert_meeting(s.db, Meeting {
+            title: "Fichier refusé"
+            created_at: 1000u64
+            status: "recorded"
+        })
+        reload_meetings(mut s)
+        on_meeting_send(
+            mut s,
+            PendingReq { id: 2u64, kind: "meeting_send", ref_id: mid2, extra: "1:0" },
+            true,
+            "{\"status\":400,\"body\":\"refuse\"}",
+        )
+        let m2 = get_meeting(s.db, mid2) ?? Meeting {}
+        assert m2.halted == core.halt_reason_label(core.ErrorKind.FileRejected)
+        let mid3 = insert_meeting(s.db, Meeting {
+            title: "Trop volumineux"
+            created_at: 1000u64
+            status: "transcribing"
+        })
+        reload_meetings(mut s)
+        on_meeting_poll(
+            mut s,
+            PendingReq { id: 3u64, kind: "meeting_poll", ref_id: mid3, extra: "1:0" },
+            true,
+            "{\"status\":413,\"body\":\"trop gros\"}",
+        )
+        let m3 = get_meeting(s.db, mid3) ?? Meeting {}
+        assert m3.halted == core.halt_reason_label(core.ErrorKind.PayloadTooLarge)
+        assert meeting_halt_subtitle(m3) == core.halt_reason_label(core.ErrorKind.PayloadTooLarge)
+    }
+}
+
+test "store suppression reunion purge les plages" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-store-delete-range")?
+        defer td.close_quiet()
+        let path = std.path.join(td.path(), "plume.db")
+        assert store_init(path)
+        let mid = insert_meeting(path, Meeting { title: "À supprimer", created_at: 1000u64 })
+        assert set_part_range(path, mid, 1u64, 0u64, 16000u64)
+        assert delete_meeting(path, mid)
+        assert get_part_range(path, mid, 1u64) is .None
+        assert list_meetings(path).len() == 0u64
     }
 }

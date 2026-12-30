@@ -453,6 +453,7 @@ pub fn delete_meeting(path: str, id: u64) -> bool needs { std.sys.Fs } {
         let _ = db.exec_params("DELETE FROM meeting_segments WHERE meeting_id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
         let _ = db.exec_params("DELETE FROM meeting_speakers WHERE meeting_id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
         let _ = db.exec_params("DELETE FROM meeting_parts WHERE meeting_id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+        let _ = db.exec_params("DELETE FROM meeting_part_ranges WHERE meeting_id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
         let _ = db.exec_params("DELETE FROM meetings WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
     } catch { bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Unsupported | bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous | bsqlite.Error.IntegerOverflow | bsqlite.Error.ResourceLimit | bsqlite.Error.Full | bsqlite.Error.BrokenPipe | bsqlite.Error.Busy | bsqlite.Error.Constraint | bsqlite.Error.Mismatch | bsqlite.Error.Transaction => return false }
     true

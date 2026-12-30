@@ -327,10 +327,50 @@ fn meeting_matches(m: Meeting, query: str) -> bool {
     core.folded_contains(m.title, query) || core.folded_contains(m.app_name, query) || core.folded_contains(m.summary, query)
 }
 
+/// Cause d'arrêt affichée sous le titre d'une réunion, tronquée à 80 octets au plus.
+pub fn meeting_halt_subtitle(m: Meeting) -> str {
+    if m.halted.is_empty() {
+        return ""
+    }
+    let text = m.halted.trim()
+    if text.len() <= 80u64 {
+        return text.clone()
+    }
+    let end = 77u64
+    while end > 0u64 && (text.byte(end) & 192u8) == 128u8 {
+        end -= 1u64
+    }
+    "${text[0..end]}…"
+}
+
+fn draw_import_button(mut v: ui.View<Msg>, disabled: bool, th: ui.tokens.Theme) {
+    if !disabled {
+        button_icon(mut v, "import", "square.and.arrow.down", "Importer un fichier", ButtonKind.Secondary, th, action_msg("import:pick"))
+        return
+    }
+    let p = pal(th)
+    let st = v.style(ui.Style {
+        font: control_small_font()
+        bg: .Some(p.button_secondary_bg)
+        color: .Some(p.muted_foreground)
+        radius: tokens.RADIUS_RADIUS_MD
+        pad: ui.Insets.xy(tokens.SPACE_14, tokens.SPACE_6)
+        opacity: tokens.OPACITY_OPACITY_DISABLED
+    })
+    let text_st = v.style(ui.Style { font: control_small_font(), color: .Some(p.muted_foreground) })
+    v.row("import", ui.Box { style: st, w: .Hug, h: .Fixed { pt: tokens.LAYOUT_CONTROL_HEIGHT_SM }, align: .Center, justify: .Center, gap: tokens.SPACE_8 }, |mut v| {
+        icon_line(mut v, "ico", "square.and.arrow.down", 15.0, p.muted_foreground)
+        v.text("label", "Importer un fichier", text_st)
+    })
+    v.describe(ui.DISABLED, "")
+    v.describe_label("Importer un fichier")
+}
+
 fn draw_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs { std.sys.Clock } {
     let p = pal(th)
+    let import_off = import_blocked(s)
     page_bar(mut v, "Réunions", th, |mut v| {
-        button_icon(mut v, "import", "square.and.arrow.down", "Importer un fichier", ButtonKind.Secondary, th, action_msg("import:pick"))
+        draw_import_button(mut v, import_off, th)
         if s.rec_active {
             button_icon(mut v, "record", "stop.fill", "Arrêter", ButtonKind.Danger, th, action_msg("meeting:toggle"))
         } else {
@@ -368,6 +408,12 @@ fn draw_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs { 
                                 text_line(mut v, "t", m.title, row_font(), p.foreground)
                                 let sub = "${if m.kind == "import" { "Fichier importé" } else if m.app_name.is_empty() { "Réunion" } else { m.app_name }}, ${core.format_date_french(m.created_at, off)}, ${meeting_duration_label(m, s)}"
                                 text_line(mut v, "s", sub, caption_font(), p.muted_foreground)
+                                if m.halted.len() > 0u64 {
+                                    let halt_sub = meeting_halt_subtitle(m)
+                                    if halt_sub.len() > 0u64 {
+                                        text_line(mut v, "h", halt_sub, caption_font(), p.destructive)
+                                    }
+                                }
                             })
                             let show_prog = m.progress > 0u64 && m.progress < 100u64 && !m.transcribed && m.halted.len() == 0u64 && !(s.rec_active && s.rec_meeting_id == m.id) && !(s.rec_stopping && s.rec_meeting_id == m.id) && !(m.status == "waiting" || m.next_try_at > 0u64)
                             if show_prog {
@@ -394,16 +440,21 @@ fn draw_meetings(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) needs { 
     }
     let drop = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
-        hover_bg: .Some(p.muted)
+        hover_bg: .Some(if import_off { ui.Color.clear() } else { p.muted })
         radius: tokens.RADIUS_RADIUS_LG
         border_w: 1.0
         border: .Some(p.border)
         pad: ui.Insets.xy(tokens.SPACE_16, tokens.SPACE_14)
+        opacity: if import_off { tokens.OPACITY_OPACITY_DISABLED } else { 1.0f32 }
     })
     v.row("drop", ui.Box { style: drop, w: .Fill, align: .Center, justify: .Center }, |mut v| {
         text_line(mut v, "drop-t", "Déposer ici un fichier audio ou vidéo", caption_font(), p.muted_foreground)
     })
-    v.on_click(action_msg("import:pick"))
+    if import_off {
+        v.describe(ui.DISABLED, "")
+    } else {
+        v.on_click(action_msg("import:pick"))
+    }
 }
 
 fn find_meeting(s: AppState, id: u64) -> Option<Meeting> {
