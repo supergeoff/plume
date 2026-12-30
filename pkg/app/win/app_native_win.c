@@ -41,12 +41,10 @@
 
 #define WM_PLUME_TRAY (WM_APP + 1)
 #define WM_PLUME_TASKBAR (WM_APP + 2)
-#define WM_PLUME_PIN (WM_APP + 3)
 #define WM_PLUME_CAPTURE (WM_APP + 4)
 
 #define TRAY_ICON_ID 1u
 #define TIMER_TRAY_TEMP 1u
-#define TIMER_PIN 2u
 #define PIN_SUBCLASS_ID 1u
 
 #define CMD_DICTATE 2001
@@ -81,6 +79,13 @@ static BOOL CALLBACK plume_init_locks(PINIT_ONCE once, PVOID param, PVOID *ctx) 
 
 static void plume_locks(void) {
     InitOnceExecuteOnce(&g_init_once, plume_init_locks, NULL, NULL);
+}
+
+static void plume_log_failure(const wchar_t *what, unsigned long code) {
+    wchar_t message[192];
+    _snwprintf_s(message, sizeof(message) / sizeof(message[0]), _TRUNCATE,
+                 L"Plume : %ls a échoué (code %lu)\n", what, code);
+    OutputDebugStringW(message);
 }
 
 static void plume_push_action(const char *utf8) {
@@ -168,7 +173,6 @@ static char g_balloon_ident[256] = "";
 static BOOL g_capture = FALSE;
 static HHOOK g_keyboard_hook = NULL;
 
-static BOOL g_pin_pending = FALSE;
 static int g_pin_width = 0;
 static int g_pin_height = 0;
 static HWND g_pin_subclass_hwnd = NULL;
@@ -570,6 +574,12 @@ static LRESULT CALLBACK plume_pin_subclass_proc(HWND hwnd, UINT msg, WPARAM wpar
     if (msg == WM_SYSCOMMAND && (wparam & 0xFFF0u) == SC_SIZE) {
         return 0;
     }
+    if (msg == WM_INITMENU) {
+        HMENU sysmenu = GetSystemMenu(hwnd, FALSE);
+        if (sysmenu != NULL && (HMENU)wparam == sysmenu) {
+            EnableMenuItem(sysmenu, SC_SIZE, MF_BYCOMMAND | MF_GRAYED);
+        }
+    }
     if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, plume_pin_subclass_proc, PIN_SUBCLASS_ID);
         if (g_pin_subclass_hwnd == hwnd) {
@@ -587,20 +597,24 @@ static void plume_install_pin_subclass(HWND main) {
     DWORD pid = 0;
     DWORD owner = GetWindowThreadProcessId(main, &pid);
     if (owner != GetCurrentThreadId()) {
+        plume_log_failure(L"SetWindowSubclass hors du fil propriétaire", ERROR_ACCESS_DENIED);
         return;
     }
     if (SetWindowSubclass(main, plume_pin_subclass_proc, PIN_SUBCLASS_ID, 0)) {
         g_pin_subclass_hwnd = main;
+    } else {
+        plume_log_failure(L"SetWindowSubclass", GetLastError());
     }
 }
 
-static BOOL plume_apply_pin(void) {
-    if (!g_pin_pending || g_pin_width <= 0 || g_pin_height <= 0) {
-        return TRUE;
+static void plume_apply_pin(void) {
+    if (g_pin_width <= 0 || g_pin_height <= 0) {
+        return;
     }
     HWND main = plume_find_main_window();
     if (main == NULL) {
-        return FALSE;
+        plume_log_failure(L"plume_find_main_window", ERROR_NOT_FOUND);
+        return;
     }
     plume_install_pin_subclass(main);
     UINT dpi = 96;
@@ -650,8 +664,6 @@ static BOOL plume_apply_pin(void) {
         SetWindowPos(main, NULL, current.left, current.top, w, h,
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
-    g_pin_pending = FALSE;
-    return TRUE;
 }
 
 // --- Fenêtre cachée et boucle de messages ---
@@ -702,11 +714,6 @@ static LRESULT CALLBACK plume_tray_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
         case WM_PLUME_TASKBAR:
             plume_update_taskbar_overlay();
             return 0;
-        case WM_PLUME_PIN:
-            if (!plume_apply_pin()) {
-                SetTimer(hwnd, TIMER_PIN, 60, NULL);
-            }
-            return 0;
         case WM_PLUME_CAPTURE: {
             if (wparam != 0) {
                 if (g_keyboard_hook == NULL) {
@@ -739,10 +746,6 @@ static LRESULT CALLBACK plume_tray_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 LeaveCriticalSection(&g_lock);
                 if (!wanted) {
                     plume_tray_remove();
-                }
-            } else if (id == TIMER_PIN) {
-                if (plume_apply_pin() || !g_pin_pending) {
-                    KillTimer(hwnd, TIMER_PIN);
                 }
             }
             return 0;
@@ -1185,16 +1188,11 @@ void plume_app_pin_main_window(int width, int height) {
     }
     plume_locks();
     plume_ensure_tray();
-    HWND main = plume_find_main_window();
-    if (main != NULL) {
-        plume_install_pin_subclass(main);
-    }
     g_pin_width = width;
     g_pin_height = height;
-    g_pin_pending = TRUE;
-    if (g_tray_hwnd != NULL) {
-        PostMessageW(g_tray_hwnd, WM_PLUME_PIN, 0, 0);
-    }
+    // Cette fonction est appelée depuis le fil Blood qui possède la fenêtre : appliquer le
+    // style et la taille tout de suite, avant que Blood ne rende la fenêtre visible.
+    plume_apply_pin();
 }
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
@@ -1226,7 +1224,10 @@ void plume_app_set_chrome(unsigned int chrome, unsigned int outline, int dark) {
     WTA_OPTIONS opts = {0};
     opts.dwFlags = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON;
     opts.dwMask = opts.dwFlags;
-    (void)SetWindowThemeAttribute(main, WTA_NONCLIENT, &opts, sizeof(opts));
+    HRESULT hr = SetWindowThemeAttribute(main, WTA_NONCLIENT, &opts, sizeof(opts));
+    if (FAILED(hr)) {
+        plume_log_failure(L"SetWindowThemeAttribute", (unsigned long)hr);
+    }
 }
 
 void plume_app_open_path(const char *path_utf8) {
