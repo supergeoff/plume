@@ -178,7 +178,7 @@ clic sur le titre ou le corps (`SS_NOTIFY`) et `WM_LBUTTONUP` poussent respectiv
 puis détruisent la fenêtre. Une minuterie de 10 secondes (`WM_TIMER`) la ferme sans action. Une
 table associe chaque identifiant à sa fenêtre : un nouvel appel avec le même identifiant détruit
 l'ancienne fenêtre avant d'en créer une, et `plume_app_notifications_clear(ident)` détruit la
-fenêtre correspondante. Si la création du toast échoue (toute erreur de `plume_toast_post` ou `plume_toast_create` : tray absent, mémoire, `RegisterClassW`, `CreateWindowExW`, polices ou contrôles), l'appel retombe sur l'info-bulle
+fenêtre correspondante. Si la création du toast échoue (toute erreur de `plume_toast_post` ou `plume_toast_create` : tray absent, mémoire, `RegisterClassExW`, `CreateWindowExW`, polices ou contrôles), l'appel retombe sur l'info-bulle
 `plume_show_balloon(ident, title, body)` ; `plume_app_notify` garde l'info-bulle actuelle. Depuis
 les fils Blood, `plume_show_balloon` dépose un message `WM_PLUME_BALLOON` copié vers le fil tray ;
 le repli interne depuis un toast s'affiche directement sur ce fil.
