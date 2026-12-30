@@ -168,7 +168,7 @@ clic sur le titre ou le corps (`SS_NOTIFY`) et `WM_LBUTTONUP` poussent respectiv
 puis détruisent la fenêtre. Une minuterie de 10 secondes (`WM_TIMER`) la ferme sans action. Une
 table associe chaque identifiant à sa fenêtre : un nouvel appel avec le même identifiant détruit
 l'ancienne fenêtre avant d'en créer une, et `plume_app_notifications_clear(ident)` détruit la
-fenêtre correspondante. Si `CreateWindowExW` échoue, l'appel retombe sur l'info-bulle
+fenêtre correspondante. Si la création du toast échoue (toute erreur de `plume_toast_post` ou `plume_toast_create` : tray absent, mémoire, `RegisterClassW`, `CreateWindowExW`, polices ou contrôles), l'appel retombe sur l'info-bulle
 `plume_show_balloon(ident, title, body)` ; `plume_app_notify` garde l'info-bulle actuelle.
 
 Tests manuels Windows à faire sur une machine Windows (non exécutés sur macOS) : déclencher une
@@ -214,7 +214,7 @@ l'enregistrement, et Blood pilote `prevent_sleep` tant qu'une session est active
   `setting:toggle:meeting_mic_only`, envoie `system_enabled:false` et crée la réunion avec
   `has_system:false` ; `system.pcm` reste vide. Le changer pendant un enregistrement ne modifie pas
   la session en cours.
-- **Import et parties bornées** : l'import est refusé pendant un enregistrement ou une dictée, l'URL
+- **Import et parties bornées** : l'import est refusé pendant une capture en cours (enregistrement ou dictée), pas pendant la transcription, l'URL
   audio est validée avant toute extraction et un échec supprime le dossier créé. Les parties sont
   bornées par `max_mb` (`effective_chunk_limits`, `max_samples_for_bytes`, `fits_payload`), recoupées
   une fois dans un silence si besoin, et leurs bornes sont mémorisées dans `meeting_part_ranges`.
