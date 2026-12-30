@@ -434,6 +434,27 @@ test "modele dictees : attrape les fautes inventees" {
     ])
 }
 
+/// Règles cassées quelque part dans le code actuel. Les autres tiennent dans tous ses états.
+test "modele dictees : le code actuel ne casse que les regles 1.1, 1.4, 1.6 et 1.7" {
+    provide { std.sys.Host } {
+        for maintenir in [false, true] {
+            let trouve = dic_spec(DicModele { maintenir, regles: false, defauts: DIC_CODE }).try_explore(.{ name: "dictees" })
+            trouve.verdict.assert_proved()
+            let vues: Vec<str> = []
+            for i in 0..trouve.space.states_len() {
+                if trouve.space.get_cloned(i) is .Some(s) {
+                    let casse: Vec<verify.FailureId> = []
+                    verify.Model.check(DicModele {}, s, mut casse)
+                    for id in casse { if !vues.contains(id.op) { vues.push(id.op.clone()) } }
+                }
+            }
+            vues.sort()
+            std.sys.Stdio.eprintln("code actuel, maintenir=${maintenir} : ${trouve.space.states_len()} états, ${trouve.space.generated_edges()} transitions")
+            assert vues == ["1.1", "1.4", "1.6", "1.7"]
+        }
+    }
+}
+
 // --- Lien avec le vrai code ---
 
 /// Le vrai `AppState` sur une base temporaire, face à un faux helper.
