@@ -1,0 +1,55 @@
+namespace core
+
+// Décision pure de collage : résultat du helper, besoin de réécrire le presse-papiers et libellés.
+
+@derive(std.Eq, std.Show)
+pub enum PasteOutcome {
+    Pasted { restored: bool, reason: str },
+    LeftInClipboard { reason: str },
+    Impossible { reason: str },
+}
+
+pub fn paste_outcome(ok: bool, pasted: bool, reason: str, restored: bool, left_text: bool) -> PasteOutcome {
+    if ok && pasted {
+        .Pasted { restored, reason: reason.clone() }
+    } else if left_text {
+        .LeftInClipboard { reason: reason.clone() }
+    } else {
+        .Impossible { reason: reason.clone() }
+    }
+}
+
+pub fn paste_needs_clipboard_set(outcome: PasteOutcome) -> bool {
+    match outcome {
+        .Impossible { reason } => {
+            !(reason == "clipboard_protected" || reason == "clipboard_too_large" || reason == "snapshot_failed" || reason == "too_large" || reason == "empty")
+        },
+        _ => false,
+    }
+}
+
+pub fn paste_reason_label(reason: str) -> str {
+    if reason == "accessibility" {
+        "Autorise l'accessibilité pour coller automatiquement."
+    } else if reason == "target_gone" {
+        "L'application visée n'est plus là."
+    } else if reason == "clipboard_protected" {
+        "Le presse-papiers contient un contenu protégé, il n'a pas été touché."
+    } else if reason == "clipboard_too_large" {
+        "Le presse-papiers est trop volumineux pour être sauvegardé."
+    } else if reason == "snapshot_failed" {
+        "Le presse-papiers n'a pas pu être sauvegardé."
+    } else if reason == "modifiers_held" {
+        "Relâche les touches de modification, le texte est dans le presse-papiers."
+    } else if reason == "inject_failed" {
+        "Le collage automatique a échoué, le texte est dans le presse-papiers."
+    } else if reason == "too_large" {
+        "Le texte dépasse la taille du presse-papiers."
+    } else if reason == "clipboard_changed" {
+        "Le presse-papiers a changé pendant le collage, il n'a pas été restauré."
+    } else if reason == "restore_failed" {
+        "Le presse-papiers n'a pas pu être restauré."
+    } else {
+        "Le collage automatique a échoué."
+    }
+}
