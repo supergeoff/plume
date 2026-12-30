@@ -24,6 +24,7 @@ void ui_sound_play_handle(const JVal *req);
 void ui_clipboard_set_handle(const JVal *req);
 void ui_clipboard_get_handle(const JVal *req);
 void ui_paste_text_handle(const JVal *req);
+void paste_target_capture_handle(const JVal *req);
 void ui_hotkey_register_handle(const JVal *req);
 void ui_hotkey_unregister_handle(const JVal *req);
 void ui_escape_monitor_handle(const JVal *req);
@@ -191,6 +192,10 @@ static bool dispatch_command(JVal *req) {
     }
     if (strcmp(cmd, "clipboard.get_text") == 0) {
         ui_clipboard_get_handle(req);
+        return false;
+    }
+    if (strcmp(cmd, "target.capture") == 0) {
+        paste_target_capture_handle(req);
         return false;
     }
     if (strcmp(cmd, "pill.show") == 0) {
