@@ -1,9 +1,13 @@
 ## Plume pour macOS
 
-Cette version affine l'interface version 3 : barre latérale unique avec Réglages en bas, couleurs
-opaques en thème sombre, police Figtree à graisses fixes, composants et écrans alignés sur Stack UI,
-pastille capsule et rendu lissé à 100 %, 125 % et 150 % sous Windows. Les fonctions de dictée et de
-réunions restent inchangées.
+Cette version installe l'hôte natif et l'orchestration version 2, avec l'interface version 3. Le
+collage vise l'application où la dictée a été lancée, refuse d'écraser un presse-papiers protégé et
+restaure le contenu d'origine s'il n'a pas changé. Chaque raccourci s'enregistre par créneau après
+vérification, sans perdre l'ancien en cas de conflit, et Échap nu est détecté de façon fiable. Une
+dictée et une réunion peuvent tourner en même temps, avec des pistes alignées, une reprise proposée
+au lancement et des essais persistants. L'import audio est validé avant extraction, la détection des
+réunions se limite aux applications qui utilisent le micro, et Windows affiche des notifications avec
+boutons sans voler le focus.
 
 Téléchargez `Plume-<version>-macos-arm64.dmg`, ouvrez-le et glissez Plume dans le dossier Applications.
 Le fichier `Plume-<version>-macos-arm64.zip` contient la même application, et `SHA256SUMS.txt` permet de vérifier les fichiers.
