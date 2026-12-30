@@ -679,29 +679,54 @@ pub fn modal<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, width: f32, theme: u
 
 pub fn nav_item<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, symbol: str, label: str, active: bool, theme: ui.tokens.Theme, move msg: Msg) {
     let p = pal(theme)
+    let fg = if active { p.foreground } else { p.muted_foreground }
     let st = v.style(ui.Style {
-        bg: .Some(if active { p.accent } else { ui.Color.clear() })
-        hover_bg: .Some(p.accent)
-        radius: tokens.RADIUS_RADIUS_MD
-        pad: ui.Insets.xy(tokens.SPACE_10, tokens.SPACE_8)
+        bg: .Some(if active { p.nav_selected } else { ui.Color.clear() })
+        hover_bg: .Some(if active { p.nav_selected } else { ui.Color.clear() })
+        pressed_bg: .Some(if active { p.nav_selected } else { p.row_hover })
+        color: .Some(fg)
+        hover_color: .Some(p.foreground)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 0.0)
     })
-    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: tokens.SPACE_12 }, |mut v| {
-        let tile_st = v.style(ui.Style {
-            bg: .Some(if active { p.primary } else { p.muted })
-            radius: tokens.RADIUS_RADIUS_SM
-        })
-        v.row("tile", ui.Box { style: tile_st, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center }, |mut v| {
-            icon_line(mut v, "ico", symbol, 13.0, if active { p.primary_foreground } else { p.muted_foreground })
-        })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 10.0 }, |mut v| {
+        v.icon("ico", symbol, ui.Size.new(16.0, 16.0), ui.IconSpec { pt_size: 16.0, tint: ui.IconTint.StyleInk })
         let text_st = v.style(ui.Style {
-            font: ui.Font.sized(tokens.TYPE_BODY_SIZE, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
-            color: .Some(if active { p.accent_foreground } else { p.muted_foreground })
-            hover_color: .Some(p.accent_foreground)
+            font: row_font()
+            color: .Some(fg)
+            hover_color: .Some(p.foreground)
         })
         v.text("label", label, text_st)
     })
     v.on_click(msg)
     v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label)
+}
+
+pub fn status<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, theme: ui.tokens.Theme) {
+    let p = pal(theme)
+    let dot = match tone {
+        Tone.Ok => p.success
+        Tone.Warn => p.warning
+        Tone.Danger => p.destructive
+        Tone.Accent => p.info
+        Tone.Neutral => ui.Color.clear()
+    }
+    let has_dot = !(tone is Tone.Neutral)
+    let text_color = match tone {
+        Tone.Warn => p.warning
+        Tone.Danger => p.destructive
+        Tone.Accent => p.info
+        _ => p.muted_foreground
+    }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+        if has_dot {
+            let dot_st = v.style(ui.Style { bg: .Some(dot), corners: .Capsule })
+            v.col("dot", ui.Box { style: dot_st, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } }, |mut v| {
+                v.decorative()
+            })
+        }
+        text_line(mut v, "label", label, label_font(), text_color)
+    })
 }
 
 pub fn brand_mark<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, size: f32, theme: ui.tokens.Theme) {
@@ -712,8 +737,8 @@ pub fn brand_mark<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, size: f32, them
         radius: 12.0 * k
     })
     let unit = size / 100.0
-    let sc = 0.76
-    let sw = 6.0 * sc * unit
+    let sc = 0.72
+    let sw = 7.0 * sc * unit
     let ink = p.primary_foreground
     let segs: [f32] = [
         31.0, 54.0, 31.0, 73.0,

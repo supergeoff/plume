@@ -137,6 +137,11 @@ def main():
     for theme in ("light", "dark"):
         for name, key in all_colors:
             lines.append(emit_color(theme, name, key))
+        for name in ("chrome", "outline"):
+            raw = resolve_ui(name, ui["color"][name], theme)
+            r, g, b, _ = parse_color(raw)
+            key = ident(name).lower()
+            lines.append(f"pub fn {theme}_{key}_packed() -> u32 {{ 0x{r:02x}{g:02x}{b:02x}u32 }}")
         lines.append("")
     for theme in ("light", "dark"):
         lines.append(f"pub fn palette_{theme}() -> Palette {{")

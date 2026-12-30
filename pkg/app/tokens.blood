@@ -105,6 +105,8 @@ pub fn light_warn_surface() -> ui.Color { ui.Color.from_rgb(0xfff1ccu32, 1.00000
 pub fn light_bad_surface() -> ui.Color { ui.Color.from_rgb(0xfde4e1u32, 1.000000) }
 pub fn light_bad_surface_hover() -> ui.Color { ui.Color.from_rgb(0xfbd2cdu32, 1.000000) }
 pub fn light_info_surface() -> ui.Color { ui.Color.from_rgb(0xe4edfeu32, 1.000000) }
+pub fn light_chrome_packed() -> u32 { 0xf8f8f8u32 }
+pub fn light_outline_packed() -> u32 { 0xe2e2e2u32 }
 
 pub fn dark_background() -> ui.Color { ui.Color.from_rgb(0x0b0b0bu32, 1.000000) }
 pub fn dark_foreground() -> ui.Color { ui.Color.from_rgb(0xecececu32, 1.000000) }
@@ -156,6 +158,8 @@ pub fn dark_warn_surface() -> ui.Color { ui.Color.from_rgb(0x392f1bu32, 1.000000
 pub fn dark_bad_surface() -> ui.Color { ui.Color.from_rgb(0x3b2524u32, 1.000000) }
 pub fn dark_bad_surface_hover() -> ui.Color { ui.Color.from_rgb(0x502f2cu32, 1.000000) }
 pub fn dark_info_surface() -> ui.Color { ui.Color.from_rgb(0x232b3bu32, 1.000000) }
+pub fn dark_chrome_packed() -> u32 { 0x0b0b0bu32 }
+pub fn dark_outline_packed() -> u32 { 0x2f2f2fu32 }
 
 pub fn palette_light() -> Palette {
     Palette {

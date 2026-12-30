@@ -1140,6 +1140,33 @@ void plume_app_pin_main_window(int width, int height) {
     }
 }
 
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
+
+void plume_app_set_chrome(unsigned int chrome, unsigned int outline, int dark) {
+    HWND main = plume_find_main_window();
+    if (main == NULL) {
+        return;
+    }
+    BOOL immersive = dark != 0 ? TRUE : FALSE;
+    COLORREF chrome_ref = RGB((chrome >> 16) & 255u, (chrome >> 8) & 255u, chrome & 255u);
+    COLORREF outline_ref = RGB((outline >> 16) & 255u, (outline >> 8) & 255u, outline & 255u);
+    (void)DwmSetWindowAttribute(main, DWMWA_USE_IMMERSIVE_DARK_MODE, &immersive, sizeof(immersive));
+    (void)DwmSetWindowAttribute(main, DWMWA_CAPTION_COLOR, &chrome_ref, sizeof(chrome_ref));
+    (void)DwmSetWindowAttribute(main, DWMWA_BORDER_COLOR, &outline_ref, sizeof(outline_ref));
+    (void)DwmSetWindowAttribute(main, DWMWA_TEXT_COLOR, &chrome_ref, sizeof(chrome_ref));
+}
+
 void plume_app_open_path(const char *path_utf8) {
     if (path_utf8 == NULL || path_utf8[0] == '\0') {
         return;

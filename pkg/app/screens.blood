@@ -21,50 +21,85 @@ fn nav_active(s: AppState, target: Screen) -> bool {
 
 // --- Coquille ---
 
+fn server_status(s: AppState) -> (str, Tone) {
+    let audio_ready = !s.settings.audio_url.trim().is_empty() && s.audio_key_set
+    let text_ready = !s.settings.text_url.trim().is_empty() && s.text_key_set
+    if !audio_ready || !text_ready {
+        return ("Serveurs à régler", Tone.Neutral)
+    }
+    let audio_pending = s.audio_test_msg.is_empty() || s.audio_test_msg == "Test en cours…"
+    let text_pending = s.text_test_msg.is_empty() || s.text_test_msg == "Test en cours…"
+    if audio_pending || text_pending {
+        return ("Vérification des serveurs", Tone.Neutral)
+    }
+    let audio_failed = !s.audio_connected
+    let text_failed = !s.text_connected
+    if audio_failed && text_failed {
+        return ("Serveurs injoignables", Tone.Danger)
+    }
+    if audio_failed {
+        return ("Serveur audio injoignable", Tone.Danger)
+    }
+    if text_failed {
+        return ("Serveur de texte injoignable", Tone.Danger)
+    }
+    ("Serveurs joignables", Tone.Ok)
+}
+
 fn draw_sidebar(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
     let p = pal(th)
     let side = v.style(ui.Style {
-        bg: .Some(p.background)
-        border_w: 1.0
-        border: .Some(p.border)
-        pad: ui.Insets.xy(tokens.SPACE_14, tokens.SPACE_20)
+        bg: .Some(p.chrome)
+        pad: ui.Insets.all(12.0)
     })
-    v.col("sidebar", ui.Box { style: side, w: .Fixed { pt: 200.0 }, h: .Fill, gap: tokens.SPACE_24 }, |mut v| {
-        let brand_st = v.style(ui.Style { pad: ui.Insets.xy(tokens.SPACE_6, 0.0) })
-        v.row("brand", ui.Box { style: brand_st, h: .Fixed { pt: 40.0 }, gap: tokens.SPACE_12, align: .Center }, |mut v| {
-            brand_mark(mut v, "logo", 38.0, th)
-            text_line(mut v, "wordmark", "Plume", ui.Font.sized(18.0, ui.FACE_BOLD), p.foreground)
+    v.col("sidebar", ui.Box { style: side, w: .Fixed { pt: 208.0 }, h: .Fill, gap: 0.0 }, |mut v| {
+        v.row("brand", ui.Box { h: .Fixed { pt: 32.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }, |mut v| {
+            brand_mark(mut v, "logo", 22.0, th)
+            text_line(mut v, "wordmark", "Plume", section_font(), p.foreground)
             v.describe_heading()
         })
-        v.col("nav", ui.Box { w: .Fill, gap: tokens.SPACE_4 }, |mut v| {
+        v.spacer("brand-gap", .Fill, .Fixed { pt: 20.0 })
+        v.col("nav", ui.Box { w: .Fill, gap: 4.0 }, |mut v| {
             nav_item(mut v, "nav-meetings", "person.2", "Réunions", nav_active(s, Screen.Meetings), th, action_msg("nav:meetings"))
             nav_item(mut v, "nav-dictations", "mic", "Dictées", nav_active(s, Screen.Dictations), th, action_msg("nav:dictations"))
-            nav_item(mut v, "nav-settings", "slider.horizontal.3", "Réglages", nav_active(s, Screen.Settings), th, action_msg("nav:settings"))
         })
         v.spacer("grow", .Fill, .Fill)
-        v.row("servers", ui.Box { w: .Fill, align: .Center }, |mut v| {
-            let ok = s.audio_connected && s.text_connected
-            badge(mut v, "server-badge", if ok { "Serveurs joignables" } else { "Serveurs à régler" }, if ok { Tone.Ok } else { Tone.Neutral }, th)
+        let ss = server_status(s)
+        v.row("servers", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }, |mut v| {
+            status(mut v, "server-status", ss.0, ss.1, th)
+        })
+        v.spacer("settings-gap", .Fill, .Fixed { pt: 8.0 })
+        v.col("nav-bottom", ui.Box { w: .Fill, gap: 4.0 }, |mut v| {
+            nav_item(mut v, "nav-settings", "slider.horizontal.3", "Réglages", nav_active(s, Screen.Settings), th, action_msg("nav:settings"))
         })
     })
 }
 
 fn draw_main_background(mut v: ui.View<Msg>, th: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
     let p = pal(th)
-    let st = v.style(ui.Style { bg: .Some(p.background) })
-    v.col("content", ui.Box { style: st, w: .Fill, h: .Fill, pad: ui.Insets.xy(tokens.SPACE_24, tokens.SPACE_20), gap: tokens.SPACE_16 }, |mut v| {
-        body(mut v)
+    let edge = v.style(ui.Style {
+        bg: .Some(p.edge)
+        radii: .Some(ui.CornerRadii.new(12.0, 0.0, 0.0, 0.0))
+    })
+    let st = v.style(ui.Style {
+        bg: .Some(p.pane)
+        radii: .Some(ui.CornerRadii.new(11.0, 0.0, 0.0, 0.0))
+    })
+    v.col("panel-edge", ui.Box { style: edge, w: .Fill, h: .Fill, pad: ui.Insets { left: 1.0, top: 1.0, right: 0.0, bottom: 0.0 } }, |mut v| {
+        v.col("content", ui.Box { style: st, w: .Fill, h: .Fill, pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 20.0 }, gap: 16.0 }, |mut v| {
+            body(mut v)
+        })
     })
 }
 
 fn crumb_parent(mut v: ui.View<Msg>, label: str, th: ui.tokens.Theme, msg: Msg) {
     let p = pal(th)
     let st = v.style(ui.Style {
-        font: bar_title_font()
+        font: crumb_font()
         bg: .Some(ui.Color.clear())
-        hover_bg: .Some(p.accent)
+        hover_bg: .Some(p.row_hover)
         color: .Some(p.muted_foreground)
-        hover_color: .Some(p.accent_foreground)
+        hover_color: .Some(p.foreground)
         radius: tokens.RADIUS_RADIUS_SM
         pad: ui.Insets.xy(tokens.SPACE_4, 0.0)
     })
@@ -76,15 +111,15 @@ fn crumb_trail(mut v: ui.View<Msg>, title: str, th: ui.tokens.Theme, parent_msg:
     v.row("crumbs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
         crumb_parent(mut v, "Réglages", th, parent_msg)
         icon_line(mut v, "sep", "chevron.right", 14.0, p.muted_foreground)
-        text_line(mut v, "current", title, bar_title_font(), p.foreground)
+        text_line(mut v, "current", title, title_font(), p.foreground)
     })
 }
 
 fn page_bar<Msg: std.Clone>(mut v: ui.View<Msg>, title: str, th: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
     let p = pal(th)
-    v.row("bar", ui.Box { w: .Fill, min_h: 36.0, align: .Center, justify: .SpaceBetween, gap: tokens.SPACE_12 }, |mut v| {
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .SpaceBetween, gap: tokens.SPACE_12, pad: ui.Insets.xy(12.0, 0.0) }, |mut v| {
         v.row("crumbs", ui.Box { w: .Hug, h: .Hug, align: .Center }, |mut v| {
-            text_line(mut v, "t", title, bar_title_font(), p.foreground)
+            text_line(mut v, "t", title, title_font(), p.foreground)
         })
         v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: tokens.SPACE_8 }, |mut v| {
             body(mut v)
@@ -93,7 +128,7 @@ fn page_bar<Msg: std.Clone>(mut v: ui.View<Msg>, title: str, th: ui.tokens.Theme
 }
 
 fn crumb_bar(mut v: ui.View<Msg>, title: str, th: ui.tokens.Theme, body: |mut ui.View<Msg>| -> ()) {
-    v.row("bar", ui.Box { w: .Fill, min_h: 36.0, align: .Center, justify: .SpaceBetween, gap: tokens.SPACE_12 }, |mut v| {
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .SpaceBetween, gap: tokens.SPACE_12, pad: ui.Insets.xy(12.0, 0.0) }, |mut v| {
         crumb_trail(mut v, title, th, action_msg("nav:settings"))
         v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: tokens.SPACE_8 }, |mut v| {
             body(mut v)
@@ -104,43 +139,36 @@ fn crumb_bar(mut v: ui.View<Msg>, title: str, th: ui.tokens.Theme, body: |mut ui
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) needs { std.sys.Clock } {
     let th = theme_of(s.dark)
     let p = pal(th)
-    let root_st = v.style(ui.Style { bg: .Some(p.background) })
+    let root_st = v.style(ui.Style { bg: .Some(p.chrome) })
     if s.dict_phase == 1u64 {
         v.key(.Escape, ui.Mods {}, Msg.Action { name: "dict:cancel" })
     }
     v.stack("root-layer", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
-        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
-            let title_label = if s.screen is Screen.Onboarding { "Bienvenue" } else { "Plume" }
-            v.col("titlebar", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }, |mut v| {
-                text_line(mut v, "title", title_label, ui.Font.sized(tokens.TYPE_CONTROL_SM_SIZE, ui.FACE_SEMIBOLD), p.foreground)
+        if s.screen is Screen.Onboarding {
+            v.col("onboarding-page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                draw_onboarding(s, mut v, th)
             })
-            list_divider(mut v, "title-div", th)
-            v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
-                if s.screen is Screen.Onboarding {
-                    draw_onboarding(s, mut v, th)
-                } else {
-                    v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
-                        draw_sidebar(s, mut v, th)
-                        draw_main_background(mut v, th, |mut v| {
-                            match s.screen {
-                                .Meetings => draw_meetings(s, mut v, th)
-                                .MeetingDetail => draw_meeting_detail(s, mut v, th)
-                                .Dictations => draw_dictations(s, mut v, th)
-                                .Settings => draw_settings_home(s, mut v, th)
-                                .SettingsAudio => draw_settings_audio(s, mut v, th)
-                                .SettingsText => draw_settings_text(s, mut v, th)
-                                .SettingsDictation => draw_settings_dictation(s, mut v, th)
-                                .SettingsMeetings => draw_settings_meetings(s, mut v, th)
-                                .SettingsExport => draw_settings_export(s, mut v, th)
-                                .SettingsApp => draw_settings_app(s, mut v, th)
-                                .Permissions => draw_permissions(s, mut v, th)
-                                .Onboarding => {}
-                            }
-                        })
-                    })
-                }
+        } else {
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                draw_sidebar(s, mut v, th)
+                draw_main_background(mut v, th, |mut v| {
+                    match s.screen {
+                        .Meetings => draw_meetings(s, mut v, th)
+                        .MeetingDetail => draw_meeting_detail(s, mut v, th)
+                        .Dictations => draw_dictations(s, mut v, th)
+                        .Settings => draw_settings_home(s, mut v, th)
+                        .SettingsAudio => draw_settings_audio(s, mut v, th)
+                        .SettingsText => draw_settings_text(s, mut v, th)
+                        .SettingsDictation => draw_settings_dictation(s, mut v, th)
+                        .SettingsMeetings => draw_settings_meetings(s, mut v, th)
+                        .SettingsExport => draw_settings_export(s, mut v, th)
+                        .SettingsApp => draw_settings_app(s, mut v, th)
+                        .Permissions => draw_permissions(s, mut v, th)
+                        .Onboarding => {}
+                    }
+                })
             })
-        })
+        }
         if !s.confirm_kind.is_empty() {
             draw_confirm(s, mut v, th)
         }
@@ -715,10 +743,7 @@ fn settings_row(s: AppState, mut v: ui.View<Msg>, key: str, symbol: str, title: 
 }
 
 fn draw_settings_home(s: AppState, mut v: ui.View<Msg>, th: ui.tokens.Theme) {
-    let p = pal(th)
-    v.row("bar", ui.Box { w: .Fill, min_h: 36.0, align: .Center }, |mut v| {
-        text_line(mut v, "t", "Réglages", bar_title_font(), p.foreground)
-    })
+    page_bar(mut v, "Réglages", th, |_v| {})
     v.scroll("settings-scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         list_group(mut v, "grp", th, |mut v| {
             settings_row(s, mut v, "row-audio", "waveform", "Serveur audio", "Dictées, réunions et imports", "audio", th, "audio")

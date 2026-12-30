@@ -69,6 +69,14 @@ fn shell_plume(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.every("tick", std.time.millis(80i64), Msg.Tick)
 }
 
+pub fn apply_native_chrome(dark: bool) needs { Native } {
+    if dark {
+        native_set_chrome(tokens.dark_chrome_packed(), tokens.dark_outline_packed(), true)
+    } else {
+        native_set_chrome(tokens.light_chrome_packed(), tokens.light_outline_packed(), false)
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
     provide { ui.WindowHost, Native } {
@@ -95,6 +103,7 @@ pub fn main() -> u8 {
             )
             if !opened && r.is_open(ui.app.MAIN) {
                 native_pin_main_window(1040i32, 660i32)
+                apply_native_chrome(st.dark)
                 opened = true
             }
         }

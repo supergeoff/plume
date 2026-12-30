@@ -396,6 +396,7 @@ fn on_tick(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.s
         if dark != s.dark {
             s.dark = dark
             native_sync_icon()
+            apply_native_chrome(dark)
         }
     }
 
