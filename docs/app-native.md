@@ -172,3 +172,7 @@ affiche l'état avec `native_accessibility_trusted()` et déclenche la demande s
   fermer proprement.
 - L'ouverture des réglages système et l'activation peuvent être visibles ; elles passent par le
   fil principal et ne bloquent pas l'appelant.
+
+## Licence
+
+Les portions adaptées de hex sont couvertes par `THIRD_PARTY_NOTICES.md` (licence MIT, copyright 2026 Christopher Langton).
