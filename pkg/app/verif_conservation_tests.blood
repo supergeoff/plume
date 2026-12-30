@@ -1,0 +1,700 @@
+/// Modèle n° 3 : conservation et suppression.
+///
+/// Le modèle suit un seul enregistrement, réunion ou dictée, de sa capture à son effacement : ce qui
+/// reste sur le disque, ce qui reste en base et le micro. Comme les modèles précédents, il existe en
+/// deux versions : le comportement voulu, prouvé, et le code actuel (`CON_CODE`), comparé au vrai
+/// `AppState`.
+///
+/// Laissés de côté : les essais après une panne, l'essai en double au redémarrage et le découpage en
+/// parties (modèle n° 2), l'arrêt demandé avant que le micro soit ouvert (modèle n° 1), l'import, une
+/// dictée relancée alors qu'une réponse est en route. L'âge se réduit à « récent » ou « délai passé ».
+namespace app
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum ConEtape { Absent, Enregistre, ATranscrire, Transcrite, Echouee, Annulee }
+
+/// La session du helper : `Demarre` et `Arrete` attendent sa réponse.
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum ConMicro { Ferme, Demarre, Ouvert, Arrete }
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum ConRoute { Rien, Fraiche, Perimee }
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct ConEtat {
+    priv etape: ConEtape
+    priv supprime: bool
+    priv micro: ConMicro
+    /// Un fichier audio est sur le disque.
+    priv audio: bool
+    /// Du texte est en base.
+    priv texte: bool
+    /// Le délai de conservation est passé.
+    priv vieux: bool
+    /// L'annulation est demandée, le micro n'est pas encore fermé.
+    priv annule: bool
+    priv essai: bool
+    /// Un autre essai, propre aux dictées : finir le nettoyage d'un texte déjà reçu.
+    priv finition: bool
+    priv route: ConRoute
+    // Ce que le ménage a fait de travers, gardé en mémoire.
+    priv perte: bool
+    priv texte_perdu: bool
+    priv trop_tot: bool
+    priv oubli: bool
+}
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum ConAct {
+    Demarrer, MicroOk, MicroRefus, Arreter, Annuler, ArretOk, Essai, Finition, Texte, Refus
+    Retranscrire, Supprimer, Redemarre, Vieillir, Menage
+}
+
+@derive(Copy)
+priv struct ConDefauts {
+    /// Supprimer pendant l'enregistrement n'arrête pas le micro.
+    priv suppression_sans_arret: bool = false
+    /// Une réponse arrivée après la suppression est rangée.
+    priv reponse_apres_suppression: bool = false
+    /// Le ménage ignore l'audio des dictées annulées.
+    priv annulee_gardee: bool = false
+    /// L'essai déjà programmé d'une dictée survit à une relance, un refus ou une suppression.
+    priv essai_oublie: bool = false
+    // Défauts des modèles n° 1 et n° 2, sans effet sur les règles d'ici, nécessaires à la comparaison.
+    priv annulation_oubliee: bool = false
+    priv reponse_perimee: bool = false
+    // Fautes inventées.
+    priv menage_aveugle: bool = false
+    priv menage_du_texte: bool = false
+    priv menage_sans_delai: bool = false
+    priv suppression_garde_audio: bool = false
+    priv suppression_garde_texte: bool = false
+}
+
+priv const CON_CODE: ConDefauts = ConDefauts { suppression_sans_arret: true, reponse_apres_suppression: true, annulee_gardee: true, essai_oublie: true, annulation_oubliee: true, reponse_perimee: true }
+
+@derive(Copy)
+priv struct ConModele { priv dictee: bool, priv regles: bool = true, priv defauts: ConDefauts = ConDefauts {} }
+
+priv const CON_DEBUT: ConEtat = ConEtat {
+    etape: .Absent, supprime: false, micro: .Ferme, audio: false, texte: false, vieux: false, annule: false, essai: false, finition: false, route: .Rien
+    perte: false, texte_perdu: false, trop_tot: false, oubli: false
+}
+
+priv fn con_pas(m: ConModele, s: ConEtat, a: ConAct) -> Option<ConEtat> {
+    let f = m.defauts
+    let vit = !(s.etape is .Absent) && !s.supprime
+    let n = s
+    match a {
+        .Demarrer => {
+            if !(s.etape is .Absent) || s.supprime { return .None }
+            n.etape = .Enregistre
+            n.micro = .Demarre
+        }
+        .MicroOk => {
+            if !(s.micro is .Demarre) { return .None }
+            n.micro = .Ouvert
+            n.audio = true
+        }
+        .MicroRefus => {
+            if !(s.micro is .Demarre) { return .None }
+            n.micro = .Ferme
+            if vit { n.etape = .Echouee }
+        }
+        .Arreter => {
+            if !(s.micro is .Ouvert) { return .None }
+            n.micro = .Arrete
+        }
+        .Annuler => {
+            if !m.dictee || !(s.micro is .Ouvert) || !vit { return .None }
+            n.micro = .Arrete
+            n.annule = true
+        }
+        .ArretOk => {
+            if !(s.micro is .Arrete) { return .None }
+            n.micro = .Ferme
+            n.annule = false
+            if !vit {
+                // Le helper a pu recréer le dossier : il est effacé une fois le micro fermé.
+                if !f.suppression_sans_arret { n.audio = false; return .Some(n) }
+                if !m.dictee { n.essai = true }
+                return .Some(n)
+            }
+            if s.annule { n.etape = .Annulee; return .Some(n) }
+            n.etape = .ATranscrire
+            if m.dictee { n.route = .Fraiche } else { n.essai = true }
+        }
+        .Essai => {
+            if !s.essai || !(s.route is .Rien) { return .None }
+            if m.dictee && f.essai_oublie {
+                // L'envoi part quel que soit l'état de la dictée.
+                n.essai = false
+                if vit { if s.audio { n.route = .Fraiche; n.etape = .ATranscrire } else { n.etape = .Echouee } }
+                return .Some(n)
+            }
+            n.essai = false
+            if vit && s.etape is .ATranscrire { n.route = .Fraiche }
+        }
+        .Finition => {
+            if !s.finition || !(s.route is .Rien) { return .None }
+            n.finition = false
+            if vit && s.texte { n.etape = .Transcrite }
+        }
+        .Texte | .Refus => {
+            if s.route is .Rien { return .None }
+            n.route = .Rien
+            if !vit {
+                if f.reponse_apres_suppression && !m.dictee {
+                    if a is .Texte { n.texte = true; n.essai = true } else { n.essai = false }
+                }
+                return .Some(n)
+            }
+            if s.route is .Perimee && !f.reponse_perimee { return .Some(n) }
+            if a is .Texte { n.etape = .Transcrite; n.texte = true } else { n.etape = .Echouee; if !(m.dictee && f.essai_oublie) { n.essai = false } }
+        }
+        .Retranscrire => {
+            if !vit || !s.audio || !(s.micro is .Ferme) || (m.dictee && !(s.route is .Rien)) { return .None }
+            n.etape = .ATranscrire
+            n.texte = false
+            if m.dictee { n.route = .Fraiche; if !f.essai_oublie { n.essai = false } } else { n.essai = true; if !(s.route is .Rien) { n.route = .Perimee } }
+        }
+        .Supprimer => {
+            if !vit { return .None }
+            n.supprime = true
+            n.etape = .Absent
+            n.annule = false
+            if !f.suppression_garde_audio { n.audio = false }
+            if !f.suppression_garde_texte { n.texte = false }
+            if !m.dictee || !f.essai_oublie { n.essai = false }
+            if !(s.route is .Rien) { n.route = .Perimee }
+            if !f.suppression_sans_arret && (s.micro is .Demarre | .Ouvert) { n.micro = .Arrete }
+        }
+        .Redemarre => {
+            // Le helper s'arrête avec Plume : les réponses en route sont perdues.
+            n.micro = .Ferme
+            n.route = .Rien
+            n.annule = false
+            if s.supprime && !f.suppression_sans_arret { n.audio = false }
+            if !vit { return .Some(n) }
+            if s.etape is .Enregistre {
+                if !m.dictee { n.etape = .Echouee
+                } else if !s.audio || (s.annule && !f.annulation_oubliee) { n.etape = .Annulee
+                } else { n.etape = .ATranscrire; n.essai = true }
+            } else if s.etape is .ATranscrire { if s.texte { n.finition = true } else { n.essai = true } }
+        }
+        .Vieillir => {
+            if !vit || s.vieux { return .None }
+            n.vieux = true
+        }
+        .Menage => {
+            if !vit { return .None }
+            let fini = s.etape is .Transcrite || (m.dictee && s.texte) || (s.etape is .Annulee && !f.annulee_gardee)
+            if (fini || f.menage_aveugle) && (s.vieux || f.menage_sans_delai) {
+                n.audio = false
+                if f.menage_du_texte { n.texte = false }
+            }
+            return .Some(con_juger(s, n))
+        }
+    }
+    .Some(n)
+}
+
+/// Retient ce que le ménage vient de faire de travers, en comparant l'avant et l'après.
+priv fn con_juger(avant: ConEtat, apres: ConEtat) -> ConEtat {
+    let n = apres
+    let efface = avant.audio && !apres.audio
+    let fini = avant.texte || avant.etape is .Annulee
+    if efface && !fini { n.perte = true }
+    if efface && !avant.vieux { n.trop_tot = true }
+    if avant.texte && !apres.texte { n.texte_perdu = true }
+    if apres.audio && avant.vieux && fini { n.oubli = true }
+    n
+}
+
+priv fn con_casse(regle: str, quoi: str) -> verify.FailureId { verify.FailureId.invariant(regle, verify.FailureKind.Custom(quoi.clone())) }
+
+impl verify.Model<ConEtat, ConAct> for ConModele {
+    fn init(_m: Self, mut inits: Vec<ConEtat>) { inits.push(CON_DEBUT) }
+    fn actions(m: Self, s: ConEtat, mut out: Vec<ConAct>) {
+        let toutes: [ConAct; 15] = [
+            .Demarrer, .MicroOk, .MicroRefus, .Arreter, .Annuler, .ArretOk, .Essai, .Finition, .Texte, .Refus
+            .Retranscrire, .Supprimer, .Redemarre, .Vieillir, .Menage
+        ]
+        for i in 0..15 { if con_pas(m, s, toutes[i]) is .Some(_) { out.push(toutes[i]) } }
+    }
+    fn step(m: Self, s: ConEtat, a: ConAct) -> Option<ConEtat> { con_pas(m, s, a) }
+    fn check(m: Self, s: ConEtat, mut broken: Vec<verify.FailureId>) {
+        if !m.regles { return }
+        if s.perte { broken.push(con_casse("3.1", "audio non transcrit effacé par le ménage")) }
+        if s.texte_perdu { broken.push(con_casse("3.2", "texte effacé par le ménage")) }
+        if s.trop_tot { broken.push(con_casse("3.2", "audio effacé avant le délai")) }
+        if s.oubli { broken.push(con_casse("3.5", "audio gardé après le délai")) }
+        if !s.supprime { return }
+        if s.texte { broken.push(con_casse("3.3", "texte après la suppression")) }
+        if s.audio && s.micro is .Ferme { broken.push(con_casse("3.3", "audio après la suppression")) }
+        if s.micro is .Demarre | .Ouvert { broken.push(con_casse("3.3", "micro ouvert après la suppression")) }
+    }
+}
+
+impl verify.Named<ConAct> for ConModele {
+    fn action_name(_m: Self, a: ConAct) -> str { "${a}" }
+}
+
+priv fn con_spec(m: ConModele) -> verify.Spec<ConModele, ConEtat, ConAct, verify.Exact<ConModele, ConEtat>> { verify.spec<ConModele, ConEtat, ConAct>(m) }
+
+test "modele conservation : le comportement voulu respecte les regles" {
+    provide { std.sys.Host } {
+        for dictee in [false, true] {
+            let trouve = con_spec(ConModele { dictee }).try_explore(.{ name: "conservation" })
+            std.sys.Stdio.eprintln("modele 3, dictée=${dictee} : ${trouve.space.states_len()} états, ${trouve.space.generated_edges()} transitions")
+            trouve.verdict.assert_proved()
+            let vu = verify.ReachTracker.new()
+            for i in 0..trouve.space.states_len() {
+                if trouve.space.get_cloned(i) is .Some(s) {
+                    vu.sometimes("vieux et pas encore transcrit, audio gardé", s.vieux && s.audio && s.etape is .ATranscrire)
+                    vu.sometimes("échec ancien, audio gardé", s.vieux && s.audio && s.etape is .Echouee)
+                    vu.sometimes("transcrit, audio effacé, texte gardé", s.etape is .Transcrite && !s.audio && s.texte)
+                    vu.sometimes("supprimé pendant l'enregistrement", s.supprime && s.micro is .Arrete)
+                    vu.sometimes("supprimé avec une réponse en route", s.supprime && s.route is .Perimee)
+                    if dictee { vu.sometimes("dictée annulée avec son audio", s.etape is .Annulee && s.audio) }
+                }
+            }
+            vu.assert_all()
+        }
+    }
+}
+
+priv fn con_mutant(nom: str, dictee: bool, f: ConDefauts, regle: str, quoi: str) -> verify.BreakVerdict {
+    let preuve = con_spec(ConModele { dictee, defauts: f }).try_explore(.{ name: "conservation" }).verdict
+    verify.breaks(nom, preuve, op: .Some(regle.clone()), kind: .Some(verify.FailureKind.Custom(quoi.clone())))
+}
+
+test "modele conservation : retrouve seul chaque defaut du code" {
+    let d = ConDefauts {}
+    verify.assert_all_break([
+        con_mutant("suppression sans arrêt, réunion", false, ConDefauts { suppression_sans_arret: true, ..d }, "3.3", "micro ouvert après la suppression")
+        con_mutant("suppression sans arrêt, dictée", true, ConDefauts { suppression_sans_arret: true, ..d }, "3.3", "micro ouvert après la suppression")
+        con_mutant("réponse après suppression", false, ConDefauts { reponse_apres_suppression: true, ..d }, "3.3", "texte après la suppression")
+        con_mutant("dictée annulée gardée", true, ConDefauts { annulee_gardee: true, ..d }, "3.5", "audio gardé après le délai")
+    ])
+}
+
+test "modele conservation : attrape les fautes inventees" {
+    let d = ConDefauts {}
+    for dictee in [false, true] {
+        verify.assert_all_break([
+            con_mutant("ménage aveugle", dictee, ConDefauts { menage_aveugle: true, ..d }, "3.1", "audio non transcrit effacé par le ménage")
+            con_mutant("ménage du texte", dictee, ConDefauts { menage_du_texte: true, ..d }, "3.2", "texte effacé par le ménage")
+            con_mutant("ménage sans délai", dictee, ConDefauts { menage_sans_delai: true, ..d }, "3.2", "audio effacé avant le délai")
+            con_mutant("audio gardé", dictee, ConDefauts { suppression_garde_audio: true, ..d }, "3.3", "audio après la suppression")
+            con_mutant("texte gardé", dictee, ConDefauts { suppression_garde_texte: true, ..d }, "3.3", "texte après la suppression")
+        ])
+    }
+}
+
+test "modele conservation : le code actuel casse exactement ces regles" {
+    for dictee in [false, true] {
+        let e = con_spec(ConModele { dictee, regles: false, defauts: CON_CODE }).try_explore(.{ name: "conservation" })
+        e.verdict.assert_proved()
+        let vues: Vec<str> = []
+        for i in 0..e.space.states_len() {
+            if e.space.get_cloned(i) is .Some(s) {
+                let casse: Vec<verify.FailureId> = []
+                verify.Model.check(ConModele { dictee }, s, mut casse)
+                for id in casse { let k = id.text(); if !vues.contains(k) { vues.push(k) } }
+            }
+        }
+        vues.sort()
+        if dictee {
+            assert vues == ["3.3 custom:audio après la suppression", "3.3 custom:micro ouvert après la suppression", "3.5 custom:audio gardé après le délai"]
+        } else {
+            assert vues == ["3.3 custom:audio après la suppression", "3.3 custom:micro ouvert après la suppression", "3.3 custom:texte après la suppression"]
+        }
+    }
+}
+
+// --- Lien avec le vrai code ---
+
+/// Le vrai `AppState` sur une base et des dossiers temporaires. Le test joue le rôle du helper : il
+/// écrit le fichier audio quand le micro s'ouvre, en recréant le dossier comme `plume-native`.
+priv struct ConReel {
+    priv racine: str
+    priv dictee: bool
+    priv app: AppState
+    priv id: u64
+    priv ouvert: bool
+    priv supprime: bool
+    priv vieux: bool
+    priv annule: bool
+    priv tour: u64
+    /// Le tour où la requête `demande` est partie.
+    priv demande: u64
+    priv demande_tour: u64
+    priv juge: ConEtat
+}
+
+priv fn con_reel(racine: str, dictee: bool) -> ConReel {
+    ConReel { racine: racine.clone(), dictee, app: AppState {}, id: 0u64, ouvert: false, supprime: false, vieux: false, annule: false, tour: 0u64, demande: 0u64, demande_tour: 0u64, juge: CON_DEBUT }
+}
+
+priv fn con_dossier(r: ConReel) -> str { if r.dictee { dictation_audio_dir(r.app.data_dir, 1u64) } else { meeting_audio_dir(r.app.data_dir, 1u64) } }
+
+/// Des voisins que ni le ménage ni la suppression ne doivent toucher.
+priv fn con_voisins(r: ConReel) -> Vec<str> {
+    let d = r.racine
+    [std.path.join(d, "audio/reunion-99/mic.pcm"), std.path.join(d, "audio-copie/mic.pcm"), std.path.join(d, "export/note.md")]
+}
+
+priv fn con_lancer(mut r: ConReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let helper = if r.app.helper != 0u64 { r.app.helper } else { test_echo_helper() }
+    if r.app.detector_raw != 0u64 { let _ = std.hot.try_box_take<core.Detector>(r.app.detector_raw) }
+    let s = AppState { data_dir: r.racine.clone(), db: std.path.join(r.racine, "plume.db"), helper: helper }
+    s.settings.audio_url = "https://a.example/v1"
+    s.settings.cleanup_enabled = false
+    s.settings.summarize_auto = false
+    s.settings.output_mode = 2u64
+    s.settings.retention_days = 30u64
+    initialize_runtime(mut s)
+    r.app = s
+    r.ouvert = false
+    // Les numéros de requête repartent de zéro.
+    r.demande = 0u64
+    r.annule = false
+}
+
+priv fn con_zero(mut r: ConReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let _ = store_init(std.path.join(r.racine, "plume.db"))
+    let son = app_con_son()
+    for v in con_voisins(r) { act_make_dirs(act_dir_name(v)); let _ = act_write_bytes(v, son.view_of()) }
+    con_lancer(mut r)
+}
+
+priv fn app_con_son() -> Vec<u8> {
+    let son = Vec.new<u8>()
+    for _ in 0..320u64 { son.push(0u8) }
+    son
+}
+
+priv fn con_attente(r: ConReel, kind: str) -> u64 {
+    for p in r.app.pending { if p.kind == kind && p.ref_id == 1u64 { return p.id } }
+    0u64
+}
+
+/// La demande au serveur en route, s'il y en a une.
+priv fn con_demande(r: ConReel) -> u64 { con_attente(r, if r.dictee { "dict_transcribe" } else { "meeting_poll" }) }
+
+priv fn con_noter(mut r: ConReel) -> ConEtat needs { std.sys.Fs, Native } {
+    let _ = helper_poll(r.app.helper)
+    let s = r.app
+    let vu = ConEtat { supprime: r.supprime, vieux: r.vieux && !r.supprime || r.juge.vieux, annule: r.annule, perte: r.juge.perte, texte_perdu: r.juge.texte_perdu, trop_tot: r.juge.trop_tot, oubli: r.juge.oubli, ..CON_DEBUT }
+    vu.audio = act_exists(session_file(con_dossier(r), "mic.pcm"))
+    if r.dictee {
+        if get_dictation(s.db, 1u64) is .Some(d) {
+            vu.texte = !d.raw_text.is_empty()
+            vu.etape = if d.status == "recording" { .Enregistre } else if d.is_cancelled { .Annulee } else if d.status == "failed" { .Echouee } else if d.status == "done" { .Transcrite } else { .ATranscrire }
+        }
+    } else {
+        vu.texte = list_segments(s.db, 1u64, 1u64).len() > 0u64
+        if get_meeting(s.db, 1u64) is .Some(m) {
+            vu.etape = if !m.halted.is_empty() { .Echouee } else if m.status == "recording" { .Enregistre } else if m.transcribed { .Transcrite } else { .ATranscrire }
+        }
+    }
+    let debut = con_attente(r, if r.dictee { "dict_start" } else { "meet_start" })
+    let fin = if r.dictee { con_attente(r, "dict_stop") + con_attente(r, "dict_stop_cancel") } else { con_attente(r, "meet_stop") }
+    vu.micro = if debut != 0u64 { .Demarre } else if fin != 0u64 { .Arrete } else if r.ouvert { .Ouvert } else { .Ferme }
+    for e in s.retries {
+        if e.id != 1u64 || is_dict_retry_kind(e.kind) != r.dictee { continue }
+        if e.kind == "dict_clean_resume" { vu.finition = true } else { vu.essai = true }
+    }
+    let q = con_demande(r)
+    if q != 0u64 {
+        if q != r.demande { r.demande = q; r.demande_tour = r.tour }
+        vu.route = if r.demande_tour == r.tour { .Fraiche } else { .Perimee }
+    }
+    // Un voisin effacé ne doit jamais ressembler à un état du modèle.
+    for v in con_voisins(r) { if !act_exists(v) { vu.perte = true; vu.texte_perdu = true; vu.oubli = true } }
+    vu
+}
+
+priv fn con_repondre(mut r: ConReel, id: u64, suite: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    if id == 0u64 { return false }
+    process_helper_line(mut r.app, "{\"id\":${id},\"ok\":${suite}}")
+    true
+}
+
+/// Fait partir les essais de l'enregistrement. Un seul doit rester : le doublon du redémarrage est
+/// étudié par le modèle n° 2.
+priv fn con_essai(mut r: ConReel, finition: bool) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    let vu = false
+    for i in 0..r.app.retries.len() {
+        let e = r.app.retries[i]
+        let voulu = e.id == 1u64 && is_dict_retry_kind(e.kind) == r.dictee && finition == (e.kind == "dict_clean_resume")
+        if voulu { vu = true }
+        r.app.retries[i].at_ms = if voulu { 1u64 } else { 9000000000000u64 }
+    }
+    process_retries(mut r.app, now_ms())
+    vu
+}
+
+priv fn con_jouer(mut r: ConReel, a: ConAct) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let cmds = ui.Cmds.new<Msg>()
+    match a {
+        .Demarrer => { handle_action(mut r.app, if r.dictee { "dict:toggle" } else { "meeting:toggle" }, mut cmds); true }
+        .Arreter => { handle_action(mut r.app, if r.dictee { "dict:toggle" } else { "meeting:toggle" }, mut cmds); true }
+        .Annuler => { handle_action(mut r.app, "dict:cancel", mut cmds); r.annule = true; true }
+        .MicroOk => {
+            act_make_dirs(con_dossier(r))
+            let _ = act_write_bytes(session_file(con_dossier(r), "mic.pcm"), app_con_son().view_of())
+            r.ouvert = true
+            con_repondre(mut r, con_attente(r, if r.dictee { "dict_start" } else { "meet_start" }), "true")
+        }
+        .MicroRefus => con_repondre(mut r, con_attente(r, if r.dictee { "dict_start" } else { "meet_start" }), "false,\"error\":\"refus\"")
+        .ArretOk => {
+            r.ouvert = false
+            r.annule = false
+            let id = if !r.dictee { con_attente(r, "meet_stop") } else if con_attente(r, "dict_stop") != 0u64 { con_attente(r, "dict_stop") } else { con_attente(r, "dict_stop_cancel") }
+            con_repondre(mut r, id, "true,\"elapsed_ms\":100,\"mic_bytes\":320")
+        }
+        .Essai => {
+            if !con_essai(mut r, false) { return false }
+            // L'envoi d'une réunion crée une tâche, puis le suivi part : une seule action ici.
+            let envoi = con_attente(r, "meeting_send")
+            if envoi == 0u64 { return true }
+            let _ = con_repondre(mut r, envoi, "true,\"status\":200,\"body\":${jstr("{\"id\":\"t${r.tour}\",\"status\":\"queued\"}")}")
+            con_essai(mut r, false)
+        }
+        .Finition => con_essai(mut r, true)
+        .Texte => {
+            let corps = if r.dictee { "{\"text\":\"bonjour\"}" } else { "{\"id\":\"t\",\"status\":\"completed\",\"output\":{\"segments\":[{\"start\":0,\"end\":1,\"speaker\":\"A\",\"text\":\"bonjour\"}]}}" }
+            con_repondre(mut r, con_demande(r), "true,\"status\":200,\"body\":${jstr(corps)}")
+        }
+        .Refus => con_repondre(mut r, con_demande(r), "true,\"status\":401,\"body\":\"\"")
+        .Retranscrire => {
+            r.tour += 1u64
+            handle_action(mut r.app, if r.dictee { "dictation:retranscribe:1" } else { "meeting:retranscribe:1" }, mut cmds)
+            true
+        }
+        .Supprimer => {
+            handle_action(mut r.app, if r.dictee { "dictation:ask-delete:1" } else { "meeting:ask-delete:1" }, mut cmds)
+            if r.app.confirm_id != 1u64 { return false }
+            confirm_delete(mut r.app)
+            r.tour += 1u64
+            r.supprime = true
+            r.annule = false
+            r.juge.vieux = r.vieux
+            true
+        }
+        .Redemarre => {
+            con_lancer(mut r)
+            let suivi = false
+            for e in r.app.retries { if e.kind == "meeting_send" || e.kind == "meeting_poll" { suivi = true } }
+            if suivi { drop_retry(mut r.app, "meeting_resume", 1u64, 0u64) }
+            true
+        }
+        .Vieillir => {
+            r.vieux = true
+            let date = now_ms() / 1000u64 - 31u64 * 86400u64
+            if get_dictation(r.app.db, 1u64) is .Some(d) { let _ = update_dictation(r.app.db, Dictation { created_at: date, ..d }) }
+            if get_meeting(r.app.db, 1u64) is .Some(m) { let _ = update_meeting(r.app.db, Meeting { created_at: date, ..m }) }
+            reload_dictations(mut r.app)
+            reload_meetings(mut r.app)
+            true
+        }
+        .Menage => {
+            let avant = con_noter(mut r)
+            purge_audio(mut r.app, now_ms() / 1000u64)
+            let apres = con_noter(mut r)
+            r.juge = ConEtat { vieux: false, ..con_juger(avant, apres) }
+            true
+        }
+    }
+}
+
+/// Le vrai état à un moment : la mémoire de Plume, sa base et les fichiers de l'enregistrement.
+priv struct ConPhoto { priv reel: ConReel, priv base: Vec<u8>, priv son: Vec<u8>, priv partie: Vec<u8>, priv noeud: u64 }
+
+priv fn con_photographier(r: ConReel, noeud: u64) -> ConPhoto needs { std.sys.Fs } {
+    ConPhoto { reel: r.clone(), base: act_read_bytes(r.app.db), son: act_read_bytes(session_file(con_dossier(r), "mic.pcm")), partie: act_read_bytes(session_file(con_dossier(r), "part-1.flac")), noeud }
+}
+
+priv fn con_revenir(mut r: ConReel, p: ConPhoto) needs { std.sys.Fs } {
+    r = p.reel.clone()
+    let _ = act_write_bytes(r.app.db, p.base.view_of())
+    let dir = con_dossier(r)
+    act_remove_tree(dir)
+    if p.son.len() > 0u64 || p.partie.len() > 0u64 { act_make_dirs(dir) }
+    if p.son.len() > 0u64 { let _ = act_write_bytes(session_file(dir, "mic.pcm"), p.son.view_of()) }
+    if p.partie.len() > 0u64 { let _ = act_write_bytes(session_file(dir, "part-1.flac"), p.partie.view_of()) }
+}
+
+impl verify.Sut<ConEtat, ConAct> for VerArbre<ConEtat, ConAct> {
+    fn reset(mut sut: Self) { sut.ici = 0u64 }
+    fn apply(mut sut: Self, a: ConAct) fails { verify.Refused } { if !ver_suivre<ConEtat, ConAct>(mut sut, a) { fail verify.Refused {} } }
+    fn observe(sut: Self) -> ConEtat { sut.noeuds[sut.ici].vu }
+}
+
+/// Compare chaque transition du modèle au vrai code. Les règles sont coupées, sinon l'exploration
+/// s'arrête au premier défaut avant d'avoir tout vu.
+priv fn con_comparer(demande: ConModele, dir: str) -> verify.Proof<ConAct> needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let m = ConModele { regles: false, ..demande }
+    let sp = verify.spec<ConModele, ConEtat, ConAct>(m)
+    let space = sp.try_explore(.{ name: "conservation" }).space
+    let r = con_reel(dir, m.dictee)
+    let plan = ver_plan<ConModele, ConEtat, ConAct>(m)
+    let t = std.time.Timer.start()
+    con_zero(mut r)
+    ver_debut<ConEtat, ConAct>(mut plan, con_noter(mut r))
+    // Chaque état atteint est photographié : une transition se joue depuis la photo de son départ,
+    // sans rejouer tout le chemin.
+    let photos: Vec<ConPhoto> = [con_photographier(r, 0u64)]
+    let n = 0u64
+    while n < plan.a_jouer.len() && plan.ecarts.len() < 6u64 {
+        let dernier = plan.a_jouer[n].actes.len() - 1u64
+        let de = plan.a_jouer[n].de
+        if de >= photos.len() { plan.ecarts.push("chemin ${n} : départ jamais atteint par le vrai code"); break }
+        con_revenir(mut r, photos[de])
+        plan.ici = photos[de].noeud
+        let bon = false
+        if con_jouer(mut r, plan.a_jouer[n].actes[dernier]) {
+            bon = ver_noter<ConEtat, ConAct>(mut plan, n, dernier, con_noter(mut r))
+        } else {
+            plan.ecarts.push("chemin ${n} : le vrai code ne permet pas cette action")
+        }
+        if !bon { std.sys.Stdio.eprintln("écart :${ver_dire<ConModele, ConEtat, ConAct>(m, plan, n)}\n${plan.ecarts[plan.ecarts.len() - 1u64]}") }
+        if plan.a_jouer[n].neuf { photos.push(con_photographier(r, plan.ici)) }
+        n += 1u64
+    }
+    helper_stop(r.app.helper)
+    std.sys.Stdio.eprintln("conservation : ${space.states_len()} états, ${space.generated_edges()} transitions, ${n} parcours réels, ${t.elapsed_ms()} ms")
+    sp.try_conform(space, mut plan.arbre, .{ name: "conservation" })
+}
+
+test "conformite conservation : reunion" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        con_comparer(ConModele { dictee: false, defauts: CON_CODE }, td.path()).assert_proved()
+    }
+}
+
+test "conformite conservation : dictee" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        con_comparer(ConModele { dictee: true, defauts: CON_CODE }, td.path()).assert_proved()
+    }
+}
+
+/// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
+test "conformite conservation controle : la comparaison refuse un modele faux" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let faux = ConModele { dictee: true, defauts: ConDefauts { annulee_gardee: false, ..CON_CODE } }
+        verify.breaks("annulée effacée", con_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
+    }
+}
+
+// --- Règle 3.4 : rien n'est effacé hors du dossier audio ---
+
+/// Résout `.`, `..` et les séparateurs en trop, comme le fait le disque.
+priv fn con_resoudre(chemin: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for bout in chemin.split("/") {
+        if bout.is_empty() || bout == "." { continue }
+        if bout == ".." { let _ = out.pop() ?? "" } else { out.push(bout.clone()) }
+    }
+    out
+}
+
+/// Vrai si le chemin désigne un élément placé dans `/x/audio`, sans être ce dossier lui-même.
+priv fn con_dedans(chemin: str) -> bool {
+    let v = con_resoudre(chemin)
+    v.len() > 2u64 && v[0] == "x" && v[1] == "audio"
+}
+
+test "conservation 3.4 : les dossiers que Plume cree sont acceptes, l'export et la base refuses" {
+    for id in 1..200u64 {
+        assert is_inside_audio_root("/x", dictation_audio_dir("/x", id)) && con_dedans(dictation_audio_dir("/x", id))
+        assert is_inside_audio_root("/x", meeting_audio_dir("/x", id)) && con_dedans(meeting_audio_dir("/x", id))
+    }
+    assert !is_inside_audio_root("/x", "/x/export/note.md")
+    assert !is_inside_audio_root("/x", "/x/plume.db")
+    assert !is_inside_audio_root("/x", "/x")
+}
+
+/// Essaie tous les chemins d'un à trois morceaux sous `/x`. La garde ne doit accepter que ce qui est
+/// vraiment dans le dossier audio.
+test "defaut 3.4 : la garde accepte des dossiers hors du dossier audio" {
+    let bouts = ["audio", "audio-copie", "..", ".", "a"]
+    let fautifs: Vec<str> = []
+    for a in bouts {
+        let p1 = "/x/${a}"
+        if is_inside_audio_root("/x", p1) && !con_dedans(p1) { fautifs.push(p1) }
+        for b in bouts {
+            let p2 = "/x/${a}/${b}"
+            if is_inside_audio_root("/x", p2) && !con_dedans(p2) { fautifs.push(p2) }
+            for c in bouts {
+                let p3 = "/x/${a}/${b}/${c}"
+                if is_inside_audio_root("/x", p3) && !con_dedans(p3) { fautifs.push(p3) }
+            }
+        }
+    }
+    assert fautifs == []
+}
+
+// --- Défauts reproduits sur le vrai code : ces tests échouent tant que le défaut existe ---
+
+/// Joue `chemin` sur le vrai code et rend ce que l'état final casse.
+priv fn con_defaut(dir: str, dictee: bool, chemin: Vec<ConAct>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let r = con_reel(dir, dictee)
+    con_zero(mut r)
+    for a in chemin { let _ = con_jouer(mut r, a) }
+    let vu = con_noter(mut r)
+    helper_stop(r.app.helper)
+    let casse: Vec<verify.FailureId> = []
+    verify.Model.check(ConModele { dictee }, vu, mut casse)
+    let texte = ""
+    for id in casse { texte = "${texte}${id.text()} " }
+    texte
+}
+
+test "defaut 3.3 : supprimer une reunion en cours laisse le micro ouvert" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert con_defaut(td.path(), false, [.Demarrer, .MicroOk, .Supprimer]) == ""
+    }
+}
+
+test "defaut 3.3 : supprimer une dictee en cours laisse le micro ouvert" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert con_defaut(td.path(), true, [.Demarrer, .MicroOk, .Supprimer]) == ""
+    }
+}
+
+test "defaut 3.3 : supprimer une reunion au demarrage laisse son audio" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert con_defaut(td.path(), false, [.Demarrer, .Supprimer, .MicroOk, .Arreter, .ArretOk]) == ""
+    }
+}
+
+test "defaut 3.3 : supprimer une dictee au demarrage laisse son audio" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert con_defaut(td.path(), true, [.Demarrer, .Supprimer, .MicroOk, .Arreter, .ArretOk]) == ""
+    }
+}
+
+test "defaut 3.5 : l'audio d'une dictee annulee n'est jamais efface" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert con_defaut(td.path(), true, [.Demarrer, .MicroOk, .Annuler, .ArretOk, .Vieillir, .Menage]) == ""
+    }
+}
