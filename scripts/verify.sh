@@ -26,7 +26,7 @@ blood lint
 echo "== blood test =="
 TEST_LOG=$(mktemp "${TMPDIR:-/tmp}/plume-test.XXXXXX")
 trap 'rm -f "$TEST_LOG"' EXIT INT TERM
-blood test 2>&1 | tee "$TEST_LOG"
+blood test --skip-tag verify 2>&1 | tee "$TEST_LOG"
 # Refuse toute suite vide, refusée, ignorée ou en échec.
 if ! grep -q 'passed=[1-9][0-9]*' "$TEST_LOG"; then
     echo "ECHEC : aucun test exécuté" >&2

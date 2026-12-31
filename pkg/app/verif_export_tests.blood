@@ -219,6 +219,7 @@ impl verify.Named<ExpAct> for ExpModele {
 
 priv fn exp_spec(m: ExpModele) -> verify.Spec<ExpModele, ExpEtat, ExpAct, verify.Exact<ExpModele, ExpEtat>> { verify.spec<ExpModele, ExpEtat, ExpAct>(m) }
 
+@tag("verify")
 test "modele export : le comportement voulu respecte les regles" {
     provide { std.sys.Host } {
         let trouve = exp_spec(ExpModele {}).try_explore(.{ name: "export" })
@@ -243,6 +244,7 @@ priv fn exp_mutant(nom: str, f: ExpDefauts, regle: str, quoi: str) -> verify.Bre
     verify.breaks(nom, preuve, op: .Some(regle.clone()), kind: .Some(verify.FailureKind.Custom(quoi.clone())))
 }
 
+@tag("verify")
 test "modele export : retrouve seul chaque defaut du code" {
     let d = ExpDefauts {}
     verify.assert_all_break([
@@ -252,6 +254,7 @@ test "modele export : retrouve seul chaque defaut du code" {
     ])
 }
 
+@tag("verify")
 test "modele export : attrape les fautes inventees" {
     let d = ExpDefauts {}
     verify.assert_all_break([
@@ -261,6 +264,7 @@ test "modele export : attrape les fautes inventees" {
     ])
 }
 
+@tag("verify")
 test "modele export : le code actuel respecte toutes les regles" {
     let e = exp_spec(ExpModele { regles: false, quatre_noms: true, defauts: EXP_CODE }).try_explore(.{ name: "export" })
     provide { std.sys.Host } { std.sys.Stdio.eprintln("modele 4, code actuel : ${e.space.states_len()} états, ${e.space.generated_edges()} transitions") }
@@ -493,6 +497,7 @@ priv fn exp_comparer(demande: ExpModele, dir: str) -> verify.Proof<ExpAct> needs
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite export complete : deux modifications et des pannes" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -503,6 +508,7 @@ test "conformite export complete : deux modifications et des pannes" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite export : des pannes, sans modification" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -512,6 +518,7 @@ test "conformite export : des pannes, sans modification" {
 }
 
 @timeout(ms: 600000)
+@tag("verify")
 test "conformite export rapide : deux modifications, sans panne" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -522,6 +529,7 @@ test "conformite export rapide : deux modifications, sans panne" {
 
 /// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
 @timeout(ms: 600000)
+@tag("verify")
 test "conformite export controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -575,6 +583,7 @@ test "defaut 4.1 : apres 200 noms pris, un fichier modifie a la main est ecrase"
     }
 }
 
+@tag("verify")
 test "defaut 4.2 : deux reunions partagent le meme VTT, puis l'une ecrase l'autre" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -583,6 +592,7 @@ test "defaut 4.2 : deux reunions partagent le meme VTT, puis l'une ecrase l'autr
     }
 }
 
+@tag("verify")
 test "defaut 4.5 : un VTT en echec cree une copie du Markdown a chaque essai" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?

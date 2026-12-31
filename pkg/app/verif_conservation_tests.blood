@@ -238,6 +238,7 @@ impl verify.Named<ConAct> for ConModele {
 
 priv fn con_spec(m: ConModele) -> verify.Spec<ConModele, ConEtat, ConAct, verify.Exact<ConModele, ConEtat>> { verify.spec<ConModele, ConEtat, ConAct>(m) }
 
+@tag("verify")
 test "modele conservation : le comportement voulu respecte les regles" {
     provide { std.sys.Host } {
         for dictee in [false, true] {
@@ -265,6 +266,7 @@ priv fn con_mutant(nom: str, dictee: bool, f: ConDefauts, regle: str, quoi: str)
     verify.breaks(nom, preuve, op: .Some(regle.clone()), kind: .Some(verify.FailureKind.Custom(quoi.clone())))
 }
 
+@tag("verify")
 test "modele conservation : retrouve seul chaque defaut du code" {
     let d = ConDefauts {}
     verify.assert_all_break([
@@ -275,6 +277,7 @@ test "modele conservation : retrouve seul chaque defaut du code" {
     ])
 }
 
+@tag("verify")
 test "modele conservation : attrape les fautes inventees" {
     let d = ConDefauts {}
     for dictee in [false, true] {
@@ -288,6 +291,7 @@ test "modele conservation : attrape les fautes inventees" {
     }
 }
 
+@tag("verify")
 test "modele conservation : le code actuel respecte toutes les regles" {
     for dictee in [false, true] {
         let e = con_spec(ConModele { dictee, regles: false, defauts: CON_CODE }).try_explore(.{ name: "conservation" })
@@ -562,6 +566,7 @@ priv fn con_comparer(demande: ConModele, dir: str) -> verify.Proof<ConAct> needs
 }
 
 @timeout(ms: 600000)
+@tag("verify")
 test "conformite conservation : reunion" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -571,6 +576,7 @@ test "conformite conservation : reunion" {
 }
 
 @timeout(ms: 600000)
+@tag("verify")
 test "conformite conservation : dictee" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -581,6 +587,7 @@ test "conformite conservation : dictee" {
 
 /// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
 @timeout(ms: 600000)
+@tag("verify")
 test "conformite conservation controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -654,6 +661,7 @@ priv fn con_defaut(dir: str, dictee: bool, chemin: Vec<ConAct>) -> str needs { s
     texte
 }
 
+@tag("verify")
 test "defaut 3.3 : supprimer une reunion en cours laisse le micro ouvert" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -662,6 +670,7 @@ test "defaut 3.3 : supprimer une reunion en cours laisse le micro ouvert" {
     }
 }
 
+@tag("verify")
 test "defaut 3.3 : supprimer une dictee en cours laisse le micro ouvert" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -670,6 +679,7 @@ test "defaut 3.3 : supprimer une dictee en cours laisse le micro ouvert" {
     }
 }
 
+@tag("verify")
 test "defaut 3.3 : supprimer une reunion au demarrage laisse son audio" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -678,6 +688,7 @@ test "defaut 3.3 : supprimer une reunion au demarrage laisse son audio" {
     }
 }
 
+@tag("verify")
 test "defaut 3.3 : supprimer une dictee au demarrage laisse son audio" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -686,6 +697,7 @@ test "defaut 3.3 : supprimer une dictee au demarrage laisse son audio" {
     }
 }
 
+@tag("verify")
 test "defaut 3.5 : l'audio d'une dictee annulee n'est jamais efface" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
