@@ -589,12 +589,14 @@ fn menu_apply_pick(mut s: AppState, key: str, idx: u64) needs { std.sys.Clock } 
     } else if key == "clean_model" {
         if idx < s.text_models.len() {
             s.settings.clean_model = s.text_models[idx].clone()
+            refresh_text_test(mut s)
             mark_settings_dirty(mut s)
         }
         s.menu_open = ""
     } else if key == "summary_model" {
         if idx < s.text_models.len() {
             s.settings.summary_model = s.text_models[idx].clone()
+            refresh_text_test(mut s)
             mark_settings_dirty(mut s)
         }
         s.menu_open = ""
@@ -870,10 +872,12 @@ fn handle_action(mut s: AppState, name: str, mut cmds: ui.Cmds<Msg>) needs { std
         menu_apply_pick(mut s, "summary_model", idx)
     } else if name.starts_with("model:pick:clean:") {
         s.settings.clean_model = name[17..].clone()
+        refresh_text_test(mut s)
         s.menu_open = ""
         act_save_settings(mut s)
     } else if name.starts_with("model:pick:summary:") {
         s.settings.summary_model = name[19..].clone()
+        refresh_text_test(mut s)
         s.menu_open = ""
         act_save_settings(mut s)
     } else if name.starts_with("setting:mode:") {
@@ -901,6 +905,7 @@ fn handle_action(mut s: AppState, name: str, mut cmds: ui.Cmds<Msg>) needs { std
 fn toggle_setting(mut s: AppState, key: str) needs { std.sys.Clock, std.sys.Fs, Native } {
     if key == "cleanup" {
         s.settings.cleanup_enabled = !s.settings.cleanup_enabled
+        refresh_text_test(mut s)
         act_save_settings(mut s)
     } else if key == "sounds" {
         s.settings.sounds_enabled = !s.settings.sounds_enabled
@@ -1090,9 +1095,11 @@ fn handle_field(mut s: AppState, field: str, value: str) needs { std.sys.Clock, 
         mark_settings_dirty(mut s)
     } else if field == "clean_model" {
         s.settings.clean_model = value.clone()
+        refresh_text_test(mut s)
         mark_settings_dirty(mut s)
     } else if field == "summary_model" {
         s.settings.summary_model = value.clone()
+        refresh_text_test(mut s)
         mark_settings_dirty(mut s)
     } else if field == "clean_prompt" {
         s.settings.clean_prompt = value.clone()
@@ -1232,6 +1239,9 @@ fn start_audio_test(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, std.sys.
             if s.helper != 0u64 {
                 let line = req_http_multipart(rid, "POST", core.transcriptions_url(url), headers.view_of(), core.multipart_boundary(rid), parts.view_of(), 90u64)
                 let _ = helper_send(s.helper, line)
+            } else {
+                s.audio_test_msg = "Module audio arrêté, réessaie dans quelques secondes"
+                s.audio_test_tone = 0u64
             }
         }
         .Err(err) => {
@@ -1285,6 +1295,9 @@ fn start_text_test(mut s: AppState) {
             if s.helper != 0u64 {
                 let line = req_http(rid, "GET", core.models_url(url), headers.view_of(), "", 30u64)
                 let _ = helper_send(s.helper, line)
+            } else {
+                s.text_test_msg = "Module audio arrêté, réessaie dans quelques secondes"
+                s.text_test_tone = 0u64
             }
         }
         .Err(err) => {
@@ -1293,6 +1306,37 @@ fn start_text_test(mut s: AppState) {
             s.text_connected = false
         }
     }
+}
+
+/// Ce que dit le test du serveur de texte sur les modèles choisis (PRD 5 : adresse, clé et modèle).
+fn refresh_text_test(mut s: AppState) {
+    if !s.text_connected { return }
+    let clean = s.settings.clean_model.trim()
+    let summary = s.settings.summary_model.trim()
+    let problem = if s.settings.cleanup_enabled && clean.is_empty() {
+        "Connecté, mais aucun modèle de nettoyage n'est choisi : les dictées restent en texte brut"
+    } else if s.settings.cleanup_enabled && !model_listed(s, clean) {
+        "Connecté, mais le modèle de nettoyage est absent de la liste du serveur"
+    } else if s.settings.summarize_auto && summary.is_empty() {
+        "Connecté, mais aucun modèle de résumé n'est choisi"
+    } else if s.settings.summarize_auto && !model_listed(s, summary) {
+        "Connecté, mais le modèle de résumé est absent de la liste du serveur"
+    } else { "" }
+    s.text_test_tone = if problem.is_empty() { 1u64 } else { 2u64 }
+    s.text_test_msg = if problem.is_empty() { core.test_outcome_label(.Ok) } else { problem }
+}
+
+priv fn model_listed(s: AppState, name: str) -> bool {
+    for m in s.text_models { if m == name { return true } }
+    // Une liste vide ne prouve rien : le nom peut être saisi à la main.
+    s.text_models.is_empty()
+}
+
+/// Dit pourquoi un geste ne fait rien quand le helper est arrêté. Vrai s'il l'est.
+priv fn helper_missing(mut s: AppState) -> bool needs { std.sys.Clock } {
+    if s.helper != 0u64 { return false }
+    set_status(mut s, "Le module audio de Plume redémarre. Réessaie dans quelques secondes.", 2u64)
+    true
 }
 
 fn on_test_text(mut s: AppState, line: str) needs { std.sys.Clock, std.sys.Fs } {
@@ -1306,9 +1350,8 @@ fn on_test_text(mut s: AppState, line: str) needs { std.sys.Clock, std.sys.Fs } 
         return
     }
     s.text_models = core.parse_models_list(body)
-    s.text_test_msg = core.test_outcome_label(.Ok)
-    s.text_test_tone = 1u64
     s.text_connected = true
+    refresh_text_test(mut s)
     nudge_pending(mut s, now_ms())
 }
 
@@ -2501,7 +2544,7 @@ pub fn update_prevent_sleep(mut s: AppState) {
 // --- Dictée ---
 
 fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, Native } {
-    if s.dict_phase == 1u64 || s.dict_phase == 2u64 || s.helper == 0u64 {
+    if s.dict_phase == 1u64 || s.dict_phase == 2u64 || helper_missing(mut s) {
         return
     }
     match core.validate_server_url(s.settings.audio_url.trim()) {
@@ -2907,6 +2950,11 @@ fn pasted_label(s: AppState, id: u64) -> str {
     if s.clean_fault.is_empty() || s.clean_fault_id != id { "Texte collé" } else { "Texte brut collé : ${s.clean_fault}" }
 }
 
+/// Même règle pour une copie.
+fn copied_label(s: AppState, id: u64) -> str {
+    if s.clean_fault.is_empty() || s.clean_fault_id != id { "Texte copié" } else { "Texte brut copié : ${s.clean_fault}" }
+}
+
 fn start_dictation_cleanup(mut s: AppState, id: u64, raw: str, attempt: u64, immediate: bool) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
     match get_dictation(s.db, id) {
         .Some(d) => {
@@ -3145,7 +3193,7 @@ fn request_copy(mut s: AppState, id: u64, text: str, immediate: bool) needs { Na
     if dict_shown(s, id) {
         native_status_set_state(0i32)
     }
-    if s.helper == 0u64 {
+    if helper_missing(mut s) {
         return
     }
     let rid = act_req(mut s, "clip_set", id, if immediate { "pill" } else { "history" })
@@ -3182,13 +3230,14 @@ fn on_clip_set(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs 
     let label = if impossible {
         if s.pending_clip_label.is_empty() { "Collage impossible" } else { s.pending_clip_label.clone() }
     } else {
-        "Texte copié"
+        copied_label(s, pending.ref_id)
     }
     let shown = dict_shown(s, pending.ref_id)
     if shown {
         pill_result(mut s, label, "copied")
+        if label.starts_with("Texte brut") { s.dict_pill_until_ms = now_ms() + 6000u64 }
     }
-    if impossible || !shown {
+    if impossible || !shown || label.starts_with("Texte brut") {
         set_status(mut s, label, 2u64)
     }
 }
@@ -3281,7 +3330,7 @@ fn ask_delete_dictation(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys
 // --- Réunion : enregistrement ---
 
 fn start_meeting(mut s: AppState, app_name: str) needs { std.sys.Clock, std.sys.Fs } {
-    if s.rec_active || s.rec_starting || s.helper == 0u64 {
+    if s.rec_active || s.rec_starting || helper_missing(mut s) {
         return
     }
     match core.validate_server_url(s.settings.audio_url.trim()) {
@@ -4237,6 +4286,9 @@ fn start_summary(mut s: AppState, id: u64, manual: bool) -> bool needs { std.sys
             let upd = Meeting { summary_error: "Adresse du serveur de texte manquante ou invalide.", summary_pending: false, ..m }
             let _ = update_meeting(s.db, upd)
             reload_meetings(mut s)
+            if s.screen is Screen.MeetingDetail && s.detail_id == id {
+                reload_detail(mut s)
+            }
             drop_retry(mut s, "summary", id, 0u64)
             return true
         }
@@ -4253,6 +4305,9 @@ fn start_summary(mut s: AppState, id: u64, manual: bool) -> bool needs { std.sys
         let upd = Meeting { summary_error: "Aucune transcription à résumer.", summary_pending: false, ..m }
         let _ = update_meeting(s.db, upd)
         reload_meetings(mut s)
+        if s.screen is Screen.MeetingDetail && s.detail_id == id {
+            reload_detail(mut s)
+        }
         drop_retry(mut s, "summary", id, 0u64)
         return true
     }
@@ -4355,7 +4410,7 @@ fn start_import(mut s: AppState, src_path: str) needs { std.sys.Clock, std.sys.F
             return
         }
     }
-    if s.helper == 0u64 {
+    if helper_missing(mut s) {
         return
     }
     let file_name = act_base_name(src_path)

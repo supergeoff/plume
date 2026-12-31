@@ -41,6 +41,9 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: ./scripts/check-identity.sh
 
+      - name: Vérifier les réponses du vrai helper
+        run: python3 tools/check_helper.py dist/Plume.app/Contents/Helpers/PlumeNative.app/Contents/MacOS/plume-native
+
       - name: Vérifier (check, lint, tests, build release, helper, faux serveur, gouttelettes, clés)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') && !inputs.essai_mac }}
         run: ./scripts/verify.sh
@@ -103,6 +106,14 @@ jobs:
           if ($null -eq $clang) { throw "clang introuvable" }
           clang --version
           if ($LASTEXITCODE -ne 0) { throw "clang --version a échoué" }
+
+      - name: Vérifier les réponses du vrai helper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          ./scripts/build-native-win.ps1
+          python tools/check_helper.py build/plume-native.exe
+          if ($LASTEXITCODE -ne 0) { throw "helper hors contrat" }
 
       - name: Vérifier (check, lint, tests, faux serveur)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}

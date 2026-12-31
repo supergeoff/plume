@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Interroge le vrai helper natif et vérifie la forme exacte de ses réponses.
+
+Les tests Blood lisent des réponses écrites à la main : seul ce contrôle voit un helper qui envoie 1
+au lieu de true. N'enregistre aucun son, ne lit aucune clé, ne touche pas au presse-papiers.
+Usage : python3 tools/check_helper.py <chemin du helper>
+"""
+
+import base64
+import json
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MIC = ("authorized", "denied", "not_determined", "restricted")
+SYS = ("authorized", "denied", "not_determined")
+
+
+class Helper:
+    def __init__(self, path):
+        self.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.lines = queue.Queue()
+        self.events = queue.Queue()
+        self.n = 0
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for raw in self.p.stdout:
+            msg = json.loads(raw.decode("utf-8"))
+            (self.events if "event" in msg else self.lines).put(msg)
+
+    def ask(self, cmd, **args):
+        self.n += 1
+        self.p.stdin.write((json.dumps(dict(args, id=self.n, cmd=cmd)) + "\n").encode("utf-8"))
+        self.p.stdin.flush()
+        while True:
+            msg = self.lines.get(timeout=20)
+            if msg.get("id") == self.n:
+                return msg
+
+
+failures = []
+
+
+def check(name, msg, ok, **fields):
+    """ok : valeur attendue. fields : type exact, tuple de valeurs admises, ou valeur."""
+    bad = [] if msg.get("ok") is ok else ["ok=%r" % msg.get("ok")]
+    for key, want in fields.items():
+        got = msg.get(key)
+        if isinstance(want, type):
+            good = type(got) is want  # exact : 1 n'est pas un bool
+        elif isinstance(want, tuple):
+            good = got in want
+        else:
+            good = type(got) is type(want) and got == want
+        if not good:
+            bad.append("%s=%r" % (key, got))
+    print(("ok    " if not bad else "ECHEC ") + name + (" : " + ", ".join(bad) if bad else ""))
+    if bad:
+        failures.append(name)
+
+
+def main():
+    h = Helper(os.path.abspath(sys.argv[1]))
+    check("ping", h.ask("ping"), True, version=str)
+    check("permissions.status", h.ask("permissions.status"), True, accessibility=bool, microphone=MIC, system_audio=SYS)
+
+    r = h.ask("audio.inputs")
+    check("audio.inputs", r, True, devices=list)
+    for d in r.get("devices") or []:
+        check("audio.inputs, une entrée", dict(d, ok=True), True, uid=str, name=str, is_default=bool)
+
+    check("escape.monitor coupé", h.ask("escape.monitor", enabled=False), True, enabled=False, accessibility=bool, **{"global": bool})
+    check("prevent_sleep", h.ask("prevent_sleep", enabled=False), True, enabled=False)
+    check("raccourci, créneau inconnu", h.ask("hotkey.register", slot="x", key_code=49, modifiers=6144), False, error="bad_request")
+    check("raccourci sans modificateur", h.ask("hotkey.register", slot="dictation", key_code=49, modifiers=0), False, error="hotkey_failed")
+    r = h.ask("hotkey.register", slot="dictation", key_code=49, modifiers=6144)
+    if r.get("ok") is True:
+        check("raccourci enregistré", r, True, slot="dictation", key_code=49, modifiers=6144)
+    else:
+        check("raccourci refusé avec sa raison", r, False, error=("accessibility", "hotkey_taken", "hotkey_failed"))
+    check("raccourci retiré", h.ask("hotkey.unregister", slot="dictation"), True)
+
+    check("detect.start", h.ask("detect.start"), True)
+    ev = h.events.get(timeout=20)
+    check("événement mic_processes", dict(ev, ok=True), True, event="mic_processes", apps=list, open=list)
+    check("detect.stop", h.ask("detect.stop"), True)
+
+    # Le vrai chemin d'une reformulation : helper, HTTP, serveur de texte.
+    env = dict(os.environ, FAKE_TEXT_KEY="cle-factice")
+    state = tempfile.mkdtemp(prefix="plume-contrat-")
+    port = 18093
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_server.py"), "--port", str(port), "--state-dir", state], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        url = "http://127.0.0.1:%d/v1" % port
+        head = {"Authorization": "Bearer cle-factice", "Content-Type": "application/json"}
+        for _ in range(40):
+            r = h.ask("http.request", method="GET", url=url + "/models", headers=head, timeout_s=5)
+            if r.get("ok") is True:
+                break
+            threading.Event().wait(0.25)
+        check("liste des modèles", r, True, status=200, body=str)
+        body = {"model": "plume-clean", "messages": [{"role": "system", "content": "Nettoie."}, {"role": "user", "content": "euh déjà"}]}
+        b64 = base64.b64encode(json.dumps(body).encode("utf-8")).decode("ascii")
+        r = h.ask("http.request", method="POST", url=url + "/chat/completions", headers=head, body_base64=b64, timeout_s=10)
+        check("reformulation", r, True, status=200, body=str)
+        text = json.loads(r["body"])["choices"][0]["message"]["content"] if r.get("status") == 200 else ""
+        check("reformulation, texte rendu", {"ok": bool(text.strip())}, True)
+        r = h.ask("http.request", method="POST", url=url + "/chat/completions", headers={"Authorization": "Bearer non", "Content-Type": "application/json"}, body_base64=b64, timeout_s=10)
+        check("clé refusée", r, True, status=401, body=str)
+    finally:
+        srv.kill()
+        srv.wait()
+    check("serveur injoignable", h.ask("http.request", method="GET", url="http://127.0.0.1:%d/v1/models" % port, headers={}, timeout_s=5), False, error=str)
+
+    h.p.stdin.close()
+    try:
+        h.p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        h.p.kill()
+    if failures:
+        print("ECHEC : %d réponse(s) du helper hors contrat" % len(failures))
+        return 1
+    print("ok: le vrai helper respecte le contrat lu par Plume")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

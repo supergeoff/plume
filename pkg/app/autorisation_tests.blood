@@ -80,3 +80,45 @@ test "reformulation : un texte brut colle est annonce avec sa raison" {
         assert pasted_label(s, id) == "Texte collé"
     }
 }
+
+test "serveur de texte : le test signale un modele absent ou inconnu" {
+    provide { std.sys.Host } {
+        let s = AppState {}
+        s.settings.summarize_auto = false
+        let ligne = "{\"id\":1,\"ok\":true,\"status\":200,\"body\":\"{\\\"data\\\":[{\\\"id\\\":\\\"rapide\\\"}]}\"}"
+        on_test_text(mut s, ligne)
+        assert s.text_connected && s.text_test_tone == 2u64 && s.text_test_msg.contains("aucun modèle de nettoyage")
+        s.settings.clean_model = "inconnu"
+        refresh_text_test(mut s)
+        assert s.text_test_tone == 2u64 && s.text_test_msg.contains("absent de la liste")
+        s.settings.clean_model = "rapide"
+        refresh_text_test(mut s)
+        assert s.text_test_tone == 1u64 && s.text_test_msg == "Connecté"
+    }
+}
+
+test "helper arrete : un geste sans effet est explique" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-sans-helper")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = 0u64
+        start_dictation(mut s)
+        assert s.status_line.contains("redémarre")
+        s.status_line = ""
+        start_meeting(mut s, "Teams")
+        assert s.status_line.contains("redémarre")
+        s.settings.text_url = "https://texte.exemple/v1"
+        start_text_test(mut s)
+        assert s.text_test_msg.contains("arrêté")
+    }
+}
+
+test "reformulation : un texte brut copie est annonce aussi" {
+    provide { std.sys.Host } {
+        let s = AppState {}
+        note_clean_fault(mut s, 4u64, "réponse vide du modèle")
+        on_clip_set(mut s, PendingReq { id: 1u64, kind: "clip_set", ref_id: 4u64, extra: "pill" }, true, "")
+        assert s.status_line == "Texte brut copié : réponse vide du modèle"
+    }
+}
