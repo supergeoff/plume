@@ -1,0 +1,35 @@
+/// Le raccourci et l'accès Accessibilité : un seul accord doit suffire, sans relancer Plume.
+namespace app
+
+priv fn auto_demandes(s: AppState) -> u64 {
+    let n = 0u64
+    for p in s.pending { if p.kind == "hotkey_init" { n += 1u64 } }
+    n
+}
+
+test "autorisation : le raccourci refuse est repris des que l'acces est donne" {
+    provide { std.sys.Host, Native } {
+        let s = AppState {}
+        on_hotkey_init(mut s, PendingReq { id: 1u64, kind: "hotkey_init", extra: "dictation" }, false, "accessibility")
+        apply_perm_response(mut s, "{\"id\":2,\"ok\":true,\"accessibility\":false}", true)
+        assert auto_demandes(s) == 0u64
+        apply_perm_response(mut s, "{\"id\":3,\"ok\":true,\"accessibility\":true}", true)
+        assert auto_demandes(s) == 2u64
+        // Une seule reprise, pas une à chaque lecture de l'état.
+        apply_perm_response(mut s, "{\"id\":4,\"ok\":true,\"accessibility\":true}", true)
+        assert auto_demandes(s) == 2u64
+    }
+}
+
+test "autorisation : accorde seulement si le helper et Plume ont l'acces" {
+    let s = AppState {}
+    apply_perm_response(mut s, "{\"accessibility\":false}", true)
+    assert !s.perm_access
+    apply_perm_response(mut s, "{\"accessibility\":true}", false)
+    assert !s.perm_access
+    apply_perm_response(mut s, "{\"accessibility\":true}", true)
+    assert s.perm_access
+    // La réponse à une autre demande n'y change rien.
+    apply_perm_response(mut s, "{\"microphone\":\"authorized\"}", true)
+    assert s.perm_access
+}

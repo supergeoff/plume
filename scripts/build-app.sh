@@ -1,7 +1,7 @@
 #!/bin/sh
 # Construit, signe avec le certificat local stable et installe /Applications/Plume.app.
 # Variables facultatives :
-#   PLUME_APP_VERSION=4.0.1        version affichée
+#   PLUME_APP_VERSION=4.0.2        version affichée
 #   PLUME_SIGN_IDENTITY="..."      identité de signature (défaut : Plume Local Code Signing ; "-" = ad hoc pour la CI)
 #   PLUME_NO_INSTALL=1             ne pas copier dans /Applications (laisse dist/Plume.app)
 #   PLUME_APP_DEST=/chemin         autre destination que /Applications/Plume.app
@@ -12,7 +12,7 @@ cd "$ROOT"
 export PATH="$HOME/.blood/toolchains/v0.0.28:$PATH"
 export BLOOD_TOOLCHAIN_AUTO=1
 
-VERSION=${PLUME_APP_VERSION:-4.0.1}
+VERSION=${PLUME_APP_VERSION:-4.0.2}
 VERSION=${VERSION#v}
 IDENTITY=${PLUME_SIGN_IDENTITY:-"Plume Local Code Signing"}
 DEST=${PLUME_APP_DEST:-/Applications/Plume.app}
@@ -104,13 +104,20 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 
 echo "== signature ($IDENTITY) =="
-codesign --force --sign "$IDENTITY" --identifier com.plume.app \
-    "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS/plume-native"
-codesign --force --sign "$IDENTITY" --identifier com.plume.app \
-    "$APP/Contents/Helpers/PlumeNative.app"
-codesign --force --sign "$IDENTITY" --identifier com.plume.app \
-    "$APP/Contents/MacOS/Plume"
-codesign --force --sign "$IDENTITY" --identifier com.plume.app "$APP"
+# Une signature ad hoc change à chaque construction, et macOS oublierait les autorisations à chaque
+# version : l'exigence de signature porte donc sur l'identifiant, le même pour l'application et son helper.
+sign() {
+    if [ "$IDENTITY" = "-" ]; then
+        codesign --force --sign - --identifier com.plume.app \
+            --requirements '=designated => identifier "com.plume.app"' "$1"
+    else
+        codesign --force --sign "$IDENTITY" --identifier com.plume.app "$1"
+    fi
+}
+sign "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS/plume-native"
+sign "$APP/Contents/Helpers/PlumeNative.app"
+sign "$APP/Contents/MacOS/Plume"
+sign "$APP"
 codesign --verify --deep --strict "$APP"
 
 echo "== installation =="

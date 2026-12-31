@@ -9,11 +9,70 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import <objc/runtime.h>
 #import <dispatch/dispatch.h>
+#import <crt_externs.h>
 #import <dlfcn.h>
+#import <mach-o/dyld.h>
 #import <pthread.h>
+#import <spawn.h>
 #import <stdatomic.h>
 #import <stdint.h>
+#import <stdlib.h>
 #import <string.h>
+#import <sys/wait.h>
+#import <unistd.h>
+
+#pragma mark - Identité face aux autorisations de macOS
+
+extern char **environ;
+
+// macOS attribue les autorisations au programme « responsable » : si une autre application lance
+// l'exécutable de Plume, c'est elle qui apparaît dans Réglages Système. Plume se relance alors sur
+// place, avec le même pid, en étant responsable de lui-même. Son helper hérite de cette identité.
+__attribute__((constructor)) static void plume_become_responsible(void) {
+    static const char *const kDone = "PLUME_RESPONSIBLE";
+    if (getenv(kDone) != NULL) {
+        unsetenv(kDone);
+        return;
+    }
+    char path[4096];
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) != 0 || strstr(path, ".app/Contents/MacOS/Plume") == NULL) {
+        return;
+    }
+    pid_t (*responsible)(pid_t) = NULL;
+    int (*disclaim)(posix_spawnattr_t *, int) = NULL;
+    void *sym = dlsym(RTLD_DEFAULT, "responsibility_get_pid_responsible_for_pid");
+    memcpy(&responsible, &sym, sizeof(responsible));
+    sym = dlsym(RTLD_DEFAULT, "responsibility_spawnattrs_setdisclaim");
+    memcpy(&disclaim, &sym, sizeof(disclaim));
+    if (responsible == NULL || disclaim == NULL || responsible(getpid()) == getpid()) {
+        return;
+    }
+    posix_spawnattr_t attr;
+    if (posix_spawnattr_init(&attr) != 0) {
+        return;
+    }
+    if (posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETEXEC) == 0 && disclaim(&attr, 1) == 0) {
+        setenv(kDone, "1", 1);
+        // Ne revient qu'en cas d'échec : Plume continue alors comme avant.
+        (void)posix_spawn(&(pid_t){0}, path, NULL, &attr, *_NSGetArgv(), environ);
+        unsetenv(kDone);
+    }
+    posix_spawnattr_destroy(&attr);
+}
+
+// Une autorisation donnée à une ancienne signature reste cochée sans rien autoriser. Elle est
+// effacée avant la nouvelle demande, pour Plume seulement.
+static void plume_forget_stale_accessibility(void) {
+    if (![[[NSBundle mainBundle] bundleIdentifier] isEqualToString:@"com.plume.app"]) {
+        return;
+    }
+    char *const args[] = { "tccutil", "reset", "Accessibility", "com.plume.app", NULL };
+    pid_t pid = 0;
+    if (posix_spawn(&pid, "/usr/bin/tccutil", NULL, NULL, args, environ) == 0) {
+        (void)waitpid(pid, NULL, 0);
+    }
+}
 
 #pragma mark - État global
 
@@ -848,9 +907,10 @@ int32_t plume_app_accessibility_trusted(void) {
 
 void plume_app_request_accessibility(void) {
     PlumeAXTrustedWithOptionsFn fn = plume_ax_trusted_with_options_fn();
-    if (fn == NULL) {
+    if (fn == NULL || plume_app_accessibility_trusted() == 1) {
         return;
     }
+    plume_forget_stale_accessibility();
     CFStringRef key = plume_ax_prompt_key(plume_ax_handle());
     const void *keys[] = { key };
     const void *values[] = { kCFBooleanTrue };

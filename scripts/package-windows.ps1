@@ -17,7 +17,7 @@ if ([string]::IsNullOrEmpty($Version)) {
     $Version = $env:PLUME_APP_VERSION
 }
 if ([string]::IsNullOrEmpty($Version)) {
-    $Version = "4.0.1"
+    $Version = "4.0.2"
 }
 $Version = $Version.TrimStart("v")
 

@@ -234,6 +234,7 @@ priv fn act_register_hotkey(mut s: AppState, slot: str, key: u32, mods: u32) {
 }
 
 fn act_register_hotkeys(mut s: AppState) {
+    s.hotkeys_refused = false
     act_register_hotkey(mut s, "dictation", s.settings.dict_key, s.settings.dict_mods)
     act_register_hotkey(mut s, "meeting", s.settings.meet_key, s.settings.meet_mods)
 }
@@ -948,7 +949,12 @@ priv fn apply_perm_response(mut s: AppState, line: str, access_now: bool) {
     if !system_audio.is_empty() {
         s.perm_system = system_audio
     }
-    s.perm_access = resp_bool(line, "accessibility") || access_now
+    // Le helper écoute le raccourci et colle le texte : sans son accès, rien n'est « Accordé ».
+    let helper_access = if line.contains("\"accessibility\":") { resp_bool(line, "accessibility") } else { s.perm_access }
+    s.perm_access = helper_access && access_now
+    if s.perm_access && s.hotkeys_refused {
+        act_register_hotkeys(mut s)
+    }
 }
 
 fn ask_permission(mut s: AppState, kind: str) needs { Native } {
@@ -960,7 +966,10 @@ fn ask_permission(mut s: AppState, kind: str) needs { Native } {
         return
     }
     if kind == "accessibility" {
+        // Une seule demande, au nom de Plume. Le helper hérite de l'accès.
         native_request_accessibility()
+        act_request_permissions(mut s)
+        return
     }
     let rid = act_req(mut s, "perm_ask", 0u64, kind)
     let _ = helper_send(s.helper, req_permissions_request(rid, kind))
@@ -1445,6 +1454,9 @@ fn on_hotkey_reg(mut s: AppState, pending: PendingReq, ok: bool, error: str, lin
 fn on_hotkey_init(mut s: AppState, pending: PendingReq, ok: bool, error: str) needs { std.sys.Clock } {
     if ok {
         return
+    }
+    if error == "accessibility" {
+        s.hotkeys_refused = true
     }
     let slot = pending.extra.clone()
     set_status(mut s, "${core.hotkey_capture_title(slot)} indisponible : ${core.hotkey_error_label(error)}", 2u64)

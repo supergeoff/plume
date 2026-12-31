@@ -1,17 +1,14 @@
 ## Plume pour macOS
 
-Cette version corrige des erreurs, sans nouvelle fonction. Elles concernent aussi Windows.
+Cette version corrige l'autorisation Accessibilité sur Mac. Rien ne change sous Windows.
 
-- **Micro** : il n'est plus jamais oublié ouvert après un refus, un texte tardif ou un arrêt du module audio.
-  Un enregistrement en cours ne peut plus être supprimé avant d'être arrêté.
-- **Dictées et réunions** : une dictée annulée ne part plus au serveur après une coupure. Un ancien résultat ou un
-  ancien résumé ne remplace plus le nouveau, et une partie ne reçoit plus le texte d'une autre.
-- **Export** : un fichier modifié à la main n'est jamais écrasé, deux réunions ne partagent plus un fichier, et un
-  nouveau dossier d'export est rempli tout de suite.
-- **Audio** : celui des dictées annulées est effacé après le délai de conservation choisi.
-- **Détection** : une réunion n'est proposée qu'une fois, même si le micro est coupé ou si Plume redémarre.
-  « Ne plus proposer » vaut pour un seul navigateur. Un choix fait avant cette version les fait tous taire.
-- **Attente du serveur** : après Transcrire, Refaire ou Renvoyer, le deuxième essai part au bout de 5 secondes.
+- **Une seule autorisation** : seul Plume est à autoriser, même s'il a été lancé par une autre application.
+- **Raccourci** : il marche dès que l'autorisation est donnée, sans redémarrer Plume.
+- **État affiché** : « Accordé » n'apparaît que si le raccourci et le collage sont vraiment autorisés.
+- **Mises à jour** : l'autorisation est conservée pour les versions suivantes.
+
+**À faire une fois après l'installation** : dans Plume, ouvrez Autorisations, cliquez sur « Autoriser » à côté
+d'Accessibilité, puis activez Plume dans Réglages Système. L'ancienne autorisation, devenue inutile, est effacée.
 
 Téléchargez `Plume-<version>-macos-arm64.dmg`, ouvrez-le et glissez Plume dans le dossier Applications.
 Le fichier `Plume-<version>-macos-arm64.zip` contient la même application, et `SHA256SUMS.txt` permet de vérifier les fichiers.
