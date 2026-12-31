@@ -3121,3 +3121,14 @@ test "actions reunion acceptee efface les notices de detection" {
     }
 }
 
+test "text_headers annonce un corps JSON" {
+    let s = AppState { text_key: "cle" }
+    let headers = text_headers(s)
+    let has_content_type = false
+    for i in 0..headers.len() {
+        if headers[i].0 == "Content-Type" && headers[i].1 == "application/json" {
+            has_content_type = true
+        }
+    }
+    assert has_content_type
+}

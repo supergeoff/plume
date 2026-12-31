@@ -1220,6 +1220,7 @@ pub fn audio_headers(s: AppState) -> Vec<(str, str)> {
 pub fn text_headers(s: AppState) -> Vec<(str, str)> {
     let headers: Vec<(str, str)> = []
     headers.push(("Accept", "application/json"))
+    headers.push(("Content-Type", "application/json"))
     if !s.text_key.is_empty() {
         headers.push(("Authorization", core.auth_header_value(s.text_key)))
     }
