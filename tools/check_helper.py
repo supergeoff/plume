@@ -46,7 +46,7 @@ class Helper:
 failures = []
 
 
-def check(name, msg, ok, **fields):
+def check(name, msg, ok, /, **fields):
     """ok : valeur attendue. fields : type exact, tuple de valeurs admises, ou valeur."""
     bad = [] if msg.get("ok") is ok else ["ok=%r" % msg.get("ok")]
     for key, want in fields.items():
