@@ -86,6 +86,23 @@ priv fn app_test_drain_lines(raw: u64, ms: u64) -> Vec<str> needs { std.sys.Cloc
     out
 }
 
+/// Lignes reçues jusqu'au message de mise en veille, puis 150 ms de plus pour voir un doublon.
+priv fn app_test_sleep_lines(raw: u64) -> Vec<str> needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    let timer = std.time.Timer.start()
+    while app_test_count_lines(out, "\"cmd\":\"prevent_sleep\"") == 0u64 && timer.elapsed_ms() < 10000u64 {
+        let lines = helper_poll(raw)
+        for i in 0..lines.len() {
+            out.push(lines[i].clone())
+        }
+    }
+    let rest = app_test_drain_lines(raw, 150u64)
+    for i in 0..rest.len() {
+        out.push(rest[i].clone())
+    }
+    out
+}
+
 priv fn app_test_line_with(lines: Vec<str>, needle: str) -> str {
     for i in 0..lines.len() {
         if lines[i].contains(needle) {
@@ -1974,7 +1991,7 @@ test "actions interruption veille clot la reunion" {
         assert act_read_bytes(session_file(mdir, "system.pcm")).len() == 256u64
         assert s.status_line == "Enregistrement interrompu par la mise en veille."
         assert !s.prevent_sleep_on
-        let lines = app_test_drain_lines(s.helper, 150u64)
+        let lines = app_test_sleep_lines(s.helper)
         let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
         assert ps.contains("\"enabled\":false")
         let mid2 = insert_meeting(s.db, Meeting { title: "Autre", created_at: 1000u64, status: "recording" })
@@ -2028,7 +2045,7 @@ test "actions interruption veille clot la dictee" {
         assert app_test_retry_at(s, "dict_send", did, 0u64) > 0u64
         assert s.status_line == "Enregistrement interrompu par la mise en veille."
         assert !s.prevent_sleep_on
-        let lines = app_test_drain_lines(s.helper, 150u64)
+        let lines = app_test_sleep_lines(s.helper)
         let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
         assert ps.contains("\"enabled\":false")
         assert act_read_bytes(session_file(ddir, "mic.pcm")).len() == 128u64
@@ -2231,7 +2248,7 @@ test "actions demarrage positif acquiert la prevention de veille" {
         assert !s.prevent_sleep_on
         on_dict_start(mut s, dreq, true, "", "")
         assert s.prevent_sleep_on
-        let dlines = app_test_drain_lines(s.helper, 120u64)
+        let dlines = app_test_sleep_lines(s.helper)
         assert app_test_count_lines(dlines, "\"cmd\":\"prevent_sleep\"") == 1u64
         let dps = app_test_line_with(dlines, "\"cmd\":\"prevent_sleep\"")
         assert dps.contains("\"enabled\":true")
@@ -2246,7 +2263,7 @@ test "actions demarrage positif acquiert la prevention de veille" {
         assert !s2.prevent_sleep_on
         on_meet_start(mut s2, mreq, true, "", "")
         assert s2.prevent_sleep_on
-        let mlines = app_test_drain_lines(s2.helper, 120u64)
+        let mlines = app_test_sleep_lines(s2.helper)
         assert app_test_count_lines(mlines, "\"cmd\":\"prevent_sleep\"") == 1u64
         let mps = app_test_line_with(mlines, "\"cmd\":\"prevent_sleep\"")
         assert mps.contains("\"enabled\":true")
@@ -2269,7 +2286,7 @@ test "actions arret relache la prevention de veille" {
         s.prevent_sleep_on = true
         on_meet_stop(mut s, PendingReq { id: 21u64, kind: "meet_stop", ref_id: mid }, true, "", "{\"id\":21,\"ok\":true,\"elapsed_ms\":1000,\"mic_bytes\":128,\"system_bytes\":0}")
         assert !s.prevent_sleep_on
-        let lines = app_test_drain_lines(s.helper, 150u64)
+        let lines = app_test_sleep_lines(s.helper)
         let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
         assert ps.contains("\"enabled\":false")
         assert s.rec_session.is_empty()
@@ -2300,7 +2317,7 @@ test "actions arret dictee relache la prevention de veille" {
         assert s.dict_phase == 2u64
         assert s.dict_session.is_empty()
         assert !s.prevent_sleep_on
-        let lines = app_test_drain_lines(s.helper, 150u64)
+        let lines = app_test_sleep_lines(s.helper)
         assert app_test_count_lines(lines, "\"cmd\":\"prevent_sleep\"") == 1u64
         let ps = app_test_line_with(lines, "\"cmd\":\"prevent_sleep\"")
         assert ps.contains("\"enabled\":false")
@@ -2317,7 +2334,7 @@ test "actions arret dictee relache la prevention de veille" {
         assert s2.dict_phase == 0u64
         assert s2.dict_session.is_empty()
         assert !s2.prevent_sleep_on
-        let lines2 = app_test_drain_lines(s2.helper, 150u64)
+        let lines2 = app_test_sleep_lines(s2.helper)
         assert app_test_count_lines(lines2, "\"cmd\":\"prevent_sleep\"") == 1u64
         let ps2 = app_test_line_with(lines2, "\"cmd\":\"prevent_sleep\"")
         assert ps2.contains("\"enabled\":false")
