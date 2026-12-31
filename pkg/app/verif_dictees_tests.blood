@@ -90,11 +90,8 @@ priv struct DicDefauts {
     priv colle_deux_fois: bool = false
 }
 
-/// Les défauts constatés dans le code actuel.
-priv const DIC_CODE: DicDefauts = DicDefauts {
-    refus_efface_vue: true, tardif_efface_vue: true, collage_efface_vue: true, arret_efface_vue: true
-    annulation_oubliee: true, arret_ignore: true, echap_rearme: true
-}
+/// Les défauts qui restent dans le code actuel. Ceux des règles 1.1, 1.6 et 1.7 sont corrigés.
+priv const DIC_CODE: DicDefauts = DicDefauts { annulation_oubliee: true }
 
 @derive(Copy)
 priv struct DicModele {
@@ -299,7 +296,8 @@ priv fn dic_pas(m: DicModele, s: DicEtat, a: DicAct) -> Option<DicEtat> {
                 n.d0 = Dic { micro: false, geste: false, ..s.d0 }
                 n.d1 = Dic { micro: false, geste: false, ..s.d1 }
             } else {
-                n = dic_repartir(m, s)
+                // Plume tourne encore : elle se souvient d'une annulation demandée.
+                n = dic_repartir(DicModele { defauts: DicDefauts { annulation_oubliee: false, ..m.defauts }, ..m }, s)
             }
         }
         .Redemarre => { n = dic_repartir(m, s) }
@@ -435,7 +433,7 @@ test "modele dictees : attrape les fautes inventees" {
 }
 
 /// Règles cassées quelque part dans le code actuel. Les autres tiennent dans tous ses états.
-test "modele dictees : le code actuel ne casse que les regles 1.1, 1.4, 1.6 et 1.7" {
+test "modele dictees : le code actuel ne casse que la regle 1.4" {
     provide { std.sys.Host } {
         for maintenir in [false, true] {
             let trouve = dic_spec(DicModele { maintenir, regles: false, defauts: DIC_CODE }).try_explore(.{ name: "dictees" })
@@ -450,7 +448,7 @@ test "modele dictees : le code actuel ne casse que les regles 1.1, 1.4, 1.6 et 1
             }
             vues.sort()
             std.sys.Stdio.eprintln("code actuel, maintenir=${maintenir} : ${trouve.space.states_len()} états, ${trouve.space.generated_edges()} transitions")
-            assert vues == ["1.1", "1.4", "1.6", "1.7"]
+            assert vues == ["1.4"]
         }
     }
 }
@@ -671,6 +669,17 @@ priv fn dic_jouer(mut r: DicReel, a: DicAct) -> bool needs { std.sys.Clock, std.
         .HelperArret => {
             helper_stop(r.app.helper)
             r.vivant = false
+            r.touche = false
+            r.lignes = []
+            // Le tour suivant de Plume remarque l'arrêt. Le vrai helper n'existe pas ici : le faux
+            // prend sa place, puis Plume le prépare comme après une relance.
+            let _ = dic_jouer(mut r, .Expire)
+            if r.app.helper_lost {
+                r.app.helper = test_echo_helper()
+                r.app.helper_lost = false
+                attach_helper(mut r.app)
+                r.vivant = true
+            }
             r.micros = []
             r.garde_echap = false
             r.geste = [false, false]

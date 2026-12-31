@@ -574,6 +574,17 @@ pub fn helper_poll(raw: u64) -> Vec<str> {
     }) ?? lines
 }
 
+/// Vrai tant que le processus du helper tourne. Ne bloque pas.
+pub fn helper_alive(raw: u64) -> bool {
+    std.hot.try_with_box_mut<HelperProc, bool>(raw, |mut h| {
+        match (try h.child.try_wait()) {
+            .Ok(done) => done is .None
+            // Impossible de savoir : on le garde plutôt que de couper un enregistrement.
+            .Err { .. } => true
+        }
+    }) ?? false
+}
+
 /// Arrête proprement le helper (ferme stdin puis attend, tue après 1 s).
 pub fn helper_stop(raw: u64) needs { std.sys.Process } {
     if raw == 0u64 { return }

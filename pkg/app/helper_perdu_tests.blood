@@ -1,0 +1,103 @@
+/// Ce que Plume fait quand le helper s'arrête, pour ce que les modèles ne suivent pas : la réunion en
+/// cours, les demandes en attente et le rythme des relances.
+namespace app
+
+/// Une réunion ou une dictée en cours, avec `octets` d'audio déjà écrits.
+priv fn perdu_enregistrer(mut s: AppState, reunion: bool, octets: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    s.helper = test_echo_helper()
+    s.settings.audio_url = "https://a.example/v1"
+    if reunion { start_meeting(mut s, "") } else { start_dictation(mut s) }
+    let kind = if reunion { "meet_start" } else { "dict_start" }
+    process_helper_line(mut s, "{\"id\":${app_test_last_pending(s, kind).id},\"ok\":true}")
+    let son = Vec.new<u8>()
+    for _ in 0..octets { son.push(1u8) }
+    let dir = if reunion { meeting_audio_dir(s.data_dir, 1u64) } else { dictation_audio_dir(s.data_dir, 1u64) }
+    let _ = act_write_bytes(session_file(dir, "mic.pcm"), son.view_of())
+}
+
+test "helper perdu : la reunion en cours est close avec son audio et Plume propose la reprise" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-perdu")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        perdu_enregistrer(mut s, true, 32000u64)
+        assert s.rec_active
+        helper_stop(s.helper)
+        watch_helper(mut s)
+        assert !s.rec_active && !s.rec_starting && s.rec_session.is_empty() && s.rec_meeting_id == 0u64
+        assert s.recovery_id == 1u64
+        let m = (get_meeting(s.db, 1u64) ?? Meeting {})
+        assert m.status == "recorded" && m.halted == "Enregistrement interrompu." && m.duration_ms == 1000u64
+        assert act_exists(session_file(m.audio_dir, "mic.pcm"))
+    }
+}
+
+test "helper perdu : une reunion sans audio ne propose pas de reprise" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-perdu")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        perdu_enregistrer(mut s, true, 0u64)
+        helper_stop(s.helper)
+        watch_helper(mut s)
+        assert !s.rec_active && s.recovery_id == 0u64
+        assert !(get_meeting(s.db, 1u64) ?? Meeting {}).halted.is_empty()
+    }
+}
+
+test "helper perdu : une dictee annulee le reste, une demande au serveur est reprise" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-perdu")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        perdu_enregistrer(mut s, false, 32000u64)
+        cancel_dictation(mut s)
+        let envoi = insert_dictation(s.db, Dictation { created_at: 1u64, status: "transcribing", has_audio: true, audio_dir: td.path().clone() })
+        let _ = act_req(mut s, "dict_transcribe", envoi, "0:0:1")
+        let _ = act_req(mut s, "paste", envoi, "1")
+        helper_stop(s.helper)
+        watch_helper(mut s)
+        assert (get_dictation(s.db, 1u64) ?? Dictation {}).status == "cancelled"
+        assert !has_retry(s, "dict_send", 1u64, 0u64)
+        assert (get_dictation(s.db, envoi) ?? Dictation {}).status == "pending"
+        assert has_retry(s, "dict_send", envoi, 0u64)
+        assert s.pending.is_empty() && s.dict_phase == 0u64
+    }
+}
+
+test "helper perdu : une relance ratee attend 5 s, un helper vivant n'est pas touche" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-perdu")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = test_echo_helper()
+        let vivant = s.helper
+        watch_helper(mut s)
+        assert s.helper == vivant && !s.helper_lost
+        helper_stop(vivant)
+        // Une relance vient d'avoir lieu : la suivante attend.
+        s.helper_started_ms = now_ms()
+        let avant = s.helper_started_ms
+        watch_helper(mut s)
+        assert s.helper == 0u64 && s.helper_lost && s.helper_started_ms == avant
+        s.helper_started_ms = now_ms() - 5001u64
+        watch_helper(mut s)
+        assert s.helper_started_ms > avant - 5001u64
+        // Relancé si `PLUME_NATIVE_PATH` désigne un programme, sinon encore perdu.
+        assert s.helper_lost == (s.helper == 0u64)
+        assert s.helper == 0u64 || app_test_count_pending(s, "hotkey_init") == 2u64
+        helper_stop(s.helper)
+    }
+}
+
+test "helper perdu : un processus tue de l'exterieur est remarque" {
+    provide { std.sys.Host, Native } {
+        let raw = helper_start_with("/bin/sh", ["-c", "exit 3"])
+        if raw != 0u64 {
+            let t = std.time.Timer.start()
+            while helper_alive(raw) && t.elapsed_ms() < 3000u64 {}
+            assert !helper_alive(raw)
+            helper_stop(raw)
+        }
+    }
+}

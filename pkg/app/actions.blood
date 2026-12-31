@@ -245,6 +245,104 @@ priv fn act_request_permissions(mut s: AppState) {
     let _ = helper_send(s.helper, req_permissions_status(rid))
 }
 
+/// Prépare un helper qui vient d'être lancé : tout ce qu'il ne sait pas de lui-même.
+fn attach_helper(mut s: AppState) needs { Native } {
+    let pid = act_req(mut s, "ping", 0u64, "")
+    let _ = helper_send(s.helper, req_ping(pid))
+    let aid = act_req(mut s, "mic_list", 0u64, "")
+    let _ = helper_send(s.helper, req_audio_inputs(aid))
+    act_request_permissions(mut s)
+    act_register_hotkeys(mut s)
+    act_set_detect(mut s, s.settings.detect_enabled)
+}
+
+/// Remarque l'arrêt du helper et le relance, au plus une fois toutes les 5 s.
+fn watch_helper(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    if s.helper != 0u64 && !helper_alive(s.helper) {
+        // Ce qu'il a écrit juste avant de s'arrêter compte encore.
+        for line in helper_poll(s.helper) {
+            process_helper_line(mut s, line)
+        }
+        on_helper_lost(mut s)
+    }
+    let now = now_ms()
+    if s.helper_lost && now >= s.helper_started_ms + 5000u64 {
+        s.helper_started_ms = now
+        s.helper = helper_start()
+        if s.helper != 0u64 {
+            s.helper_lost = false
+            attach_helper(mut s)
+        }
+    }
+}
+
+/// Le helper s'est arrêté : ses micros sont fermés et aucune réponse ne viendra plus.
+/// L'audio déjà écrit est gardé, comme après un redémarrage de Plume.
+fn on_helper_lost(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, Native } {
+    helper_stop(s.helper)
+    s.helper = 0u64
+    s.helper_lost = true
+    s.helper_ready = false
+    s.prevent_sleep_on = false
+    s.detect_listening = false
+    s.detect_apps = []
+    s.dict_level = 0.0f32
+    s.clip_target = ""
+    s.clip_target_at_ms = 0u64
+
+    let lost = s.pending.clone()
+    s.pending = []
+    let elapsed = s.dict_elapsed_ms
+    let current = s.dict_id
+    dict_rest(mut s)
+    // Plus aucune dictée n'est affichée : les réponses d'échec ci-dessous ne touchent que la base.
+    s.dict_id = 0u64
+    for p in lost {
+        if p.kind == "paste" || p.kind == "paste_target" || p.kind == "target_capture" || p.kind == "clip_set" {
+            // Le texte est déjà dans l'historique.
+            continue
+        }
+        if p.kind == "dict_start" || p.kind == "dict_stop" || p.kind == "meet_start" || p.kind == "meet_stop" {
+            continue
+        }
+        let late = if p.kind == "dict_transcribe" || p.kind == "dict_clean" {
+            PendingReq { extra: late_extra(p.extra), ..p.clone() }
+        } else {
+            p.clone()
+        }
+        handle_helper_response(mut s, late, false, "", "{\"ok\":false}")
+    }
+
+    let now = now_ms()
+    reload_dictations(mut s)
+    for d in s.dictations.clone() {
+        if d.status == "recording" {
+            let timed = if d.id == current && elapsed > 0u64 { Dictation { duration_ms: elapsed, ..d.clone() } } else { d.clone() }
+            resume_cut_dictation(mut s, move timed, now)
+        }
+    }
+    reload_dictations(mut s)
+
+    let meeting = if s.rec_active || s.rec_starting || s.rec_stopping { s.rec_meeting_id } else { 0u64 }
+    if meeting != 0u64 {
+        rec_rest(mut s)
+        detect_interrupted_meeting(mut s, meeting, now)
+        reload_meetings(mut s)
+    }
+    set_status(mut s, "Le module audio s'est arrêté. L'audio déjà enregistré est conservé.", 2u64)
+}
+
+/// Une réponse perdue n'est plus immédiate : son texte ira dans l'historique, sans collage.
+priv fn late_extra(extra: str) -> str {
+    let bits = extra.split(":")
+    let out = ""
+    for i in 0..bits.len() {
+        let bit = if i + 1u64 == bits.len() { "0" } else { bits[i].clone() }
+        out = if i == 0u64 { bit } else { "${out}:${bit}" }
+    }
+    out
+}
+
 pub fn initialize_runtime(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
     native_init()
     s.dark = native_system_dark()
@@ -262,19 +360,13 @@ pub fn initialize_runtime(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, st
 
     load_retries_into(mut s)
     if s.helper != 0u64 {
-        let pid = act_req(mut s, "ping", 0u64, "")
-        let _ = helper_send(s.helper, req_ping(pid))
-        let aid = act_req(mut s, "mic_list", 0u64, "")
-        let _ = helper_send(s.helper, req_audio_inputs(aid))
-        act_request_permissions(mut s)
+        attach_helper(mut s)
         if !s.audio_key.is_empty() && !s.settings.audio_url.trim().is_empty() {
             start_audio_test(mut s)
         }
         if !s.text_key.is_empty() && !s.settings.text_url.trim().is_empty() {
             start_text_test(mut s)
         }
-        act_register_hotkeys(mut s)
-        act_set_detect(mut s, s.settings.detect_enabled)
         reload_dictations(mut s)
         reload_meetings(mut s)
         act_schedule_resume(mut s)
@@ -343,7 +435,7 @@ fn act_show_plume(mut s: AppState) needs { Native } {
 
 // --- Messages ---
 
-pub fn handle_msg(mut s: AppState, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+pub fn handle_msg(mut s: AppState, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
     match move m {
         .Tick => { on_tick(mut s, mut cmds) }
         .Close => {
@@ -366,11 +458,12 @@ pub fn handle_msg(mut s: AppState, move m: Msg, mut cmds: ui.Cmds<Msg>) needs { 
     }
 }
 
-fn on_tick(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+fn on_tick(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
     let lines = helper_poll(s.helper)
     for i in 0..lines.len() {
         process_helper_line(mut s, lines[i])
     }
+    watch_helper(mut s)
 
     let quit = false
     let drained = 0u64
@@ -866,12 +959,37 @@ fn ask_permission(mut s: AppState, kind: str) needs { Native } {
     let _ = helper_send(s.helper, req_permissions_request(rid, kind))
 }
 
-fn confirm_delete(mut s: AppState) needs { std.sys.Fs } {
+/// Vrai tant que le micro de cette dictée ou de cette réunion s'ouvre, enregistre ou se ferme.
+priv fn is_recording_item(s: AppState, kind: str, id: u64) -> bool {
+    if kind == "meeting" {
+        return s.rec_meeting_id == id && (s.rec_active || s.rec_starting || s.rec_stopping)
+    }
+    for p in s.pending {
+        if p.ref_id == id && (p.kind == "dict_start" || p.kind == "dict_stop" || p.kind == "dict_stop_cancel") {
+            return true
+        }
+    }
+    s.dict_id == id && s.dict_phase == 1u64
+}
+
+fn refuse_delete(mut s: AppState, kind: str, id: u64) -> bool needs { std.sys.Clock } {
+    let busy = is_recording_item(s, kind, id)
+    if busy {
+        set_status(mut s, "Arrête d'abord l'enregistrement.", 2u64)
+    }
+    busy
+}
+
+fn confirm_delete(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     let kind = s.confirm_kind.clone()
     let id = s.confirm_id
     s.confirm_kind = ""
     s.confirm_id = 0u64
     s.confirm_label = ""
+    // L'enregistrement a pu commencer ou finir pendant que la confirmation était affichée.
+    if refuse_delete(mut s, kind, id) {
+        return
+    }
     if kind == "dictation" {
         if get_dictation(s.db, id) is .Some(d) {
             if !d.audio_dir.is_empty() && is_inside_audio_root(s.data_dir, d.audio_dir) {
@@ -1819,6 +1937,16 @@ fn notify_meeting_detected(mut s: AppState, app: core.DetectedApp, now: u64) nee
 
 // --- Reprise au démarrage ---
 
+/// Une dictée coupée en plein enregistrement repart à l'envoi, ou s'annule si rien n'a été capté.
+fn resume_cut_dictation(mut s: AppState, move d: Dictation, nowm: u64) needs { std.sys.Fs } {
+    let pcm = act_read_bytes(session_file(d.audio_dir, "mic.pcm"))
+    let updated = if pcm.len() > 64u64 { Dictation { status: "pending", ..d } } else { Dictation { status: "cancelled", is_cancelled: true, has_audio: false, ..d } }
+    let _ = update_dictation(s.db, updated)
+    if pcm.len() > 64u64 {
+        add_retry(mut s, "dict_send", d.id, 0u64, nowm, 0u64)
+    }
+}
+
 fn act_schedule_resume(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     let now_s = now_s_approx()
     let nowm = now_s * 1000u64
@@ -1826,13 +1954,7 @@ fn act_schedule_resume(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     for i in 0..s.dictations.len() {
         let d = s.dictations[i].clone()
         if d.status == "recording" {
-            let pcm_path = session_file(d.audio_dir, "mic.pcm")
-            let pcm = act_read_bytes(pcm_path)
-            let updated = if pcm.len() > 64u64 { Dictation { status: "pending", ..d } } else { Dictation { status: "cancelled", is_cancelled: true, has_audio: false, ..d } }
-            let _ = update_dictation(s.db, updated)
-            if pcm.len() > 64u64 {
-                add_retry(mut s, "dict_send", d.id, 0u64, nowm, 0u64)
-            }
+            resume_cut_dictation(mut s, move d, nowm)
         } else if d.status == "pending" || d.status == "transcribing" {
             if !d.raw_text.trim().is_empty() && !d.clean_ok && d.error.is_empty() {
                 add_retry(mut s, "dict_clean_resume", d.id, 0u64, nowm, 0u64)
@@ -2362,8 +2484,14 @@ fn on_dict_start(mut s: AppState, pending: PendingReq, ok: bool, error: str, lin
         dict_fail(mut s, id, msg)
         return
     }
-    pill_show(mut s, "Écoute…", 0u64, "listening")
-    escape_monitor(mut s, true)
+    // La touche a pu être relâchée avant l'ouverture du micro : Échap ne sert que pendant l'écoute.
+    if dict_live(s, id) {
+        let listening = s.dict_phase == 1u64
+        pill_show(mut s, s.dict_pill_text.clone(), 0u64, if listening { "listening" } else { "working" })
+        if listening {
+            escape_monitor(mut s, true)
+        }
+    }
     native_status_set_state(1i32)
     update_prevent_sleep(mut s)
     act_fire_sound(mut s, "start")
@@ -2395,13 +2523,28 @@ fn cancel_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     stop_dictation(mut s, true)
 }
 
-fn dict_fail(mut s: AppState, id: u64, message: str) needs { Native, std.sys.Clock, std.sys.Fs } {
+/// Vrai si la réponse de la dictée `id` peut changer l'affichage : aucune autre dictée ne l'occupe.
+priv fn dict_shown(s: AppState, id: u64) -> bool { s.dict_id == id || s.dict_id == 0u64 }
+
+/// Vrai si `id` est la dictée affichée et qu'elle écoute ou se transcrit encore.
+priv fn dict_live(s: AppState, id: u64) -> bool {
+    dict_shown(s, id) && (s.dict_phase == 1u64 || s.dict_phase == 2u64)
+}
+
+/// Remet l'affichage des dictées au repos.
+fn dict_rest(mut s: AppState) needs { Native } {
     hide_pill(mut s)
-    escape_monitor(mut s, false)
     s.dict_phase = 0u64
     s.dict_session = ""
     s.dict_pill_text = ""
     native_status_set_state(0i32)
+}
+
+fn dict_fail(mut s: AppState, id: u64, message: str) needs { Native, std.sys.Clock, std.sys.Fs } {
+    if dict_live(s, id) {
+        escape_monitor(mut s, false)
+        dict_rest(mut s)
+    }
     match get_dictation(s.db, id) {
         .Some(d) => {
             let _ = update_dictation(s.db, Dictation { status: "failed", error: message.clone(), ..d })
@@ -2452,9 +2595,11 @@ fn dict_halt(mut s: AppState, id: u64, label: str, attempt: u64, immediate: bool
     dict_fail(mut s, id, label)
     if immediate {
         native_notify("dict-${id}-err", "Dictée non transcrite", notice)
-        s.dict_phase = 3u64
-        pill_show(mut s, notice, s.dict_elapsed_ms, "message")
-        s.dict_pill_until_ms = now_ms() + 2600u64
+        if dict_shown(s, id) {
+            s.dict_phase = 3u64
+            pill_show(mut s, notice, s.dict_elapsed_ms, "message")
+            s.dict_pill_until_ms = now_ms() + 2600u64
+        }
     }
 }
 
@@ -2481,11 +2626,9 @@ fn on_dict_stop_cancel(mut s: AppState, pending: PendingReq, ok: bool, line: str
         }
         .None => {}
     }
-    hide_pill(mut s)
-    s.dict_phase = 0u64
-    s.dict_session = ""
-    s.dict_pill_text = ""
-    native_status_set_state(0i32)
+    if dict_shown(s, id) {
+        dict_rest(mut s)
+    }
     reload_dictations(mut s)
     update_prevent_sleep(mut s)
     set_status(mut s, "Dictée annulée, audio conservé.", 0u64)
@@ -2499,18 +2642,20 @@ fn on_dict_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line
         return
     }
     let elapsed = resp_u64(line, "elapsed_ms")
-    s.dict_elapsed_ms = elapsed
     match get_dictation(s.db, id) {
         .Some(d) => {
             let _ = update_dictation(s.db, Dictation { duration_ms: elapsed, ..d })
         }
         .None => {}
     }
-    s.dict_phase = 2u64
-    s.dict_session = ""
-    s.dict_pill_text = "Transcription"
-    pill_update(mut s, 0.0f32, elapsed, s.dict_pill_text, "working")
-    native_status_set_state(2i32)
+    if dict_shown(s, id) {
+        s.dict_elapsed_ms = elapsed
+        s.dict_phase = 2u64
+        s.dict_session = ""
+        s.dict_pill_text = "Transcription"
+        pill_update(mut s, 0.0f32, elapsed, s.dict_pill_text, "working")
+        native_status_set_state(2i32)
+    }
     update_prevent_sleep(mut s)
     act_fire_sound(mut s, "stop")
     let _ = send_dictation_audio(mut s, id, 0u64, now_ms(), false, true)
@@ -2592,7 +2737,7 @@ fn dict_wait_retry(mut s: AppState, id: u64, fresh: bool, attempt: u64, delay_ms
         .None => {}
     }
     reload_dictations(mut s)
-    if immediate {
+    if immediate && dict_shown(s, id) {
         s.dict_phase = 3u64
         s.dict_pill_text = "Attente du serveur"
         s.dict_pill_until_ms = now + 2600u64
@@ -2749,8 +2894,7 @@ fn finish_dictation(mut s: AppState, id: u64, raw: str, clean: str, clean_ok: bo
         .CopyClean { text } => { request_copy(mut s, id, text, immediate) }
         .CopyRaw { text } => { request_copy(mut s, id, text, immediate) }
         .HistoryOnly => {
-            native_status_set_state(0i32)
-            if immediate { pill_result(mut s, "Terminé", "message") } else { set_status(mut s, "Dictée transcrite dans l'historique.", 0u64) }
+            if immediate && dict_shown(s, id) { native_status_set_state(0i32); pill_result(mut s, "Terminé", "message") } else { set_status(mut s, "Dictée transcrite dans l'historique.", 0u64) }
         }
         .NotifyPending { raw_text } => { notify_dict_pending(mut s, id, raw_text) }
         .PasteImpossible { text } => { request_paste(mut s, id, text, immediate) }
@@ -2787,7 +2931,9 @@ fn on_target_capture(mut s: AppState, pending: PendingReq, ok: bool, line: str) 
 }
 
 fn request_paste(mut s: AppState, id: u64, text: str, immediate: bool) needs { Native, std.sys.Clock } {
-    native_status_set_state(0i32)
+    if dict_shown(s, id) {
+        native_status_set_state(0i32)
+    }
     if s.helper == 0u64 {
         set_status(mut s, "Texte prêt dans l'historique.", 0u64)
         return
@@ -2802,7 +2948,7 @@ fn request_paste(mut s: AppState, id: u64, text: str, immediate: bool) needs { N
         let rid = act_req(mut s, "paste_target", id, if immediate { "1" } else { "0" })
         let _ = helper_send(s.helper, req_target_capture(rid))
     }
-    if immediate {
+    if immediate && dict_shown(s, id) {
         s.dict_phase = 3u64
         s.dict_pill_text = "Collage…"
         s.dict_pill_until_ms = now + 4000u64
@@ -2829,7 +2975,7 @@ fn mark_dictation_done(s: AppState, id: u64) needs { std.sys.Fs } {
 }
 
 fn on_paste(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { std.sys.Clock, std.sys.Fs } {
-    let immediate = pending.extra == "1"
+    let immediate = pending.extra == "1" && dict_shown(s, pending.ref_id)
     let pasted = resp_bool(line, "pasted")
     let reason = resp_str(line, "reason")
     let restored = resp_bool(line, "restored")
@@ -2879,13 +3025,15 @@ fn on_paste(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { s
 }
 
 fn request_copy(mut s: AppState, id: u64, text: str, immediate: bool) needs { Native, std.sys.Clock } {
-    native_status_set_state(0i32)
+    if dict_shown(s, id) {
+        native_status_set_state(0i32)
+    }
     if s.helper == 0u64 {
         return
     }
     let rid = act_req(mut s, "clip_set", id, if immediate { "pill" } else { "history" })
     let _ = helper_send(s.helper, req_clipboard_set_text(rid, text))
-    if immediate {
+    if immediate && dict_shown(s, id) {
         s.dict_phase = 3u64
         s.dict_pill_text = "Copie…"
         s.dict_pill_until_ms = now_ms() + 1900u64
@@ -2899,7 +3047,7 @@ fn on_clip_set(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs 
     let history = extra == "history" || extra == "history-impossible"
     if !ok {
         set_status(mut s, "Le texte n'a pas pu être copié dans le presse-papiers.", 0u64)
-        if !history {
+        if !history && dict_shown(s, pending.ref_id) {
             s.dict_phase = 3u64
         }
         return
@@ -2919,9 +3067,11 @@ fn on_clip_set(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs 
     } else {
         "Texte copié"
     }
-    s.dict_phase = 3u64
-    pill_result(mut s, label, "copied")
-    if impossible {
+    let shown = dict_shown(s, pending.ref_id)
+    if shown {
+        pill_result(mut s, label, "copied")
+    }
+    if impossible || !shown {
         set_status(mut s, label, 2u64)
     }
 }
@@ -2930,10 +3080,6 @@ fn notify_dict_pending(mut s: AppState, id: u64, raw_text: str) needs { std.sys.
     if s.helper != 0u64 {
         capture_clip_target(mut s, "pending:${id}")
     }
-    hide_pill(mut s)
-    s.dict_phase = 0u64
-    s.dict_pill_text = ""
-    native_status_set_state(0i32)
     let ident = "dict-${id}"
     native_notify(ident, "Dictée prête", preview(raw_text))
     set_status(mut s, "Dictée transcrite dans l'historique.", 0u64)
@@ -2999,6 +3145,9 @@ fn copy_dictation(mut s: AppState, id: u64) needs { Native, std.sys.Clock, std.s
 }
 
 fn ask_delete_dictation(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs } {
+    if refuse_delete(mut s, "dictation", id) {
+        return
+    }
     match get_dictation(s.db, id) {
         .Some(d) => {
             let label = preview(d.raw_text)
@@ -3099,9 +3248,8 @@ fn stop_meeting(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
     let _ = helper_send(s.helper, req_record_stop_session(rid, s.rec_session))
 }
 
-fn on_meet_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line: str) needs { Native, std.sys.Clock, std.sys.Fs } {
-    let _ = error
-    let id = pending.ref_id
+/// Remet l'affichage des réunions au repos.
+fn rec_rest(mut s: AppState) needs { Native } {
     s.rec_stopping = false
     s.rec_active = false
     s.rec_starting = false
@@ -3114,6 +3262,12 @@ fn on_meet_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line
     s.rec_sys_warned = false
     native_dock_set_state(false, "")
     native_status_set_state(0i32)
+}
+
+fn on_meet_stop(mut s: AppState, pending: PendingReq, ok: bool, error: str, line: str) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let _ = error
+    let id = pending.ref_id
+    rec_rest(mut s)
     update_prevent_sleep(mut s)
     act_fire_sound(mut s, "stop")
     let elapsed = resp_u64(line, "elapsed_ms")
@@ -3147,22 +3301,11 @@ fn on_meet_interrupted(mut s: AppState, id: u64, line: str) needs { Native, std.
     let elapsed = resp_u64(line, "elapsed_ms")
     let mic_bytes = resp_u64(line, "mic_bytes")
     let sys_bytes = resp_u64(line, "system_bytes")
-    s.rec_stopping = false
-    s.rec_active = false
-    s.rec_starting = false
-    s.rec_meeting_id = 0u64
-    s.rec_session = ""
+    rec_rest(mut s)
     s.rec_elapsed_ms = elapsed
     s.rec_level = 0.0f32
     s.rec_mic_bytes = mic_bytes
     s.rec_system_bytes = sys_bytes
-    s.rec_warning = ""
-    s.rec_mic_quiet_ms = 0u64
-    s.rec_sys_quiet_ms = 0u64
-    s.rec_mic_warned = false
-    s.rec_sys_warned = false
-    native_dock_set_state(false, "")
-    native_status_set_state(0i32)
     match get_meeting(s.db, id) {
         .Some(m) => {
             let upd = Meeting {
@@ -4410,7 +4553,10 @@ fn open_meeting_detail(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.
     reload_detail(mut s)
 }
 
-fn ask_delete_meeting(mut s: AppState, id: u64) needs { std.sys.Fs } {
+fn ask_delete_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs } {
+    if refuse_delete(mut s, "meeting", id) {
+        return
+    }
     match get_meeting(s.db, id) {
         .Some(m) => {
             s.confirm_kind = "meeting"

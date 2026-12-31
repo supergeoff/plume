@@ -52,7 +52,7 @@ priv enum ConAct {
 
 @derive(Copy)
 priv struct ConDefauts {
-    /// Supprimer pendant l'enregistrement n'arrête pas le micro.
+    /// Supprimer est accepté pendant l'enregistrement, sans arrêter le micro. Corrigé : c'est refusé.
     priv suppression_sans_arret: bool = false
     /// Une réponse arrivée après la suppression est rangée.
     priv reponse_apres_suppression: bool = false
@@ -71,7 +71,7 @@ priv struct ConDefauts {
     priv suppression_garde_texte: bool = false
 }
 
-priv const CON_CODE: ConDefauts = ConDefauts { suppression_sans_arret: true, reponse_apres_suppression: true, annulee_gardee: true, essai_oublie: true, annulation_oubliee: true, reponse_perimee: true }
+priv const CON_CODE: ConDefauts = ConDefauts { reponse_apres_suppression: true, annulee_gardee: true, essai_oublie: true, annulation_oubliee: true, reponse_perimee: true }
 
 @derive(Copy)
 priv struct ConModele { priv dictee: bool, priv regles: bool = true, priv defauts: ConDefauts = ConDefauts {} }
@@ -115,8 +115,6 @@ priv fn con_pas(m: ConModele, s: ConEtat, a: ConAct) -> Option<ConEtat> {
             n.micro = .Ferme
             n.annule = false
             if !vit {
-                // Le helper a pu recréer le dossier : il est effacé une fois le micro fermé.
-                if !f.suppression_sans_arret { n.audio = false; return .Some(n) }
                 if !m.dictee { n.essai = true }
                 return .Some(n)
             }
@@ -159,7 +157,7 @@ priv fn con_pas(m: ConModele, s: ConEtat, a: ConAct) -> Option<ConEtat> {
             if m.dictee { n.route = .Fraiche; if !f.essai_oublie { n.essai = false } } else { n.essai = true; if !(s.route is .Rien) { n.route = .Perimee } }
         }
         .Supprimer => {
-            if !vit { return .None }
+            if !vit || (!(s.micro is .Ferme) && !f.suppression_sans_arret) { return .None }
             n.supprime = true
             n.etape = .Absent
             n.annule = false
@@ -167,14 +165,12 @@ priv fn con_pas(m: ConModele, s: ConEtat, a: ConAct) -> Option<ConEtat> {
             if !f.suppression_garde_texte { n.texte = false }
             if !m.dictee || !f.essai_oublie { n.essai = false }
             if !(s.route is .Rien) { n.route = .Perimee }
-            if !f.suppression_sans_arret && (s.micro is .Demarre | .Ouvert) { n.micro = .Arrete }
         }
         .Redemarre => {
             // Le helper s'arrête avec Plume : les réponses en route sont perdues.
             n.micro = .Ferme
             n.route = .Rien
             n.annule = false
-            if s.supprime && !f.suppression_sans_arret { n.audio = false }
             if !vit { return .Some(n) }
             if s.etape is .Enregistre {
                 if !m.dictee { n.etape = .Echouee
@@ -254,7 +250,7 @@ test "modele conservation : le comportement voulu respecte les regles" {
                     vu.sometimes("vieux et pas encore transcrit, audio gardé", s.vieux && s.audio && s.etape is .ATranscrire)
                     vu.sometimes("échec ancien, audio gardé", s.vieux && s.audio && s.etape is .Echouee)
                     vu.sometimes("transcrit, audio effacé, texte gardé", s.etape is .Transcrite && !s.audio && s.texte)
-                    vu.sometimes("supprimé pendant l'enregistrement", s.supprime && s.micro is .Arrete)
+                    vu.sometimes("supprimé une fois le micro fermé", s.supprime && s.micro is .Ferme)
                     vu.sometimes("supprimé avec une réponse en route", s.supprime && s.route is .Perimee)
                     if dictee { vu.sometimes("dictée annulée avec son audio", s.etape is .Annulee && s.audio) }
                 }
@@ -306,9 +302,9 @@ test "modele conservation : le code actuel casse exactement ces regles" {
         }
         vues.sort()
         if dictee {
-            assert vues == ["3.3 custom:audio après la suppression", "3.3 custom:micro ouvert après la suppression", "3.5 custom:audio gardé après le délai"]
+            assert vues == ["3.5 custom:audio gardé après le délai"]
         } else {
-            assert vues == ["3.3 custom:audio après la suppression", "3.3 custom:micro ouvert après la suppression", "3.3 custom:texte après la suppression"]
+            assert vues == ["3.3 custom:texte après la suppression"]
         }
     }
 }

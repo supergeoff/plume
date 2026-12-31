@@ -55,6 +55,9 @@ pub struct AppState {
     pub db: str = ""
     pub helper: u64 = 0u64
     pub helper_ready: bool = false
+    /// Le helper s'est arrêté et n'a pas encore pu être relancé.
+    pub helper_lost: bool = false
+    pub helper_started_ms: u64 = 0u64
     pub next_id: u64 = 1u64
     pub dark: bool = true
     pub window_visible: bool = true

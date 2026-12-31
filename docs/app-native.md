@@ -218,6 +218,10 @@ l'enregistrement, et Blood pilote `prevent_sleep` tant qu'une session est active
   avant de fermer le helper. Les événements `record_levels`, `record_warning` et
   `record_interrupted` sont routés par `session_id` ; le détail du protocole et de `session.json` est
   dans `native/README.md` et `docs/contracts.md`.
+- **Arrêt du helper** : à chaque tour, `watch_helper` vérifie que le processus vit encore. S'il s'est
+  arrêté, la dictée en cours repart à l'envoi, la réunion en cours est clôturée et proposée à la
+  reprise, puis le helper est relancé au plus une fois toutes les 5 s. Aucun enregistrement ne
+  redémarre seul. Un enregistrement en cours ne peut pas être supprimé.
 - **Reprise** : au lancement, une réunion restée `recording` avec de l'audio est clôturée en
   `recorded` avec `halted` et `recovery_id` s'il est vide, sans essai automatique. La modale
   « Reprendre une réunion interrompue » propose « Ignorer » (`recovery:ignore`, qui pose
