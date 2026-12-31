@@ -1,0 +1,388 @@
+/// Partie 6 : réponses inattendues, découpage de l'audio et délais entre essais.
+///
+/// Ces règles portent sur des valeurs trop nombreuses pour être toutes explorées. Elles sont
+/// vérifiées sur des valeurs tirées au hasard, avec une graine fixe : elles sont testées, pas prouvées.
+namespace app
+
+// --- 6.1 : aucune réponse du serveur ou du helper n'arrête Plume ---
+
+priv const REP_NOMBRES: [str; 18] = ["0", "1", "-1", "0.5", "99", "100.1", "1e3", "-1e308", "1e308", "1e400", "1e19", "4294967296", "9223372036854775807", "9223372036854775808", "18446744073709551615", "18446744073709551616", "-9223372036854775808", "0.0000000001"]
+priv const REP_TEXTES: [str; 17] = ["", " ", "A", "B", "queued", "completed", "failed", "cancelled", "denied", "d1", "m1", "é🎧", "<html>502</html>", "{", "{\"segments\":[{\"start\":0,\"end\":1,\"speaker\":\"A\",\"text\":\"x\"}]}", "{\"output\":\"{}\"}", "'; DROP TABLE meetings; --"]
+priv const REP_CLES: [str; 21] = ["text", "segments", "output", "id", "status", "progress", "error", "code", "message", "choices", "content", "start", "end", "speaker", "duration", "duration_ms", "expires_at", "created_at", "data", "bundle_id", "name"]
+priv const REP_STATUTS: [str; 24] = ["200", "201", "204", "0", "100", "301", "400", "401", "403", "404", "413", "429", "500", "502", "599", "600", "65535", "65736", "70000", "4294967496", "-1", "\"200\"", "null", "1e400"]
+
+priv fn rep_dans(liste: [str], x: str) -> bool {
+    for y in liste { if y == x { return true } }
+    false
+}
+
+/// Un JSON quelconque, avec les clés que lisent les parseurs de Plume.
+priv fn rep_json(mut t: std.Tape, reste: u64) -> str {
+    let n = if reste == 0u64 { 5u64 } else { 8u64 }
+    let choix = t.pick(n)
+    if choix == 0u64 { return "null" }
+    if choix == 1u64 { return if t.bool() { "true" } else { "false" } }
+    if choix == 2u64 { return REP_NOMBRES[t.pick(18u64)].clone() }
+    if choix < 5u64 { return "\"${core.json_escape(REP_TEXTES[t.pick(17u64)])}\"" }
+    let corps = ""
+    let combien = t.pick(4u64)
+    let liste = choix == 5u64
+    for i in 0..combien {
+        if i > 0u64 { corps = "${corps}," }
+        if !liste { corps = "${corps}\"${REP_CLES[t.pick(21u64)]}\":" }
+        corps = "${corps}${rep_json(mut t, reste - 1u64)}"
+    }
+    if liste { "[${corps}]" } else { "{${corps}}" }
+}
+
+/// Un corps de réponse : la forme attendue avec des valeurs quelconques, un JSON quelconque ou un texte abîmé.
+priv fn rep_corps(mut t: std.Tape) -> str {
+    let forme = t.pick(7u64)
+    let v = rep_json(mut t, 1u64)
+    let w = rep_json(mut t, 1u64)
+    let corps = match forme {
+        0u64 => rep_json(mut t, 3u64)
+        1u64 => "{\"text\":${v}}"
+        2u64 => "{\"segments\":[{\"start\":${REP_NOMBRES[t.pick(18u64)]},\"end\":${REP_NOMBRES[t.pick(18u64)]},\"speaker\":\"A\",\"text\":\"x\"},{\"speaker\":${v},\"text\":${w}}]}"
+        3u64 => "{\"id\":${v},\"status\":\"${["queued", "in_progress", "completed", "failed", "cancelled"][t.pick(5u64)]}\",\"progress\":${REP_NOMBRES[t.pick(18u64)]},\"output\":${w},\"expires_at\":${REP_NOMBRES[t.pick(18u64)]}}"
+        4u64 => "{\"choices\":[{\"message\":{\"content\":${v}}}]}"
+        5u64 => "{\"error\":{\"code\":${v},\"message\":${w}}}"
+        _ => REP_TEXTES[t.pick(17u64)].clone()
+    }
+    // Une réponse coupée en route.
+    if t.pick(5u64) == 4u64 && corps.is_ascii() { corps[0..t.pick(corps.len() + 1u64)].clone() } else { corps }
+}
+
+test "reponses 6.1 : les parseurs acceptent n'importe quel corps" {
+    verify.property(name: "parseurs", seed: 61u64, trials: 20000u64) { mut t =>
+        let corps = rep_corps(mut t)
+        t.show("corps", corps)
+        let _ = core.parse_dictation_text(corps)
+        let _ = core.parse_diarized(corps)
+        let _ = core.parse_chat_content(corps)
+        let _ = core.parse_models_list(corps)
+        let _ = core.parse_summary_markdown(corps)
+        let _ = parse_resp(corps)
+        let _ = parse_mic_processes(corps)
+        let bon = true
+        if core.parse_task(corps) is .Ok(tache) {
+            let _ = core.poll_decision(tache, 1000u64, "diarized_json")
+            bon = tache.progress_pct <= 100u64
+        }
+        bon
+    }
+}
+
+priv struct RepReel { priv app: AppState, priv base: Vec<u8> }
+
+/// Une dictée et une réunion d'une partie, avec leur audio factice.
+priv fn rep_reel(dir: str) -> RepReel needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let db = std.path.join(dir, "plume.db")
+    let _ = store_init(db)
+    let s = AppState { data_dir: dir.clone(), db: db.clone(), helper: test_echo_helper() }
+    initialize_runtime(mut s)
+    s.settings.audio_url = "http://127.0.0.1:9/v1"
+    s.settings.text_url = "http://127.0.0.1:9/v1"
+    s.settings.clean_model = "m"
+    s.settings.summary_model = "m"
+    let son = Vec.new<u8>()
+    for i in 0..32000u64 { son.push((i % 7u64).to_u8()) }
+    let dd = dictation_audio_dir(dir, 1u64)
+    let md = meeting_audio_dir(dir, 1u64)
+    for d in [dd.clone(), md.clone()] {
+        act_make_dirs(d)
+        for f in ["mic.pcm", "system.pcm", "part-1.flac"] { let _ = act_write_bytes(session_file(d, f), son.view_of()) }
+    }
+    let _ = insert_dictation(db, Dictation { created_at: 100u64, status: "transcribing", has_audio: true, audio_dir: dd })
+    let id = insert_meeting(db, Meeting { title: "T", created_at: 100u64, status: "transcribing", task_id: "t1", parts_count: 1u64, has_system: true })
+    let m = get_meeting(db, id) ?? Meeting {}
+    let _ = update_meeting(db, Meeting { audio_dir: md, ..m })
+    let _ = upsert_part(db, PartRow { meeting_id: id, part: 1u64, status: "queued", task_id: "t1" })
+    let _ = set_part_range(db, id, 1u64, 0u64, 16000u64)
+    s.retries = []
+    s.pending = []
+    RepReel { app: s, base: act_read_bytes(db) }
+}
+
+priv const REP_DEMANDES: [str; 20] = ["dict_transcribe", "meeting_send", "meeting_poll", "meeting_summary", "dict_clean", "test_audio", "test_text", "mic_list", "perm_status", "perm_ask", "hotkey_reg", "hotkey_init", "dict_start", "dict_stop", "dict_stop_cancel", "paste", "clip_set", "target_capture", "meet_start", "meet_stop"]
+priv const REP_EVENEMENTS: [str; 7] = ["record_levels", "record_warning", "record_interrupted", "escape", "hotkey", "mic_processes", "inconnu"]
+priv const REP_CHAMPS: [str; 20] = ["elapsed_ms", "mic_bytes", "system_bytes", "mic_level", "system_level", "session_id", "reason", "message", "error", "microphone", "system_audio", "accessibility", "pasted", "restored", "slot", "phase", "repeat", "apps", "duration_ms", "left_text"]
+
+/// Ce qu'une réponse laisse derrière elle. Vide : tout va bien.
+priv fn rep_verdict(s: AppState, demande: str, succes: bool) -> str needs { std.sys.Fs } {
+    let d = get_dictation(s.db, 1u64) ?? Dictation {}
+    let m = get_meeting(s.db, 1u64) ?? Meeting {}
+    let suite = !s.retries.is_empty() || !s.pending.is_empty()
+    if demande == "dict_transcribe" {
+        if !succes && !d.raw_text.is_empty() { return "un échec est pris pour une transcription" }
+        if (d.status == "pending" || d.status == "transcribing") && !suite { return "dictée sans suite" }
+    }
+    if demande == "meeting_send" || demande == "meeting_poll" {
+        if !succes && m.transcribed { return "un échec est pris pour une transcription" }
+        if !m.transcribed && m.halted.is_empty() && !suite { return "réunion sans suite" }
+    }
+    if demande == "meeting_summary" {
+        if !succes && !m.summary.is_empty() { return "un échec est pris pour un résumé" }
+        if m.summary_pending && !suite { return "résumé sans suite" }
+    }
+    ""
+}
+
+/// Envoie une ligne du helper au vrai code et rend ce qu'elle casse.
+priv fn rep_recevoir(r: RepReel, demande: str, statut: str, ok: bool, corps: str, plus: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    let s = r.app.clone()
+    let _ = act_write_bytes(s.db, r.base.view_of())
+    if demande == "meeting_summary" {
+        let m = get_meeting(s.db, 1u64) ?? Meeting {}
+        let _ = update_meeting(s.db, Meeting { transcribed: true, status: "done", summary_pending: true, ..m })
+    }
+    let extra = if demande == "dict_transcribe" { "0:0:1" } else if demande == "dict_clean" { "0:1" } else if demande == "hotkey_reg" { "dictation:1:2" } else { "1:0" }
+    let evenement = rep_dans(REP_EVENEMENTS, demande)
+    s.dict_session = "d1"
+    s.rec_session = "m1"
+    s.rec_meeting_id = 1u64
+    s.dict_phase = if demande.starts_with("dict_st") || evenement { 1u64 } else { 2u64 }
+    s.rec_active = evenement || demande == "meet_stop"
+    let tete = if evenement { "\"event\":\"${demande}\"" } else { "\"id\":${act_req(mut s, demande, 1u64, extra)}" }
+    process_helper_line(mut s, "{${tete},\"ok\":${ok},\"status\":${statut},\"body\":\"${core.json_escape(corps)}\"${plus}}")
+    let _ = helper_poll(s.helper)
+    let succes = ok && rep_dans(["200", "201", "204"], statut)
+    rep_verdict(s, demande, succes)
+}
+
+/// Statuts de 0 à 65535 : au-delà, voir le défaut plus bas.
+@tag("slow")
+@timeout(ms: 1800000)
+test "reponses 6.1 : aucune ligne du helper n'arrete Plume" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = rep_reel(td.path())
+        let vu = verify.ReachTracker.new()
+        verify.property(name: "helper", seed: 611u64, trials: 6000u64) { mut t =>
+            let demande = if t.pick(4u64) == 3u64 { REP_EVENEMENTS[t.pick(7u64)].clone() } else if t.bool() { REP_DEMANDES[t.pick(5u64)].clone() } else { REP_DEMANDES[t.pick(20u64)].clone() }
+            let statut = REP_STATUTS[t.pick(24u64)].clone()
+            t.assume(!rep_dans(["65736", "70000", "4294967496"], statut))
+            let ok = t.pick(5u64) != 4u64
+            let corps = rep_corps(mut t)
+            let plus = ""
+            for _ in 0..t.pick(5u64) { plus = "${plus},\"${REP_CHAMPS[t.pick(20u64)]}\":${rep_json(mut t, 2u64)}" }
+            t.show("demande", demande)
+            t.show("statut", statut)
+            t.show("corps", corps)
+            t.show("plus", plus)
+            let casse = rep_recevoir(r, demande, statut, ok, corps, plus)
+            t.show("casse", casse)
+            vu.sometimes("transcription reçue", demande == "meeting_send" && ok && statut == "200" && corps.contains("\"segments\""))
+            vu.sometimes("réponse refusée", demande == "dict_transcribe" && statut == "401")
+            casse.is_empty()
+        }
+        vu.assert_all()
+        helper_stop(r.app.helper)
+    }
+}
+
+/// Contrôle : le verdict voit une dictée et une réunion laissées sans suite.
+test "reponses 6.1 controle : le verdict attrape un etat sans suite" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = rep_reel(td.path())
+        assert rep_verdict(r.app, "dict_transcribe", false) == "dictée sans suite"
+        assert rep_verdict(r.app, "meeting_poll", false) == "réunion sans suite"
+        helper_stop(r.app.helper)
+    }
+}
+
+// --- 6.2 : le découpage couvre tout l'audio, sans trou ni doublon, et respecte la durée maximale ---
+
+priv fn rep_plan_casse(plan: [(u64, u64)], total: u64, max: u64) -> str {
+    let pos = 0u64
+    for p in plan {
+        if p.0 > pos { return "trou" }
+        if p.0 < pos { return "doublon" }
+        if p.1 <= p.0 { return "partie vide" }
+        if p.1 - p.0 > max { return "partie trop longue" }
+        pos = p.1
+    }
+    if pos == total { "" } else { "fin manquante" }
+}
+
+test "decoupage 6.2 : chunk_plan couvre tout sans depasser la duree" {
+    let vu = verify.ReachTracker.new()
+    verify.property(name: "decoupage", seed: 62u64, trials: 4000u64) { mut t =>
+        let cadence = 1u64 + t.pick(40u64)
+        let secondes = 1u64 + t.pick(12u64)
+        let total = t.pick(1500u64)
+        let cherche = t.pick(20u64)
+        // Le son peut aussi être plus court ou plus long qu'annoncé.
+        let octets = if t.pick(4u64) == 3u64 { t.pick(3200u64) } else { total * 2u64 }
+        let son = Vec.new<u8>()
+        let force = t.pick(256u64)
+        for i in 0..octets { son.push(if (i / 40u64) % 3u64 == 0u64 { 0u8 } else { ((i * 31u64 + force) % 256u64).to_u8() }) }
+        let plan = core.chunk_plan(total, secondes, cadence, son.view_of(), cherche)
+        t.show("entrée", "total ${total}, ${secondes} s à ${cadence} Hz, recherche ${cherche} s, ${octets} octets")
+        vu.sometimes("au moins quatre parties", plan.len() > 3u64)
+        vu.sometimes("coupe avant la limite", plan.len() > 1u64 && plan[0].1 < secondes * cadence)
+        rep_plan_casse(plan.view_of(), total, secondes * cadence).is_empty()
+    }
+    vu.assert_all()
+}
+
+test "decoupage 6.2 controle : un mauvais plan est refuse" {
+    let trou: Vec<(u64, u64)> = [(0u64, 5u64), (6u64, 10u64)]
+    let doublon: Vec<(u64, u64)> = [(0u64, 5u64), (4u64, 10u64)]
+    let long: Vec<(u64, u64)> = [(0u64, 8u64), (8u64, 10u64)]
+    let court: Vec<(u64, u64)> = [(0u64, 5u64)]
+    let bon: Vec<(u64, u64)> = [(0u64, 5u64), (5u64, 10u64)]
+    assert rep_plan_casse(trou.view_of(), 10u64, 5u64) == "trou"
+    assert rep_plan_casse(doublon.view_of(), 10u64, 6u64) == "doublon"
+    assert rep_plan_casse(long.view_of(), 10u64, 5u64) == "partie trop longue"
+    assert rep_plan_casse(court.view_of(), 10u64, 5u64) == "fin manquante"
+    assert rep_plan_casse(bon.view_of(), 10u64, 5u64) == ""
+}
+
+/// Le parcours réel : les parties préparées par Plume, leurs fichiers et leurs plages en base.
+@tag("slow")
+@timeout(ms: 1800000)
+test "decoupage 6.2 : les parties d'une vraie reunion couvrent tout l'audio" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = rep_reel(td.path())
+        verify.property(name: "parties", seed: 622u64, trials: 12u64, shrink_replays: 8u64) { mut t =>
+            let s = r.app.clone()
+            let _ = act_write_bytes(s.db, r.base.view_of())
+            s.settings.audio_kind = 1u64
+            s.settings.max_seconds = 60u64 + t.pick(30u64)
+            s.settings.max_mb = [1u64, 2u64, 300u64][t.pick(3u64)]
+            let total = 16000u64 * (50u64 + t.pick(150u64)) + t.pick(16000u64)
+            let bruit = t.pick(3u64) + 1u64
+            let son = Vec.new<u8>()
+            let x = 12345u64
+            for i in 0..total {
+                x = (x * 1103515245u64 + 12345u64) % 2147483648u64
+                son.push((x / 65536u64 % 256u64).to_u8())
+                son.push(((x / 256u64) % (bruit * 8u64)).to_u8())
+            }
+            let m = get_meeting(s.db, 1u64) ?? Meeting {}
+            let _ = act_write_bytes(session_file(m.audio_dir, "mic.pcm"), son.view_of())
+            let prete = prepare_meeting_parts(mut s, Meeting { has_system: false, ..m.clone() }, now_ms())
+            t.show("entrée", "${total} échantillons, ${s.settings.max_seconds} s, ${s.settings.max_mb} Mo, prête ${prete}")
+            let apres = get_meeting(s.db, 1u64) ?? Meeting {}
+            // Une partie que même deux moitiés ne font pas tenir arrête la réunion avec une cause.
+            if !prete { return !apres.halted.is_empty() }
+            let plan = Vec.new<(u64, u64)>()
+            let bon = true
+            for k in 1..apres.parts_count + 1u64 {
+                if get_part_range(s.db, 1u64, k) is .Some(p) { plan.push((p.0, p.1)) }
+                let taille = act_read_bytes(session_file(m.audio_dir, "part-${k}.flac")).len()
+                if taille == 0u64 || !core.fits_payload(taille, s.settings.max_mb) { bon = false }
+            }
+            bon && rep_plan_casse(plan.view_of(), total, s.settings.max_seconds * 16000u64).is_empty()
+        }
+        helper_stop(r.app.helper)
+    }
+}
+
+// --- 6.3 : 5 s, 15 s, 30 s, 1 min, 2 min puis 5 min entre deux essais ---
+
+priv const REP_DELAIS: [u64; 6] = [5000u64, 15000u64, 30000u64, 60000u64, 120000u64, 300000u64]
+
+/// Le geste qui lance l'envoi.
+@derive(Eq, Copy, Show)
+priv enum RepGeste { FinDictee, Transcrire, Refaire, FinReunion, Renvoyer }
+
+/// Fait échouer `pannes` envois de suite et rend le premier délai imprévu.
+priv fn rep_delais(r: RepReel, geste: RepGeste, pannes: [str]) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    let s = r.app.clone()
+    let _ = act_write_bytes(s.db, r.base.view_of())
+    let m = get_meeting(s.db, 1u64) ?? Meeting {}
+    let _ = update_meeting(s.db, Meeting { status: "recorded", task_id: "", halted: if geste is .Renvoyer { "arrêt" } else { "" }, ..m })
+    let _ = upsert_part(s.db, PartRow { meeting_id: 1u64, part: 1u64, status: "pending" })
+    match geste {
+        .FinDictee => { let _ = send_dictation_audio(mut s, 1u64, 0u64, now_ms(), false, true) }
+        .Transcrire => { transcribe_saved_dictation(mut s, 1u64) }
+        .Refaire => { retranscribe_dictation(mut s, 1u64) }
+        .FinReunion => { add_retry(mut s, "meeting_resume", 1u64, 0u64, 1u64, 0u64) }
+        .Renvoyer => { resend_meeting(mut s, 1u64) }
+    }
+    if geste is .FinReunion | .Renvoyer { process_retries(mut s, now_ms()) }
+    for i in 0..pannes.len() {
+        if s.pending.len() != 1u64 { return "essai ${i} : ${s.pending.len()} demandes en cours" }
+        let avant = now_ms()
+        process_helper_line(mut s, "{\"id\":${s.pending[0].id},\"ok\":${pannes[i] != "0"},\"status\":${pannes[i]},\"body\":\"\"}")
+        let _ = helper_poll(s.helper)
+        if s.retries.len() != 1u64 { return "essai ${i} : ${s.retries.len()} essais programmés" }
+        let voulu = REP_DELAIS[std.num.min(i, 5u64)]
+        let vu = s.retries[0].at_ms - avant
+        // Le calcul lui-même prend quelques millisecondes.
+        if vu < voulu || vu > voulu + 1500u64 { return "essai ${i} : environ ${vu / 1000u64} s au lieu de ${voulu / 1000u64} s" }
+        s.retries[0].at_ms = 1u64
+        process_retries(mut s, now_ms())
+    }
+    ""
+}
+
+test "delais 6.3 : la progression est respectee apres un enregistrement" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = rep_reel(td.path())
+        verify.property(name: "delais", seed: 63u64, trials: 40u64, shrink_replays: 40u64) { mut t =>
+            let geste = if t.bool() { RepGeste.FinDictee } else { RepGeste.FinReunion }
+            let pannes: Vec<str> = []
+            for _ in 0..1u64 + t.pick(8u64) { pannes.push(["0", "429", "500", "503", "599"][t.pick(5u64)].clone()) }
+            let casse = rep_delais(r, geste, pannes.view_of())
+            t.show("cas", "${geste} : ${casse}")
+            casse.is_empty()
+        }
+        helper_stop(r.app.helper)
+    }
+}
+
+// --- Défauts reproduits sur le vrai code : ces tests échouent tant que le défaut existe ---
+
+test "defaut 6.1 : un statut hors plage est pris pour une reussite" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = rep_reel(td.path())
+        let casse = rep_recevoir(r, "dict_transcribe", "65736", true, "erreur du serveur", "")
+        helper_stop(r.app.helper)
+        assert casse == ""
+    }
+}
+
+test "defaut 6.3 : Transcrire une dictee gardee attend trop avant le deuxieme essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = rep_reel(td.path())
+        let casse = rep_delais(r, .Transcrire, ["503"])
+        helper_stop(r.app.helper)
+        assert casse == ""
+    }
+}
+
+test "defaut 6.3 : Refaire une dictee attend trop avant le deuxieme essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = rep_reel(td.path())
+        let casse = rep_delais(r, .Refaire, ["503"])
+        helper_stop(r.app.helper)
+        assert casse == ""
+    }
+}
+
+test "defaut 6.3 : Renvoyer une reunion attend trop avant le deuxieme essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = rep_reel(td.path())
+        let casse = rep_delais(r, .Renvoyer, ["503"])
+        helper_stop(r.app.helper)
+        assert casse == ""
+    }
+}
