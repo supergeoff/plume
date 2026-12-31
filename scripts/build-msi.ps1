@@ -16,7 +16,7 @@ if (-not (Test-Path -LiteralPath $wix)) {
 & $wix extension add -g "WixToolset.Util.wixext/$WixVersion"
 if ($LASTEXITCODE -ne 0) { throw "extension WiX introuvable" }
 
-# Windows Installer n'accepte que x.y.z : « 4.0.4-dev » devient 4.0.4.
+# Windows Installer n'accepte que x.y.z : « 4.0.5-dev » devient 4.0.5.
 $numeric = $Version.TrimStart("v") -replace '-.*$', ''
 & $wix build (Join-Path $Root "packaging\windows\plume.wxs") -arch x64 -pdbtype none `
     -ext "WixToolset.Util.wixext/$WixVersion" `
