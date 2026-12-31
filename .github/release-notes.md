@@ -1,13 +1,17 @@
 ## Plume pour macOS
 
-Cette version installe l'hôte natif et l'orchestration version 2, avec l'interface version 3. Le
-collage vise l'application où la dictée a été lancée, refuse d'écraser un presse-papiers protégé et
-restaure le contenu d'origine s'il n'a pas changé. Chaque raccourci s'enregistre par créneau après
-vérification, sans perdre l'ancien en cas de conflit, et Échap nu est détecté de façon fiable. Une
-dictée et une réunion peuvent tourner en même temps, avec des pistes alignées, une reprise proposée
-au lancement et des essais persistants. L'import audio est validé avant extraction, la détection des
-réunions se limite aux applications qui utilisent le micro, et Windows affiche des notifications avec
-boutons sans voler le focus.
+Cette version corrige des erreurs, sans nouvelle fonction. Elles concernent aussi Windows.
+
+- **Micro** : il n'est plus jamais oublié ouvert après un refus, un texte tardif ou un arrêt du module audio.
+  Un enregistrement en cours ne peut plus être supprimé avant d'être arrêté.
+- **Dictées et réunions** : une dictée annulée ne part plus au serveur après une coupure. Un ancien résultat ou un
+  ancien résumé ne remplace plus le nouveau, et une partie ne reçoit plus le texte d'une autre.
+- **Export** : un fichier modifié à la main n'est jamais écrasé, deux réunions ne partagent plus un fichier, et un
+  nouveau dossier d'export est rempli tout de suite.
+- **Audio** : celui des dictées annulées est effacé après le délai de conservation choisi.
+- **Détection** : une réunion n'est proposée qu'une fois, même si le micro est coupé ou si Plume redémarre.
+  « Ne plus proposer » vaut pour un seul navigateur. Un choix fait avant cette version les fait tous taire.
+- **Attente du serveur** : après Transcrire, Refaire ou Renvoyer, le deuxième essai part au bout de 5 secondes.
 
 Téléchargez `Plume-<version>-macos-arm64.dmg`, ouvrez-le et glissez Plume dans le dossier Applications.
 Le fichier `Plume-<version>-macos-arm64.zip` contient la même application, et `SHA256SUMS.txt` permet de vérifier les fichiers.
