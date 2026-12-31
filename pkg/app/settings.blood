@@ -66,9 +66,9 @@ fn str_or(v: Option<str>, fallback: str) -> str {
 }
 
 /// Une ancienne consigne par défaut, enregistrée par un simple clic, laisse la place à la nouvelle.
-priv fn own_clean_prompt(saved: str) -> str {
+priv fn own_prompt(saved: str, formers: [str]) -> str {
     let text = saved.trim()
-    for former in core.former_clean_prompts() {
+    for former in formers {
         if text == former { return "" }
     }
     saved.clone()
@@ -87,8 +87,8 @@ pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
         text_key: str_or(get_setting(path, "text_key"), d.text_key)
         clean_model: str_or(get_setting(path, "clean_model"), d.clean_model)
         summary_model: str_or(get_setting(path, "summary_model"), d.summary_model)
-        clean_prompt: own_clean_prompt(str_or(get_setting(path, "clean_prompt"), d.clean_prompt))
-        summary_prompt: str_or(get_setting(path, "summary_prompt"), d.summary_prompt)
+        clean_prompt: own_prompt(str_or(get_setting(path, "clean_prompt"), d.clean_prompt), core.former_clean_prompts())
+        summary_prompt: own_prompt(str_or(get_setting(path, "summary_prompt"), d.summary_prompt), core.former_summary_prompts())
         dict_key: parse_u32(get_setting(path, "dict_key"), d.dict_key)
         dict_mods: parse_u32(get_setting(path, "dict_mods"), d.dict_mods)
         shortcut_mode: parse_u64(get_setting(path, "shortcut_mode"), d.shortcut_mode)
