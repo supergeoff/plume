@@ -1,0 +1,592 @@
+/// Modèle n° 4 : export.
+///
+/// Le modèle suit deux réunions de même titre commencées dans la même minute, donc candidates au même
+/// nom de fichier, et le contenu de chaque fichier du dossier d'export. Comme les modèles précédents,
+/// il existe en deux versions : le comportement voulu, prouvé, et le code actuel (`EXP_CODE`), comparé
+/// au vrai `AppState`.
+///
+/// Laissés de côté : le texte des fichiers, le changement de titre, le résumé (il réécrit comme un
+/// renommage) et le changement de dossier. Quatre noms par sorte de fichier au lieu de 200.
+namespace app
+
+/// Le contenu d'un fichier. `A0` et `A1` : la réunion A avant et après un renommage de locuteur.
+/// `Commun` : le même texte pour les deux réunions, possible en VTT, qui ne porte ni titre ni date.
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum ExpTexte { Rien, Main, A0, A1, B0, B1, Commun }
+
+/// Les fichiers d'une sorte : `X`, `X 2`, `X 3`, `X 2 2`.
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct ExpNoms { priv n1: ExpTexte, priv n2: ExpTexte, priv n3: ExpTexte, priv n4: ExpTexte }
+
+/// Ce que Plume sait d'une réunion. `md` et `vtt` : numéro du fichier noté, 0 s'il n'y en a pas.
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct ExpReunion {
+    priv finie: bool
+    priv renommee: bool
+    priv md: u8
+    priv vtt: u8
+    priv md_dernier: ExpTexte
+    priv vtt_dernier: ExpTexte
+    priv essai: bool
+}
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct ExpEtat {
+    priv a: ExpReunion
+    priv b: ExpReunion
+    priv md: ExpNoms
+    priv vtt: ExpNoms
+    /// Le dossier d'export est là.
+    priv present: bool
+    /// L'écriture des VTT échoue (disque plein, fichier verrouillé), celle des Markdown passe.
+    priv bloque: bool
+    /// Modifications à la main encore permises.
+    priv mains: u8
+    /// Un fichier modifié à la main a été écrasé.
+    priv ecrase: bool
+}
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum ExpAct {
+    /// La transcription de A (0) ou de B (1) se termine.
+    Finir(u8)
+    Renommer(u8)
+    Essai(u8)
+    ModifierMd(u8)
+    ModifierVtt(u8)
+    Debrancher, Rebrancher, Bloquer, Debloquer, Redemarre
+}
+
+@derive(Copy)
+priv struct ExpDefauts {
+    /// Un fichier d'une autre réunion au contenu identique est pris pour le sien.
+    priv fichier_partage: bool = false
+    /// Si un des deux fichiers échoue, l'emplacement de l'autre est oublié.
+    priv reussite_oubliee: bool = false
+    /// Quand tous les noms sont pris, le dernier essayé est écrasé. Le code réel ne le fait qu'après
+    /// 200 noms : ce défaut est vérifié par un test direct, pas par la comparaison.
+    priv dernier_nom_ecrase: bool = false
+    // Fautes inventées.
+    priv empreinte_ignoree: bool = false
+    priv dossier_absent_oublie: bool = false
+    priv echec_oublie: bool = false
+}
+
+priv const EXP_CODE: ExpDefauts = ExpDefauts { fichier_partage: true, reussite_oubliee: true }
+
+@derive(Copy)
+priv struct ExpModele {
+    priv regles: bool = true
+    /// Pour la comparaison : une action qui demanderait un cinquième nom n'est pas jouée.
+    priv quatre_noms: bool = false
+    /// Pour découper la comparaison : modifications à la main et pannes permises.
+    priv mains: u8 = 2u8
+    priv pannes: bool = true
+    priv defauts: ExpDefauts = ExpDefauts {}
+}
+
+priv const EXP_VIDE: ExpReunion = ExpReunion { finie: false, renommee: false, md: 0u8, vtt: 0u8, md_dernier: .Rien, vtt_dernier: .Rien, essai: false }
+priv const EXP_AUCUN: ExpNoms = ExpNoms { n1: .Rien, n2: .Rien, n3: .Rien, n4: .Rien }
+priv const EXP_DEBUT: ExpEtat = ExpEtat { a: EXP_VIDE, b: EXP_VIDE, md: EXP_AUCUN, vtt: EXP_AUCUN, present: true, bloque: false, mains: 2u8, ecrase: false }
+
+priv fn exp_lire(n: ExpNoms, i: u8) -> ExpTexte { match i { 1u8 => n.n1, 2u8 => n.n2, 3u8 => n.n3, 4u8 => n.n4, _ => .Rien } }
+priv fn exp_mettre(n: ExpNoms, i: u8, t: ExpTexte) -> ExpNoms {
+    match i { 1u8 => ExpNoms { n1: t, ..n }, 2u8 => ExpNoms { n2: t, ..n }, 3u8 => ExpNoms { n3: t, ..n }, 4u8 => ExpNoms { n4: t, ..n }, _ => n }
+}
+
+/// Le premier nom libre à côté de `cible`, 0 s'il dépasse les quatre du modèle.
+priv fn exp_libre(n: ExpNoms, cible: u8) -> u8 {
+    if cible == 1u8 { return if n.n2 is .Rien { 2u8 } else if n.n3 is .Rien { 3u8 } else { 0u8 } }
+    if cible == 2u8 && n.n4 is .Rien { 4u8 } else { 0u8 }
+}
+
+@derive(Copy)
+priv struct ExpSuite { priv noms: ExpNoms, priv place: u8, priv ok: bool, priv ecrase: bool, priv plein: bool }
+
+/// Écrit un fichier. `place` est celui que la réunion a déjà, 0 si elle n'en a pas.
+priv fn exp_ecrire(f: ExpDefauts, noms: ExpNoms, place: u8, dernier: ExpTexte, neuf: ExpTexte, bloque: bool) -> ExpSuite {
+    let cible = if place == 0u8 { 1u8 } else { place }
+    let la = exp_lire(noms, cible)
+    let sien = place != 0u8
+    let rate = ExpSuite { noms: noms, place: cible, ok: false, ecrase: false, plein: false }
+    if la == neuf && (sien || f.fichier_partage) { return ExpSuite { ok: true, ..rate } }
+    if la is .Rien || (sien && (la == dernier || f.empreinte_ignoree)) {
+        if bloque { return rate }
+        return ExpSuite { noms: exp_mettre(noms, cible, neuf), place: cible, ok: true, ecrase: la is .Main, plein: false }
+    }
+    let libre = exp_libre(noms, cible)
+    if libre == 0u8 {
+        if !f.dernier_nom_ecrase || bloque { return ExpSuite { plein: true, ..rate } }
+        let dernier_nom = if cible == 1u8 { 3u8 } else { 4u8 }
+        return ExpSuite { noms: exp_mettre(noms, dernier_nom, neuf), place: dernier_nom, ok: true, ecrase: exp_lire(noms, dernier_nom) is .Main, plein: true }
+    }
+    if bloque { return rate }
+    ExpSuite { noms: exp_mettre(noms, libre, neuf), place: libre, ok: true, ecrase: false, plein: false }
+}
+
+priv fn exp_md(k: u8, r: ExpReunion) -> ExpTexte { if k == 0u8 { if r.renommee { .A1 } else { .A0 } } else if r.renommee { .B1 } else { .B0 } }
+priv fn exp_vtt(k: u8, r: ExpReunion) -> ExpTexte { if !r.renommee { .Commun } else if k == 0u8 { .A1 } else { .B1 } }
+priv fn exp_reunion(s: ExpEtat, k: u8) -> ExpReunion { if k == 0u8 { s.a } else { s.b } }
+priv fn exp_poser(s: ExpEtat, k: u8, r: ExpReunion) -> ExpEtat { if k == 0u8 { ExpEtat { a: r, ..s } } else { ExpEtat { b: r, ..s } } }
+
+priv fn exp_exporter(m: ExpModele, s: ExpEtat, k: u8) -> Option<ExpEtat> {
+    let f = m.defauts
+    let r = exp_reunion(s, k)
+    if !s.present { return .Some(exp_poser(s, k, ExpReunion { essai: !f.dossier_absent_oublie, ..r })) }
+    let md = exp_ecrire(f, s.md, r.md, r.md_dernier, exp_md(k, r), false)
+    let vtt = exp_ecrire(f, s.vtt, r.vtt, r.vtt_dernier, exp_vtt(k, r), s.bloque)
+    if m.quatre_noms && (md.plein || vtt.plein) { return .None }
+    let ok = md.ok && vtt.ok
+    if md.ok && (ok || !f.reussite_oubliee) { r.md = md.place; r.md_dernier = exp_md(k, r) }
+    if vtt.ok && (ok || !f.reussite_oubliee) { r.vtt = vtt.place; r.vtt_dernier = exp_vtt(k, r) }
+    r.essai = !ok && !f.echec_oublie
+    .Some(ExpEtat { md: md.noms, vtt: vtt.noms, ecrase: s.ecrase || md.ecrase || vtt.ecrase, ..exp_poser(s, k, r) })
+}
+
+priv fn exp_pas(m: ExpModele, s: ExpEtat, a: ExpAct) -> Option<ExpEtat> {
+    match a {
+        .Finir(k) => {
+            let r = exp_reunion(s, k)
+            if r.finie { return .None }
+            exp_exporter(m, exp_poser(s, k, ExpReunion { finie: true, ..r }), k)
+        }
+        .Renommer(k) => {
+            let r = exp_reunion(s, k)
+            if !r.finie || r.renommee { return .None }
+            exp_exporter(m, exp_poser(s, k, ExpReunion { renommee: true, ..r }), k)
+        }
+        .Essai(k) => if exp_reunion(s, k).essai { exp_exporter(m, s, k) } else { .None }
+        .ModifierMd(i) => {
+            let la = exp_lire(s.md, i)
+            if !s.present || s.mains == 0u8 || la is .Rien | .Main { return .None }
+            .Some(ExpEtat { md: exp_mettre(s.md, i, .Main), mains: s.mains - 1u8, ..s })
+        }
+        .ModifierVtt(i) => {
+            let la = exp_lire(s.vtt, i)
+            if !s.present || s.mains == 0u8 || la is .Rien | .Main { return .None }
+            .Some(ExpEtat { vtt: exp_mettre(s.vtt, i, .Main), mains: s.mains - 1u8, ..s })
+        }
+        .Debrancher => if s.present && m.pannes { .Some(ExpEtat { present: false, ..s }) } else { .None }
+        .Rebrancher => if s.present { .None } else { .Some(ExpEtat { present: true, ..s }) }
+        .Bloquer => if s.bloque || !s.present || !m.pannes { .None } else { .Some(ExpEtat { bloque: true, ..s }) }
+        .Debloquer => if s.bloque && s.present { .Some(ExpEtat { bloque: false, ..s }) } else { .None }
+        .Redemarre => .Some(s)
+    }
+}
+
+priv fn exp_casse(regle: str, quoi: str) -> verify.FailureId { verify.FailureId.invariant(regle, verify.FailureKind.Custom(quoi.clone())) }
+
+/// Vrai si un même contenu exporté occupe deux fichiers.
+priv fn exp_double(n: ExpNoms) -> bool {
+    for i in 1u8..5u8 { for j in 1u8..i {
+        let t = exp_lire(n, i)
+        if t == exp_lire(n, j) && !(t is .Rien | .Main) { return true }
+    } }
+    false
+}
+
+impl verify.Model<ExpEtat, ExpAct> for ExpModele {
+    fn init(m: Self, mut inits: Vec<ExpEtat>) { inits.push(ExpEtat { mains: m.mains, ..EXP_DEBUT }) }
+    fn actions(m: Self, s: ExpEtat, mut out: Vec<ExpAct>) {
+        let toutes: [ExpAct; 19] = [
+            .Finir(0u8), .Finir(1u8), .Renommer(0u8), .Renommer(1u8), .Essai(0u8), .Essai(1u8)
+            .ModifierMd(1u8), .ModifierMd(2u8), .ModifierMd(3u8), .ModifierMd(4u8)
+            .ModifierVtt(1u8), .ModifierVtt(2u8), .ModifierVtt(3u8), .ModifierVtt(4u8)
+            .Debrancher, .Rebrancher, .Bloquer, .Debloquer, .Redemarre
+        ]
+        for i in 0..19 { if exp_pas(m, s, toutes[i]) is .Some(_) { out.push(toutes[i]) } }
+    }
+    fn step(m: Self, s: ExpEtat, a: ExpAct) -> Option<ExpEtat> { exp_pas(m, s, a) }
+    fn check(m: Self, s: ExpEtat, mut broken: Vec<verify.FailureId>) {
+        if !m.regles { return }
+        if s.ecrase { broken.push(exp_casse("4.1", "fichier modifié à la main écrasé")) }
+        if (s.a.md != 0u8 && s.a.md == s.b.md) || (s.a.vtt != 0u8 && s.a.vtt == s.b.vtt) { broken.push(exp_casse("4.2", "un fichier pour deux réunions")) }
+        for k in 0u8..2u8 {
+            let r = exp_reunion(s, k)
+            if r.finie && !r.essai && !(r.md_dernier == exp_md(k, r) && r.vtt_dernier == exp_vtt(k, r)) { broken.push(exp_casse("4.3", "export en retard sans suite")) }
+            let md = exp_lire(s.md, r.md)
+            let vtt = exp_lire(s.vtt, r.vtt)
+            let perdu = if k == 0u8 { md is .B0 | .B1 || vtt is .B0 | .B1 } else { md is .A0 | .A1 || vtt is .A0 | .A1 }
+            if perdu { broken.push(exp_casse("4.2", "fichier remplacé par celui de l'autre réunion")) }
+        }
+        if exp_double(s.md) { broken.push(exp_casse("4.5", "copies en série")) }
+    }
+}
+
+impl verify.Named<ExpAct> for ExpModele {
+    fn action_name(_m: Self, a: ExpAct) -> str { "${a}" }
+}
+
+priv fn exp_spec(m: ExpModele) -> verify.Spec<ExpModele, ExpEtat, ExpAct, verify.Exact<ExpModele, ExpEtat>> { verify.spec<ExpModele, ExpEtat, ExpAct>(m) }
+
+test "modele export : le comportement voulu respecte les regles" {
+    provide { std.sys.Host } {
+        let trouve = exp_spec(ExpModele {}).try_explore(.{ name: "export" })
+        std.sys.Stdio.eprintln("modele 4 : ${trouve.space.states_len()} états, ${trouve.space.generated_edges()} transitions")
+        trouve.verdict.assert_proved()
+        let vu = verify.ReachTracker.new()
+        for i in 0..trouve.space.states_len() {
+            if trouve.space.get_cloned(i) is .Some(s) {
+                vu.sometimes("deux réunions exportées", s.a.md != 0u8 && s.b.md != 0u8 && s.a.vtt != 0u8 && s.b.vtt != 0u8)
+                vu.sometimes("fichier modifié gardé, nouvelle version à côté", s.md.n1 is .Main && s.a.md > 1u8)
+                vu.sometimes("dossier absent, essai programmé", !s.present && s.a.essai)
+                vu.sometimes("Markdown écrit, VTT en échec", s.bloque && s.a.essai && s.a.md != 0u8 && s.a.vtt == 0u8)
+                vu.sometimes("tous les noms pris", exp_libre(s.md, 1u8) == 0u8)
+            }
+        }
+        vu.assert_all()
+    }
+}
+
+priv fn exp_mutant(nom: str, f: ExpDefauts, regle: str, quoi: str) -> verify.BreakVerdict {
+    let preuve = exp_spec(ExpModele { defauts: f }).try_explore(.{ name: "export" }).verdict
+    verify.breaks(nom, preuve, op: .Some(regle.clone()), kind: .Some(verify.FailureKind.Custom(quoi.clone())))
+}
+
+test "modele export : retrouve seul chaque defaut du code" {
+    let d = ExpDefauts {}
+    verify.assert_all_break([
+        exp_mutant("fichier partagé", ExpDefauts { fichier_partage: true, ..d }, "4.2", "un fichier pour deux réunions")
+        exp_mutant("réussite oubliée", ExpDefauts { reussite_oubliee: true, ..d }, "4.5", "copies en série")
+        exp_mutant("dernier nom écrasé", ExpDefauts { dernier_nom_ecrase: true, ..d }, "4.1", "fichier modifié à la main écrasé")
+    ])
+}
+
+test "modele export : attrape les fautes inventees" {
+    let d = ExpDefauts {}
+    verify.assert_all_break([
+        exp_mutant("empreinte ignorée", ExpDefauts { empreinte_ignoree: true, ..d }, "4.1", "fichier modifié à la main écrasé")
+        exp_mutant("dossier absent oublié", ExpDefauts { dossier_absent_oublie: true, ..d }, "4.3", "export en retard sans suite")
+        exp_mutant("échec oublié", ExpDefauts { echec_oublie: true, ..d }, "4.3", "export en retard sans suite")
+    ])
+}
+
+/// La règle 4.1 n'y figure pas : le code réel ne la casse qu'après 200 noms (test direct plus bas).
+test "modele export : le code actuel casse exactement ces regles" {
+    let e = exp_spec(ExpModele { regles: false, quatre_noms: true, defauts: EXP_CODE }).try_explore(.{ name: "export" })
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("modele 4, code actuel : ${e.space.states_len()} états, ${e.space.generated_edges()} transitions") }
+    e.verdict.assert_proved()
+    let vues: Vec<str> = []
+    for i in 0..e.space.states_len() {
+        if e.space.get_cloned(i) is .Some(s) {
+            let casse: Vec<verify.FailureId> = []
+            verify.Model.check(ExpModele {}, s, mut casse)
+            for id in casse { let k = id.text(); if !vues.contains(k) { vues.push(k) } }
+        }
+    }
+    vues.sort()
+    assert vues == ["4.2 custom:fichier remplacé par celui de l'autre réunion", "4.2 custom:un fichier pour deux réunions", "4.5 custom:copies en série"]
+}
+
+// --- Lien avec le vrai code ---
+
+/// Le vrai `AppState`, une base et un dossier d'export temporaires. L'état observé vient des vrais
+/// fichiers ; seul le fait qu'une modification à la main ait disparu est retenu par le test.
+priv struct ExpReel {
+    priv racine: str
+    priv app: AppState
+    priv base: str
+    priv present: bool
+    priv bloque: bool
+    priv mains: u8
+    priv modifies: Vec<str>
+}
+
+priv fn exp_reel(racine: str, mains: u8) -> ExpReel { ExpReel { racine: racine.clone(), app: AppState {}, base: "", present: true, bloque: false, mains: mains, modifies: [] } }
+
+priv fn exp_dossier(r: ExpReel) -> str { std.path.join(r.racine, if r.present { "exports" } else { "debranche" }) }
+priv fn exp_nom(r: ExpReel, i: u8) -> str { match i { 1u8 => r.base.clone(), 2u8 => "${r.base} 2", 3u8 => "${r.base} 3", _ => "${r.base} 2 2" } }
+
+priv fn exp_lancer(mut r: ExpReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let helper = if r.app.helper != 0u64 { r.app.helper } else { test_echo_helper() }
+    if r.app.detector_raw != 0u64 { let _ = std.hot.try_box_take<core.Detector>(r.app.detector_raw) }
+    let s = AppState { data_dir: r.racine.clone(), db: std.path.join(r.racine, "plume.db"), helper: helper }
+    s.settings.export_dir = std.path.join(r.racine, "exports")
+    s.settings.summarize_auto = false
+    initialize_runtime(mut s)
+    r.app = s
+}
+
+priv fn exp_zero(mut r: ExpReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let db = std.path.join(r.racine, "plume.db")
+    let _ = store_init(db)
+    act_make_dirs(std.path.join(r.racine, "exports"))
+    // Même titre, même minute, dix secondes d'écart.
+    for k in 0..2u64 {
+        let date = 1798551000u64 + k * 10u64
+        r.base = core.export_base_name("Teams", date, offset_minutes())
+        let id = insert_meeting(db, Meeting { title: "Teams", app_name: "Teams", created_at: date, status: "recorded", halted: "test" })
+        let _ = upsert_part(db, PartRow { meeting_id: id, part: 1u64, status: "done" })
+        let segs: Vec<core.Segment> = [core.Segment { start_ms: 0u64, end_ms: 1000u64, speaker: "A", text: "Bonjour" }]
+        let _ = replace_segments(db, id, 1u64, segs.view_of())
+        let _ = set_speaker_name(db, id, 1u64, "A", "Moi")
+    }
+    exp_lancer(mut r)
+}
+
+priv fn exp_reconnaitre(texte: str, md: bool) -> ExpTexte {
+    if texte.is_empty() { return .Rien }
+    if texte == "main" { return .Main }
+    if texte.contains("NomA") { return .A1 }
+    if texte.contains("NomB") { return .B1 }
+    if !md { .Commun } else if texte.contains(":00+") || texte.contains(":00Z") || texte.contains(":00-") { .A0 } else { .B0 }
+}
+
+/// Quel texte porte cette empreinte : on la compare à celle des contenus que Plume produirait.
+priv fn exp_note(r: ExpReel, k: u8, chemin: str, empreinte: str, md: bool) -> (u8, ExpTexte) needs { std.sys.Clock, std.sys.Fs } {
+    if chemin.is_empty() { return (0u8, .Rien) }
+    let place = 99u8
+    for i in 1u8..5u8 { if act_base_name(chemin) == "${exp_nom(r, i)}${if md { ".md" } else { ".vtt" }}" { place = i } }
+    let id = k.to_u64() + 1u64
+    let m = get_meeting(r.app.db, id) ?? Meeting {}
+    for renommee in [false, true] {
+        let nom = if !renommee { "Moi" } else if k == 0u8 { "NomA" } else { "NomB" }
+        let bloc = core.TranscriptBlock { part: 1u64, segments: list_segments(r.app.db, id, 1u64), speakers: [core.Speaker { label: "A", name: nom.clone() }] }
+        let blocs: Vec<core.TranscriptBlock> = []
+        blocs.push(move bloc)
+        let texte = if md {
+            let meta = core.ExportMeta { title: "Teams", date_iso: core.format_iso8601(m.created_at, offset_minutes()), duration_s: 0u64 }
+            core.render_markdown(meta, "", blocs.view_of())
+        } else { core.render_vtt(blocs.view_of()) }
+        if core.fingerprint(texte) == empreinte { return (place, exp_reconnaitre(texte, md)) }
+    }
+    (place, .Main)
+}
+
+priv fn exp_noter(mut r: ExpReel) -> ExpEtat needs { std.sys.Clock, std.sys.Fs, Native } {
+    let _ = helper_poll(r.app.helper)
+    let vu = ExpEtat { present: r.present, bloque: r.bloque, mains: r.mains, ..EXP_DEBUT }
+    let dir = exp_dossier(r)
+    for i in 1u8..5u8 {
+        vu.md = exp_mettre(vu.md, i, exp_reconnaitre(read_text_file(std.path.join(dir, "${exp_nom(r, i)}.md")), true))
+        vu.vtt = exp_mettre(vu.vtt, i, exp_reconnaitre(read_text_file(std.path.join(dir, "${exp_nom(r, i)}.vtt")), false))
+    }
+    for f in r.modifies { if read_text_file(std.path.join(dir, f)) != "main" { vu.ecrase = true } }
+    for k in 0u8..2u8 {
+        let id = k.to_u64() + 1u64
+        let m = get_meeting(r.app.db, id) ?? Meeting {}
+        let (md, md_dernier) = exp_note(r, k, m.export_md, m.export_md_fp, true)
+        let (vtt, vtt_dernier) = exp_note(r, k, m.export_vtt, m.export_vtt_fp, false)
+        let renommee = false
+        for l in list_speakers(r.app.db, id, 1u64) { if l.name != "Moi" { renommee = true } }
+        vu = exp_poser(vu, k, ExpReunion { finie: m.transcribed, renommee, md, vtt, md_dernier, vtt_dernier, essai: has_retry(r.app, "export", id, 0u64) })
+    }
+    // Règle 4.4 : tout autre fichier que les huit attendus, un son par exemple, se verrait comme un écart.
+    let attendus: Vec<str> = []
+    for i in 1u8..5u8 { for ext in [".md", ".vtt"] { attendus.push("${exp_nom(r, i)}${ext}") } }
+    let fichiers = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => { vu.mains = 99u8; return vu } }
+    for f in fichiers { if !attendus.contains(f.name) && !(r.bloque && f.name.ends_with(".vtt.tmp")) { vu.mains = 98u8 } }
+    if r.present == act_exists(std.path.join(r.racine, "debranche")) { vu.mains = 97u8 }
+    vu
+}
+
+/// Fait échouer l'écriture des VTT en occupant le nom de leurs fichiers temporaires.
+priv fn exp_bloquer(r: ExpReel, oui: bool) needs { std.sys.Fs } {
+    for i in 1u8..5u8 {
+        let tmp = std.path.join(exp_dossier(r), "${exp_nom(r, i)}.vtt.tmp")
+        if oui { act_make_dirs(tmp) } else { act_remove_tree(tmp) }
+    }
+}
+
+priv fn exp_modifier(mut r: ExpReel, i: u8, ext: str) -> bool needs { std.sys.Fs } {
+    let nom = "${exp_nom(r, i)}${ext}"
+    r.mains -= 1u8
+    r.modifies.push(nom.clone())
+    write_text_file(std.path.join(exp_dossier(r), nom), "main")
+}
+
+priv fn exp_jouer(mut r: ExpReel, a: ExpAct) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    match a {
+        .Finir(k) => finalize_meeting(mut r.app, k.to_u64() + 1u64)
+        .Renommer(k) => {
+            r.app.detail_id = k.to_u64() + 1u64
+            rename_speaker_field(mut r.app, "speaker:1:A", if k == 0u8 { "NomA" } else { "NomB" })
+            true
+        }
+        .Essai(k) => {
+            let vu = false
+            for i in 0..r.app.retries.len() {
+                let voulu = r.app.retries[i].kind == "export" && r.app.retries[i].id == k.to_u64() + 1u64
+                if voulu { vu = true }
+                r.app.retries[i].at_ms = if voulu { 1u64 } else { 9000000000000u64 }
+            }
+            process_retries(mut r.app, now_ms())
+            vu
+        }
+        .ModifierMd(i) => exp_modifier(mut r, i, ".md")
+        .ModifierVtt(i) => exp_modifier(mut r, i, ".vtt")
+        .Debrancher | .Rebrancher => {
+            let avant = exp_dossier(r)
+            r.present = !r.present
+            match (try std.sys.Fs.rename(avant, exp_dossier(r))) { .Ok { .. } => true, .Err { .. } => false }
+        }
+        .Bloquer => { r.bloque = true; exp_bloquer(r, true); true }
+        .Debloquer => { r.bloque = false; exp_bloquer(r, false); true }
+        .Redemarre => { exp_lancer(mut r); true }
+    }
+}
+
+priv struct ExpFichier { priv nom: str, priv texte: str }
+
+/// Le vrai état à un moment : la mémoire de Plume, sa base et les fichiers exportés.
+priv struct ExpPhoto { priv reel: ExpReel, priv base: Vec<u8>, priv fichiers: Vec<ExpFichier>, priv noeud: u64 }
+
+priv fn exp_photographier(r: ExpReel, noeud: u64) -> ExpPhoto needs { std.sys.Fs } {
+    let fichiers: Vec<ExpFichier> = []
+    for i in 1u8..5u8 { for ext in [".md", ".vtt"] {
+        let nom = "${exp_nom(r, i)}${ext}"
+        let texte = read_text_file(std.path.join(exp_dossier(r), nom))
+        if !texte.is_empty() { fichiers.push(ExpFichier { nom, texte }) }
+    } }
+    ExpPhoto { reel: r.clone(), base: act_read_bytes(r.app.db), fichiers, noeud }
+}
+
+priv fn exp_revenir(mut r: ExpReel, p: ExpPhoto) needs { std.sys.Fs } {
+    for d in ["exports", "debranche"] { act_remove_tree(std.path.join(r.racine, d)) }
+    r = p.reel.clone()
+    let _ = act_write_bytes(r.app.db, p.base.view_of())
+    act_make_dirs(exp_dossier(r))
+    for f in p.fichiers { let _ = write_text_file(std.path.join(exp_dossier(r), f.nom), f.texte) }
+    if r.bloque { exp_bloquer(r, true) }
+}
+
+impl verify.Sut<ExpEtat, ExpAct> for VerArbre<ExpEtat, ExpAct> {
+    fn reset(mut sut: Self) { sut.ici = 0u64 }
+    fn apply(mut sut: Self, a: ExpAct) fails { verify.Refused } { if !ver_suivre<ExpEtat, ExpAct>(mut sut, a) { fail verify.Refused {} } }
+    fn observe(sut: Self) -> ExpEtat { sut.noeuds[sut.ici].vu }
+}
+
+/// Compare chaque transition du modèle au vrai code. Les règles sont coupées, sinon l'exploration
+/// s'arrête au premier défaut avant d'avoir tout vu.
+priv fn exp_comparer(demande: ExpModele, dir: str) -> verify.Proof<ExpAct> needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let m = ExpModele { regles: false, ..demande }
+    let sp = verify.spec<ExpModele, ExpEtat, ExpAct>(m)
+    let space = sp.try_explore(.{ name: "export" }).space
+    let r = exp_reel(dir, m.mains)
+    let plan = ver_plan<ExpModele, ExpEtat, ExpAct>(m)
+    let t = std.time.Timer.start()
+    exp_zero(mut r)
+    ver_debut<ExpEtat, ExpAct>(mut plan, exp_noter(mut r))
+    // Chaque état atteint est photographié : une transition se joue depuis la photo de son départ,
+    // sans rejouer tout le chemin.
+    let photos: Vec<ExpPhoto> = [exp_photographier(r, 0u64)]
+    let n = 0u64
+    while n < plan.a_jouer.len() && plan.ecarts.len() < 6u64 {
+        let dernier = plan.a_jouer[n].actes.len() - 1u64
+        let de = plan.a_jouer[n].de
+        if de >= photos.len() { plan.ecarts.push("chemin ${n} : départ jamais atteint par le vrai code"); break }
+        exp_revenir(mut r, photos[de])
+        plan.ici = photos[de].noeud
+        let bon = false
+        if exp_jouer(mut r, plan.a_jouer[n].actes[dernier]) {
+            bon = ver_noter<ExpEtat, ExpAct>(mut plan, n, dernier, exp_noter(mut r))
+        } else {
+            plan.ecarts.push("chemin ${n} : le vrai code ne permet pas cette action")
+        }
+        if !bon { std.sys.Stdio.eprintln("écart :${ver_dire<ExpModele, ExpEtat, ExpAct>(m, plan, n)}\n${plan.ecarts[plan.ecarts.len() - 1u64]}") }
+        if plan.a_jouer[n].neuf { photos.push(exp_photographier(r, plan.ici)) }
+        n += 1u64
+    }
+    helper_stop(r.app.helper)
+    std.sys.Stdio.eprintln("export : ${space.states_len()} états, ${space.generated_edges()} transitions, ${n} parcours réels, ${t.elapsed_ms()} ms")
+    sp.try_conform(space, mut plan.arbre, .{ name: "export" })
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite export complete : deux modifications et des pannes" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        exp_comparer(ExpModele { quatre_noms: true, defauts: EXP_CODE }, td.path()).assert_proved()
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite export : des pannes, sans modification" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        exp_comparer(ExpModele { mains: 0u8, quatre_noms: true, defauts: EXP_CODE }, td.path()).assert_proved()
+    }
+}
+
+@timeout(ms: 120000)
+test "conformite export rapide : deux modifications, sans panne" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        exp_comparer(ExpModele { pannes: false, quatre_noms: true, defauts: EXP_CODE }, td.path()).assert_proved()
+    }
+}
+
+/// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
+test "conformite export controle : la comparaison refuse un modele faux" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let faux = ExpModele { quatre_noms: true, defauts: ExpDefauts { fichier_partage: false, ..EXP_CODE } }
+        verify.breaks("fichier propre", exp_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
+    }
+}
+
+test "export 4.4 : aucun son n'est accepte dans le dossier d'export" {
+    for ext in ["pcm", "wav", "flac", "m4a", "mp3", "mp4", "mov", "aiff", "ogg", "opus", "webm", "mkv", "WAV"] {
+        assert !core.is_export_path_allowed("/x/exports/note.${ext}")
+    }
+    // Les deux seuls noms que Plume compose finissent par .md et .vtt, quel que soit le titre.
+    for titre in ["a.wav", "a/b.flac", "..", "", "x.mp3 "] {
+        let base = core.export_base_name(titre, 1798551000u64, 60i64)
+        assert !base.contains("/") && core.is_export_path_allowed("${base}.md") && core.is_export_path_allowed("${base}.vtt")
+    }
+}
+
+// --- Défauts reproduits sur le vrai code : ces tests échouent tant que le défaut existe ---
+
+/// Joue `chemin` sur le vrai code et rend ce que l'état final casse.
+priv fn exp_defaut(dir: str, chemin: Vec<ExpAct>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let r = exp_reel(dir, 2u8)
+    exp_zero(mut r)
+    for a in chemin { let _ = exp_jouer(mut r, a) }
+    let vu = exp_noter(mut r)
+    helper_stop(r.app.helper)
+    let casse: Vec<verify.FailureId> = []
+    verify.Model.check(ExpModele {}, vu, mut casse)
+    let texte = ""
+    for id in casse { texte = "${texte}${id.text()} " }
+    texte
+}
+
+test "defaut 4.1 : apres 200 noms pris, un fichier modifie a la main est ecrase" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = exp_reel(td.path(), 2u8)
+        exp_zero(mut r)
+        let dir = exp_dossier(r)
+        assert write_text_file(std.path.join(dir, "${r.base}.md"), "main")
+        for n in 2..230u64 { assert write_text_file(std.path.join(dir, "${r.base} ${n}.md"), "main") }
+        let _ = exp_jouer(mut r, .Finir(0u8))
+        helper_stop(r.app.helper)
+        let ecrases: Vec<u64> = []
+        for n in 2..230u64 { if read_text_file(std.path.join(dir, "${r.base} ${n}.md")) != "main" { ecrases.push(n) } }
+        assert ecrases == []
+    }
+}
+
+test "defaut 4.2 : deux reunions partagent le meme VTT, puis l'une ecrase l'autre" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert exp_defaut(td.path(), [.Finir(0u8), .Finir(1u8), .Renommer(0u8)]) == ""
+    }
+}
+
+test "defaut 4.5 : un VTT en echec cree une copie du Markdown a chaque essai" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert exp_defaut(td.path(), [.Finir(0u8), .ModifierMd(1u8), .Bloquer, .Renommer(0u8), .Essai(0u8)]) == ""
+    }
+}
