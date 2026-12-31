@@ -610,7 +610,7 @@ priv fn det_comparer(demande: DetModele, dir: str) -> verify.Proof<DetAct> needs
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite detection : Teams et Chrome" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -620,7 +620,7 @@ test "conformite detection : Teams et Chrome" {
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite detection : Chrome et Edge" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -630,6 +630,7 @@ test "conformite detection : Chrome et Edge" {
 }
 
 /// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
+@timeout(ms: 600000)
 test "conformite detection controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?

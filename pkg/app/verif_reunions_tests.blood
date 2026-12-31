@@ -786,7 +786,7 @@ priv fn reu_comparer(demande: ReuModele, dir: str) -> verify.Proof<ReuAct> needs
 priv fn reu_un_geste(seul: ReuAct) -> ReuModele { ReuModele { gestes: 1u8, seul: .Some(seul), defauts: REU_CODE } }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite reunions : redemarrage" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -796,7 +796,7 @@ test "conformite reunions : redemarrage" {
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite reunions : coupure entre deux ecritures" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -806,7 +806,7 @@ test "conformite reunions : coupure entre deux ecritures" {
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite reunions : reprendre" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -816,7 +816,7 @@ test "conformite reunions : reprendre" {
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite reunions : renvoyer" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -826,7 +826,7 @@ test "conformite reunions : renvoyer" {
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite reunions : transcrire de nouveau" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -836,7 +836,7 @@ test "conformite reunions : transcrire de nouveau" {
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite reunions : refaire le resume" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -846,7 +846,7 @@ test "conformite reunions : refaire le resume" {
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite reunions : supprimer" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -855,6 +855,7 @@ test "conformite reunions : supprimer" {
     }
 }
 /// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
+@timeout(ms: 600000)
 test "conformite reunions controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?

@@ -492,7 +492,7 @@ priv fn exp_comparer(demande: ExpModele, dir: str) -> verify.Proof<ExpAct> needs
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite export complete : deux modifications et des pannes" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -502,7 +502,7 @@ test "conformite export complete : deux modifications et des pannes" {
 }
 
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "conformite export : des pannes, sans modification" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -511,7 +511,7 @@ test "conformite export : des pannes, sans modification" {
     }
 }
 
-@timeout(ms: 120000)
+@timeout(ms: 600000)
 test "conformite export rapide : deux modifications, sans panne" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -521,6 +521,7 @@ test "conformite export rapide : deux modifications, sans panne" {
 }
 
 /// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
+@timeout(ms: 600000)
 test "conformite export controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?

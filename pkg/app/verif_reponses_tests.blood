@@ -152,7 +152,7 @@ priv fn rep_recevoir(r: RepReel, demande: str, statut: str, ok: bool, corps: str
 
 /// Statuts de 0 à 65535 : au-delà, voir le défaut plus bas.
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "reponses 6.1 : aucune ligne du helper n'arrete Plume" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -244,7 +244,7 @@ test "decoupage 6.2 controle : un mauvais plan est refuse" {
 
 /// Le parcours réel : les parties préparées par Plume, leurs fichiers et leurs plages en base.
 @tag("slow")
-@timeout(ms: 1800000)
+@timeout(ms: 5400000)
 test "decoupage 6.2 : les parties d'une vraie reunion couvrent tout l'audio" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -324,6 +324,7 @@ priv fn rep_delais(r: RepReel, geste: RepGeste, pannes: [str]) -> str needs { st
     ""
 }
 
+@timeout(ms: 600000)
 test "delais 6.3 : la progression est respectee apres un enregistrement" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?

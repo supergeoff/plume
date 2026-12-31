@@ -94,6 +94,10 @@ jobs:
 
       - name: Vérifier (check, lint, tests, faux serveur)
         shell: pwsh
+        # Les tests écrivent beaucoup de petites bases : le disque de travail est plus rapide que C:.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: ./scripts/verify-windows.ps1
 
       - name: Construire et empaqueter (exe, helper, installation portable, ZIP, SHA256SUMS)

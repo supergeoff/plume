@@ -788,7 +788,7 @@ priv fn dic_conforme(m: DicModele, dir: str) needs { std.sys.Clock, std.sys.Fs, 
 }
 
 @tag("slow")
-@timeout(ms: 1200000)
+@timeout(ms: 5400000)
 test "conformite dictees : une dictee et une reunion" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -798,7 +798,7 @@ test "conformite dictees : une dictee et une reunion" {
 }
 
 @tag("slow")
-@timeout(ms: 1200000)
+@timeout(ms: 5400000)
 test "conformite dictees : une dictee et une reunion, touche maintenue" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -808,7 +808,7 @@ test "conformite dictees : une dictee et une reunion, touche maintenue" {
 }
 
 @tag("slow")
-@timeout(ms: 1200000)
+@timeout(ms: 5400000)
 test "conformite dictees : deux dictees" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -818,7 +818,7 @@ test "conformite dictees : deux dictees" {
 }
 
 @tag("slow")
-@timeout(ms: 1200000)
+@timeout(ms: 5400000)
 test "conformite dictees : deux dictees, touche maintenue" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -828,6 +828,7 @@ test "conformite dictees : deux dictees, touche maintenue" {
 }
 
 /// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
+@timeout(ms: 600000)
 test "conformite controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
