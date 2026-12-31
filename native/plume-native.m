@@ -1931,8 +1931,15 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
         __weak PlumeAudioEngine *weakSelf = self;
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
             PlumeAudioEngine *eng = weakSelf;
-            if (granted && eng) dispatch_async(eng.queue, ^{ [eng configureMicSource:src force:YES]; });
+            if (!eng) return;
+            dispatch_async(eng.queue, ^{
+                if (granted) [eng configureMicSource:src force:YES];
+                else [eng notifyMicUnavailableForSource:src];
+            });
         }];
+        // Rien à signaler tant que la question est posée : seul un refus rend le micro inaccessible.
+        [self teardownMicSource:src];
+        return;
     }
     if (access != AVAuthorizationStatusAuthorized) {
         [self teardownMicSource:src];
@@ -2585,6 +2592,7 @@ typedef struct {
     UInt32 carbonMods;
     CGEventFlags cgMods;
     bool pressed;
+    bool hardware; // appui vu par le clavier matériel, et non envoyé par un logiciel
     CGKeyCode pressedKey;
 } PlumeTapBinding;
 
@@ -2706,8 +2714,7 @@ static BOOL startPlumeTap(void) {
     dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
     gTapReady = ready;
     gTapStopped = stopped;
-    gBindings[0].pressed = false;
-    gBindings[1].pressed = false;
+    // Une touche tenue pendant la recréation garde son état, sinon son relâchement serait ignoré.
     gEscapePressed = false;
     NSThread *thread = [[NSThread alloc] initWithBlock:^{
         plumeTapThreadMain();
@@ -2752,7 +2759,7 @@ static void plumeReleaseLostKeys(void) {
     [gTapLock lock];
     for (int i = 0; i < 2; i++) {
         PlumeTapBinding *b = &gBindings[i];
-        if (b->used && b->pressed && !CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, b->pressedKey)) {
+        if (b->used && b->pressed && b->hardware && !CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, b->pressedKey)) {
             b->pressed = false;
             released[i] = YES;
         }
@@ -2788,6 +2795,11 @@ static void plumeTapHealthCheck(void) {
     if (alive) {
         stuck = wait = 0;
         plumeReleaseLostKeys();
+        return;
+    }
+    if (!plumeAccessGranted()) {
+        // Rien à recréer sans accès, mais la reprise sera immédiate quand il reviendra.
+        stuck = wait = 0;
         return;
     }
     if (wait > 0) {
@@ -2852,6 +2864,7 @@ static CGEventRef plumeTapHandleEvent(CGEventType type, CGEventRef ev) {
                 }
                 if (mods == b->cgMods) {
                     b->pressed = true;
+                    b->hardware = CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, keycode);
                     b->pressedKey = keycode;
                     hotkeyIndex = i;
                     hotkeyPressed = YES;
@@ -2943,8 +2956,6 @@ static void plumeTapThreadMain(void) {
         gTapSource = NULL;
         gTapRunLoop = NULL;
         gTapThread = nil;
-        gBindings[0].pressed = false;
-        gBindings[1].pressed = false;
         gEscapePressed = false;
         [gTapLock unlock];
 
@@ -3031,7 +3042,7 @@ static void handleHotKeyRegister(NSDictionary *req, id rid) {
     }
     if (!startPlumeTap()) {
         if (!plumeAccessGranted()) respondAccessibilityError(rid, NO, NO);
-        else respondError(rid, @"hotkey_failed", @"Service des raccourcis indisponible");
+        else respondError(rid, @"tap_failed", @"macOS n'a pas encore activé l'écoute du raccourci.");
         return;
     }
 

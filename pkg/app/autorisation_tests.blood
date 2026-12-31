@@ -122,3 +122,46 @@ test "reformulation : un texte brut copie est annonce aussi" {
         assert s.status_line == "Texte brut copié : réponse vide du modèle"
     }
 }
+
+test "raccourci : une ecoute refusee par macOS malgre l'acces est reprise" {
+    provide { std.sys.Host, Native } {
+        let s = AppState {}
+        on_hotkey_init(mut s, PendingReq { id: 1u64, kind: "hotkey_init", extra: "dictation" }, false, "tap_failed")
+        assert s.status_line.contains("réessaie")
+        apply_perm_response(mut s, "{\"accessibility\":true}", true)
+        assert auto_demandes(s) == 2u64
+    }
+}
+
+test "helper : l'ecran montre sa phrase, jamais son code" {
+    assert helper_failure("{\"ok\":false,\"error\":\"io\",\"message\":\"Disque plein\"}", "Échec.") == "Disque plein"
+    assert helper_failure("{\"ok\":false,\"error\":\"io\"}", "Échec.") == "Échec."
+}
+
+test "reformulation : collage impossible, texte brut et raison restent annonces" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-brut-copie")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.text_url = "https://texte.exemple/v1"
+        s.settings.clean_model = ""
+        let id = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "transcribing" })
+        assert start_dictation_cleanup(mut s, id, "euh bonjour", 0u64, true)
+        on_paste(mut s, PendingReq { id: 5u64, kind: "paste", ref_id: id, extra: "0" }, true, "{\"ok\":true,\"pasted\":false,\"reason\":\"accessibility\",\"restored\":false,\"left_text\":true}")
+        assert s.status_line.contains("Texte brut : aucun modèle de nettoyage choisi")
+        let d = get_dictation(s.db, id) ?? Dictation {}
+        assert d.status == "done" && d.error == "Non nettoyée : aucun modèle de nettoyage choisi."
+    }
+}
+
+test "helper arrete : une transcription demandee part a son retour" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-reprise")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.helper = 0u64
+        let id = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "cancelled", has_audio: true, audio_dir: td.path() })
+        transcribe_saved_dictation(mut s, id)
+        assert has_retry(s, "dict_send", id, 0u64) && s.status_line.contains("redémarre")
+    }
+}

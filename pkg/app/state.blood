@@ -64,6 +64,8 @@ pub struct AppState {
     pub hotkeys_refused: bool = false
     /// Pourquoi la dictée `clean_fault_id` n'a pas été reformulée, vide si elle l'a été.
     pub clean_fault: str = ""
+    /// Le helper n'a pas démarré avec Plume : la reprise des envois reste à faire.
+    pub resume_due: bool = false
     pub clean_fault_id: u64 = 0u64
     pub next_id: u64 = 1u64
     pub dark: bool = true

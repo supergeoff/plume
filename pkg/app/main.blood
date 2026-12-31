@@ -87,6 +87,10 @@ pub fn main() -> u8 {
             let _ = helper_send(helper, req_ping(1u64))
         }
         initialize_runtime(mut st)
+        if helper == 0u64 {
+            st.helper_lost = true
+            st.resume_due = true
+        }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         r.set_quit_policy(.Explicit)

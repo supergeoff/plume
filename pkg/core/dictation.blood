@@ -123,6 +123,8 @@ pub fn hotkey_error_label(code: str) -> str {
         "Ce raccourci est déjà utilisé par l'autre fonction."
     } else if code == "hotkey_failed" {
         "Ce raccourci n'est pas pris en charge."
+    } else if code == "tap_failed" {
+        "macOS n'a pas encore activé l'écoute du clavier. Plume réessaie."
     } else if code == "accessibility" {
         "Autorise l'accessibilité pour utiliser le raccourci global."
     } else {
