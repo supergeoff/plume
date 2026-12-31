@@ -16,12 +16,14 @@ Prérequis : Windows 10 ou Windows 11 en 64 bits.
 
 Ouvrez `Plume-<version>-macos-arm64.dmg` et glissez Plume dans le dossier Applications.
 
-L'application n'est pas validée par Apple, donc macOS bloque le premier lancement de chaque version téléchargée. Ouvrez
-Réglages Système > Confidentialité et sécurité, puis cliquez sur « Ouvrir quand même ». Cette commande évite ce passage :
+Lancez ensuite cette commande dans le Terminal, **à chaque nouvelle version** :
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/Plume.app
+xattr -dr com.apple.quarantine /Applications/Plume.app && open /Applications/Plume.app
 ```
+
+Plume n'est pas validé par Apple : sans elle, macOS bloque son ouverture et il faut passer par Réglages Système >
+Confidentialité et sécurité > « Ouvrir quand même ».
 
 Les accords donnés depuis la 4.0.2 (micro, accessibilité) sont prévus pour rester d'une version à l'autre.
 
