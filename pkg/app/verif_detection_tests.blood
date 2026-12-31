@@ -1,0 +1,688 @@
+/// Modèle n° 5 : détection des réunions.
+///
+/// Deux applications, Teams et Chrome ou Chrome et Edge, prennent et rendent le micro. Le modèle
+/// existe en deux versions : le comportement voulu, prouvé, et le code actuel (`DET_CODE`), comparé
+/// au vrai `AppState`.
+///
+/// Une réunion commence quand l'application prend le micro et finit quand elle se ferme ou laisse le
+/// micro libre cinq minutes. Le temps se réduit à deux attentes : quelques secondes (l'anti-faux
+/// départ de 3 s et l'oubli après 2 s sont tous deux passés) ou plus de cinq minutes.
+namespace app
+
+/// Un oui ou non pour chacune des deux applications.
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct DetDeux { priv a: bool = false, priv b: bool = false }
+
+priv fn det_lire(d: DetDeux, k: u8) -> bool { if k == 0u8 { d.a } else { d.b } }
+priv fn det_mettre(d: DetDeux, k: u8, v: bool) -> DetDeux { if k == 0u8 { DetDeux { a: v, ..d } } else { DetDeux { b: v, ..d } } }
+
+/// Ce qu'a vécu l'utilisateur avec une application, tenu de la même façon pour le modèle et le vrai code.
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct DetVecu {
+    priv micro: bool = false
+    /// Une réunion est en cours, micro pris ou coupé depuis peu.
+    priv reunion: bool = false
+    /// La réunion a duré plus que l'anti-faux départ pendant que Plume écoutait.
+    priv confirmee: bool = false
+    /// Son silence est normal : Plume enregistrait déjà, ou l'application était muette.
+    priv excuse: bool = false
+    /// Notifications reçues pour cette réunion, deux au plus.
+    priv nb: u8 = 0u8
+    priv ignoree: bool = false
+    /// L'utilisateur a choisi « Ne plus proposer ».
+    priv jamais: bool = false
+    /// Notifiée malgré « Ne plus proposer » : 1 si Plume la savait muette, 2 s'il l'avait oublié.
+    priv malgre: u8 = 0u8
+}
+
+/// Ce que retient Plume. `session` : 0 aucune, 1 commencée, 2 déjà traitée.
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct DetPlume {
+    priv session_a: u8 = 0u8
+    priv session_b: u8 = 0u8
+    priv muette: DetDeux = DetDeux {}
+    /// Plume attend encore un clic sur cette notification.
+    priv avis: DetDeux = DetDeux {}
+    /// La notification est encore à l'écran.
+    priv affiche: DetDeux = DetDeux {}
+    priv active: bool = true
+    priv occupe: bool = false
+}
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv struct DetEtat { priv a: DetVecu, priv b: DetVecu, priv plume: DetPlume }
+
+@derive(Eq, Ord, Hash, Copy, Show)
+priv enum DetAct {
+    Prend(u8)
+    /// Micro coupé, l'application reste ouverte.
+    Lache(u8)
+    /// L'application se ferme ; quelques secondes passent.
+    Ferme(u8)
+    Attendre
+    AttendreLongtemps
+    Enregistrer(u8)
+    Ignorer(u8)
+    Jamais(u8)
+    FinEnregistrement
+    /// Quelques secondes passent, détection désactivée.
+    Desactiver
+    Activer
+    Redemarre
+}
+
+@derive(Copy)
+priv struct DetDefauts {
+    /// Un micro coupé quelques secondes termine la réunion pour Plume.
+    priv coupure: bool = false
+    /// Tous les navigateurs comptent pour une seule application.
+    priv par_sorte: bool = false
+    /// Un redémarrage de Plume oublie les réunions en cours.
+    priv redemarrage: bool = false
+    /// Désactiver puis réactiver la détection oublie les réunions en cours.
+    priv reglage: bool = false
+    /// La notification reste à l'écran après l'oubli de la réunion, et ses boutons ne font plus rien.
+    priv clic_tardif: bool = false
+    // Fautes inventées.
+    priv muette_notifiee: bool = false
+    priv jamais_oublie: bool = false
+    priv ignorer_definitif: bool = false
+    priv chaque_attente: bool = false
+}
+
+priv const DET_CODE: DetDefauts = DetDefauts { coupure: true, par_sorte: true, redemarrage: true, reglage: true, clic_tardif: true }
+
+@derive(Copy)
+priv struct DetModele {
+    priv regles: bool = true
+    /// Chrome et Edge au lieu de Teams et Chrome.
+    priv navigateurs: bool = false
+    /// Pour la comparaison : le vécu se réduit au micro et à la réunion en cours. Le reste se déduit
+    /// des notifications par `det_vivre`, commune au modèle et au vrai code ; or une notification
+    /// nouvelle se voit toujours dans `avis`, qui passe de faux à vrai.
+    priv sans_vecu: bool = false
+    priv defauts: DetDefauts = DetDefauts {}
+}
+
+priv fn det_vecu(s: DetEtat, k: u8) -> DetVecu { if k == 0u8 { s.a } else { s.b } }
+priv fn det_poser(s: DetEtat, k: u8, v: DetVecu) -> DetEtat { if k == 0u8 { DetEtat { a: v, ..s } } else { DetEtat { b: v, ..s } } }
+priv fn det_session(p: DetPlume, j: u8) -> u8 { if j == 0u8 { p.session_a } else { p.session_b } }
+priv fn det_noter_session(p: DetPlume, j: u8, v: u8) -> DetPlume { if j == 0u8 { DetPlume { session_a: v, ..p } } else { DetPlume { session_b: v, ..p } } }
+
+/// La case de Plume où va l'application `k`.
+priv fn det_case(m: DetModele, k: u8) -> u8 { if m.navigateurs && m.defauts.par_sorte { 0u8 } else { k } }
+
+priv fn det_presente(m: DetModele, micro: DetDeux, j: u8) -> bool { (det_case(m, 0u8) == j && micro.a) || (det_case(m, 1u8) == j && micro.b) }
+
+priv fn det_oublier(m: DetModele, p: DetPlume, j: u8) -> DetPlume {
+    let q = det_noter_session(p, j, 0u8)
+    for k in 0u8..2u8 {
+        if det_case(m, k) == j {
+            q.avis = det_mettre(q.avis, k, false)
+            if !m.defauts.clic_tardif { q.affiche = det_mettre(q.affiche, k, false) }
+        }
+    }
+    q
+}
+
+/// Plume regarde qui utilise le micro, sans que le temps ait passé.
+priv fn det_regarder(m: DetModele, p: DetPlume, micro: DetDeux) -> DetPlume {
+    if !p.active { return p }
+    let q = p
+    for j in 0u8..2u8 {
+        let la = det_presente(m, micro, j)
+        let s = det_session(q, j)
+        if la && s == 0u8 { q = det_noter_session(q, j, 1u8) }
+        if !la && s == 1u8 { q = det_noter_session(q, j, 0u8) }
+    }
+    q
+}
+
+/// Quelques secondes passent. Rend aussi les applications qui viennent d'être notifiées.
+priv fn det_attendre(m: DetModele, p: DetPlume, micro: DetDeux) -> (DetPlume, DetDeux) {
+    let neuves = DetDeux {}
+    if !p.active { return (p, neuves) }
+    let q = p
+    for j in 0u8..2u8 {
+        let s = det_session(q, j)
+        if !det_presente(m, micro, j) {
+            if s == 2u8 && m.defauts.coupure { q = det_oublier(m, q, j) }
+            continue
+        }
+        if s != 1u8 && !m.defauts.chaque_attente { continue }
+        q = det_noter_session(q, j, 2u8)
+        let k = if det_case(m, 0u8) == j && micro.a { 0u8 } else { 1u8 }
+        if q.occupe || (det_lire(q.muette, j) && !m.defauts.muette_notifiee) { continue }
+        q.avis = det_mettre(q.avis, k, true)
+        q.affiche = det_mettre(q.affiche, k, true)
+        neuves = det_mettre(neuves, k, true)
+    }
+    (q, neuves)
+}
+
+/// Ce que Plume voulait savoir : la fin de la réunion de `k`.
+priv fn det_finie(m: DetModele, p: DetPlume, micro: DetDeux, k: u8) -> DetPlume {
+    let j = det_case(m, k)
+    if m.defauts.coupure || det_presente(m, micro, j) { p } else { det_oublier(m, p, j) }
+}
+
+/// Met à jour le vécu de l'utilisateur après `a`, à partir des notifications affichées.
+priv fn det_vivre(m: DetModele, s: DetEtat, a: DetAct, p: DetPlume, neuves: DetDeux) -> DetEtat {
+    let r = DetEtat { plume: p, ..s }
+    for k in 0u8..2u8 {
+        let v = det_vecu(s, k)
+        match a {
+            .Prend(q) => if q == k { v.micro = true; v.reunion = true }
+            .Lache(q) => if q == k { v.micro = false }
+            .Ferme(q) => if q == k { v = DetVecu { jamais: v.jamais, malgre: v.malgre } }
+            .AttendreLongtemps => if !v.micro { v = DetVecu { jamais: v.jamais, malgre: v.malgre } }
+            .Ignorer(q) => if q == k && v.reunion { v.ignoree = true }
+            .Jamais(q) => if q == k { v.jamais = true }
+            _ => {}
+        }
+        if a is .Attendre | .AttendreLongtemps | .Ferme(_) && v.micro && s.plume.active {
+            v.confirmee = true
+            if s.plume.occupe || v.jamais { v.excuse = true }
+        }
+        if det_lire(neuves, k) {
+            if v.nb < 2u8 { v.nb += 1u8 }
+            if v.jamais && v.malgre == 0u8 { v.malgre = if det_lire(p.muette, det_case(m, k)) { 1u8 } else { 2u8 } }
+        }
+        if m.sans_vecu { v = DetVecu { micro: v.micro, reunion: v.reunion } }
+        r = det_poser(r, k, v)
+    }
+    r
+}
+
+priv fn det_micro(s: DetEtat) -> DetDeux { DetDeux { a: s.a.micro, b: s.b.micro } }
+
+/// L'action est-elle possible pour l'utilisateur ?
+priv fn det_possible(s: DetEtat, a: DetAct) -> bool {
+    match a {
+        .Prend(k) => !det_vecu(s, k).micro
+        .Lache(k) => det_vecu(s, k).micro
+        .Ferme(k) => det_vecu(s, k).reunion
+        .Attendre => true
+        .AttendreLongtemps => (s.a.reunion && !s.a.micro) || (s.b.reunion && !s.b.micro)
+        .Enregistrer(k) => det_lire(s.plume.avis, k)
+        .Ignorer(k) | .Jamais(k) => det_lire(s.plume.affiche, k)
+        .FinEnregistrement => s.plume.occupe
+        .Desactiver => s.plume.active
+        .Activer => !s.plume.active
+        .Redemarre => !s.plume.occupe
+    }
+}
+
+priv fn det_pas(m: DetModele, s: DetEtat, a: DetAct) -> Option<DetEtat> {
+    if !det_possible(s, a) { return .None }
+    let f = m.defauts
+    let p = s.plume
+    let neuves = DetDeux {}
+    let micro = det_micro(s)
+    match a {
+        .Prend(k) => { p = det_regarder(m, p, det_mettre(micro, k, true)) }
+        .Lache(k) => { p = det_regarder(m, p, det_mettre(micro, k, false)) }
+        .Ferme(k) => {
+            let apres = det_mettre(micro, k, false)
+            let (q, n) = det_attendre(m, det_regarder(m, p, apres), apres)
+            p = det_finie(m, q, apres, k)
+            neuves = n
+        }
+        .Attendre => {
+            let (q, n) = det_attendre(m, p, micro)
+            p = q
+            neuves = n
+        }
+        .AttendreLongtemps => {
+            let (q, n) = det_attendre(m, p, micro)
+            p = q
+            neuves = n
+            for k in 0u8..2u8 { if !det_lire(micro, k) { p = det_finie(m, p, micro, k) } }
+        }
+        .Enregistrer(_) => { p.avis = DetDeux {}; p.affiche = DetDeux {}; p.occupe = true }
+        .Ignorer(k) => {
+            p.avis = det_mettre(p.avis, k, false)
+            p.affiche = det_mettre(p.affiche, k, false)
+            if f.ignorer_definitif { p.muette = det_mettre(p.muette, det_case(m, k), true) }
+        }
+        .Jamais(k) => {
+            if det_lire(p.avis, k) || !f.clic_tardif { p.muette = det_mettre(p.muette, det_case(m, k), true) }
+            p.avis = det_mettre(p.avis, k, false)
+            p.affiche = det_mettre(p.affiche, k, false)
+        }
+        .FinEnregistrement => { p.occupe = false }
+        .Desactiver => { p.active = false; p.avis = DetDeux {}; p.affiche = DetDeux {} }
+        .Activer => {
+            p.active = true
+            if f.reglage { p.session_a = 0u8; p.session_b = 0u8 }
+            p = det_regarder(m, p, micro)
+        }
+        .Redemarre => {
+            p.avis = DetDeux {}
+            p.affiche = DetDeux {}
+            if f.redemarrage { p.session_a = 0u8; p.session_b = 0u8 }
+            if f.jamais_oublie { p.muette = DetDeux {} }
+            p = det_regarder(m, p, micro)
+        }
+    }
+    .Some(det_vivre(m, s, a, p, neuves))
+}
+
+priv fn det_casse(regle: str, quoi: str) -> verify.FailureId { verify.FailureId.invariant(regle, verify.FailureKind.Custom(quoi.clone())) }
+
+impl verify.Model<DetEtat, DetAct> for DetModele {
+    fn init(_m: Self, mut inits: Vec<DetEtat>) { inits.push(DetEtat { a: DetVecu {}, b: DetVecu {}, plume: DetPlume {} }) }
+    fn actions(_m: Self, s: DetEtat, mut out: Vec<DetAct>) {
+        let toutes: [DetAct; 18] = [
+            .Prend(0u8), .Prend(1u8), .Lache(0u8), .Lache(1u8), .Ferme(0u8), .Ferme(1u8), .Attendre, .AttendreLongtemps
+            .Enregistrer(0u8), .Enregistrer(1u8), .Ignorer(0u8), .Ignorer(1u8), .Jamais(0u8), .Jamais(1u8)
+            .FinEnregistrement, .Desactiver, .Activer, .Redemarre
+        ]
+        for i in 0..18 { if det_possible(s, toutes[i]) { out.push(toutes[i]) } }
+    }
+    fn step(m: Self, s: DetEtat, a: DetAct) -> Option<DetEtat> { det_pas(m, s, a) }
+    fn check(m: Self, s: DetEtat, mut broken: Vec<verify.FailureId>) {
+        if !m.regles { return }
+        for k in 0u8..2u8 {
+            let v = det_vecu(s, k)
+            let autre = det_vecu(s, 1u8 - k)
+            if v.nb > 1u8 { broken.push(if v.ignoree { det_casse("5.3", "reproposée après Ignorer") } else { det_casse("5.1", "deux notifications pour une réunion") }) }
+            if v.malgre == 1u8 { broken.push(det_casse("5.2", "application muette notifiée")) }
+            if v.malgre == 2u8 { broken.push(det_casse("5.4", "Ne plus proposer oublié")) }
+            if v.confirmee && v.nb == 0u8 && !v.excuse && !v.jamais {
+                broken.push(if autre.jamais { det_casse("5.4", "Ne plus proposer touche une autre application") } else { det_casse("5.5", "réunion jamais proposée") })
+            }
+        }
+    }
+}
+
+impl verify.Named<DetAct> for DetModele {
+    fn action_name(_m: Self, a: DetAct) -> str { "${a}" }
+}
+
+priv fn det_spec(m: DetModele) -> verify.Spec<DetModele, DetEtat, DetAct, verify.Exact<DetModele, DetEtat>> { verify.spec<DetModele, DetEtat, DetAct>(m) }
+
+test "modele detection : le comportement voulu respecte les regles" {
+    provide { std.sys.Host } {
+        for navigateurs in [false, true] {
+            let trouve = det_spec(DetModele { navigateurs: navigateurs }).try_explore(.{ name: "detection" })
+            std.sys.Stdio.eprintln("modele 5, navigateurs ${navigateurs} : ${trouve.space.states_len()} états, ${trouve.space.generated_edges()} transitions")
+            trouve.verdict.assert_proved()
+            let vu = verify.ReachTracker.new()
+            for i in 0..trouve.space.states_len() {
+                if trouve.space.get_cloned(i) is .Some(s) {
+                    vu.sometimes("deux notifications ouvertes", s.plume.avis.a && s.plume.avis.b)
+                    vu.sometimes("réunion ignorée, micro coupé", s.a.ignoree && !s.a.micro)
+                    vu.sometimes("une muette, l'autre proposée", s.a.jamais && s.a.confirmee && s.b.nb == 1u8)
+                    vu.sometimes("silence pendant un enregistrement", s.plume.occupe && s.b.confirmee && s.b.nb == 0u8)
+                    vu.sometimes("détection désactivée en réunion", !s.plume.active && s.a.nb == 1u8)
+                }
+            }
+            vu.assert_all()
+        }
+    }
+}
+
+priv fn det_mutant(nom: str, m: DetModele, regle: str, quoi: str) -> verify.BreakVerdict {
+    let preuve = det_spec(m).try_explore(.{ name: "detection" }).verdict
+    verify.breaks(nom, preuve, op: .Some(regle.clone()), kind: .Some(verify.FailureKind.Custom(quoi.clone())))
+}
+
+test "modele detection : retrouve seul chaque defaut du code" {
+    let d = DetDefauts {}
+    verify.assert_all_break([
+        det_mutant("coupure", DetModele { defauts: DetDefauts { coupure: true, ..d } }, "5.1", "deux notifications pour une réunion")
+        det_mutant("par sorte", DetModele { navigateurs: true, defauts: DetDefauts { par_sorte: true, ..d } }, "5.5", "réunion jamais proposée")
+        det_mutant("redémarrage", DetModele { defauts: DetDefauts { redemarrage: true, ..d } }, "5.1", "deux notifications pour une réunion")
+        det_mutant("réglage", DetModele { defauts: DetDefauts { reglage: true, ..d } }, "5.1", "deux notifications pour une réunion")
+        det_mutant("clic tardif", DetModele { defauts: DetDefauts { clic_tardif: true, ..d } }, "5.4", "Ne plus proposer oublié")
+    ])
+}
+
+test "modele detection : attrape les fautes inventees" {
+    let d = DetDefauts {}
+    verify.assert_all_break([
+        det_mutant("muette notifiée", DetModele { defauts: DetDefauts { muette_notifiee: true, ..d } }, "5.2", "application muette notifiée")
+        det_mutant("jamais oublié", DetModele { defauts: DetDefauts { jamais_oublie: true, ..d } }, "5.4", "Ne plus proposer oublié")
+        det_mutant("ignorer définitif", DetModele { defauts: DetDefauts { ignorer_definitif: true, ..d } }, "5.5", "réunion jamais proposée")
+        det_mutant("à chaque attente", DetModele { defauts: DetDefauts { chaque_attente: true, ..d } }, "5.1", "deux notifications pour une réunion")
+    ])
+}
+
+test "modele detection : le code actuel casse exactement ces regles" {
+    provide { std.sys.Host } {
+        for navigateurs in [false, true] {
+            let e = det_spec(DetModele { regles: false, navigateurs: navigateurs, defauts: DET_CODE }).try_explore(.{ name: "detection" })
+            std.sys.Stdio.eprintln("modele 5, code actuel, navigateurs ${navigateurs} : ${e.space.states_len()} états, ${e.space.generated_edges()} transitions")
+            e.verdict.assert_proved()
+            let vues: Vec<str> = []
+            // Ce qui justifie `sans_vecu` : pas de notification nouvelle pour une application qui en a déjà une ouverte.
+            for i in 0..e.space.states_len() {
+                if e.space.get_cloned(i) is .Some(s) {
+                    let casse: Vec<verify.FailureId> = []
+                    verify.Model.check(DetModele { navigateurs: navigateurs }, s, mut casse)
+                    let (apres, neuves) = det_attendre(DetModele { navigateurs: navigateurs, defauts: DET_CODE }, s.plume, det_micro(s))
+                    for k in 0u8..2u8 { assert !det_lire(neuves, k) || (det_lire(apres.avis, k) && !det_lire(s.plume.avis, k)) }
+                    for id in casse { let k = id.text(); if !vues.contains(k) { vues.push(k) } }
+                }
+            }
+            vues.sort()
+            let attendu: Vec<str> = ["5.1 custom:deux notifications pour une réunion", "5.3 custom:reproposée après Ignorer", "5.4 custom:Ne plus proposer oublié"]
+            if navigateurs { attendu.push("5.4 custom:Ne plus proposer touche une autre application"); attendu.push("5.5 custom:réunion jamais proposée") }
+            assert vues == attendu
+        }
+    }
+}
+
+// --- Lien avec le vrai code ---
+
+/// Le vrai `AppState` et une horloge tenue par le test, que `run_detect_poll` reçoit en paramètre.
+priv struct DetReel {
+    priv racine: str
+    priv app: AppState
+    priv navigateurs: bool
+    priv micro: DetDeux
+    priv maintenant: u64
+    /// Dernière notification affichée pour chaque application, tant que Plume n'a pas demandé son retrait.
+    priv ident_a: str
+    priv ident_b: str
+    priv neuves: DetDeux
+    priv sans_vecu: bool
+    priv vecu: DetEtat
+}
+
+priv fn det_reel(racine: str, navigateurs: bool) -> DetReel {
+    DetReel { racine: racine.clone(), app: AppState {}, navigateurs, micro: DetDeux {}, maintenant: 1000000u64, ident_a: "", ident_b: "", neuves: DetDeux {}, sans_vecu: false, vecu: DetEtat { a: DetVecu {}, b: DetVecu {}, plume: DetPlume {} } }
+}
+
+priv fn det_app(r: DetReel, k: u8) -> core.DetectedApp {
+    if k == 1u8 && r.navigateurs { return core.classify_app("com.microsoft.edgemac", "Microsoft Edge") }
+    if k == 1u8 || r.navigateurs { return core.classify_app("com.google.Chrome", "Google Chrome") }
+    core.classify_app("com.microsoft.teams2", "Microsoft Teams")
+}
+
+priv fn det_ident(r: DetReel, k: u8) -> str { if k == 0u8 { r.ident_a.clone() } else { r.ident_b.clone() } }
+priv fn det_retenir(mut r: DetReel, k: u8, ident: str) { if k == 0u8 { r.ident_a = ident.clone() } else { r.ident_b = ident.clone() } }
+
+/// Le tour de Plume toutes les 250 ms, avec la liste que donne le helper.
+priv fn det_tour(mut r: DetReel) needs { Native } {
+    run_detect_poll(mut r.app, r.maintenant)
+    for n in r.app.detect_notices {
+        for k in 0u8..2u8 {
+            if det_app(r, k).label == n.app && det_ident(r, k) != n.ident {
+                det_retenir(mut r, k, n.ident)
+                r.neuves = det_mettre(r.neuves, k, true)
+            }
+        }
+    }
+}
+
+/// Le helper annonce qui utilise le micro.
+priv fn det_annoncer(mut r: DetReel) needs { Native } {
+    if !r.app.detect_listening { return }
+    let apps = ""
+    for k in 0u8..2u8 {
+        if det_lire(r.micro, k) {
+            let a = det_app(r, k)
+            apps = "${apps}${if apps.is_empty() { "" } else { "," }}{\"bundle_id\":\"${a.bundle_id}\",\"name\":\"${a.name}\",\"pid\":${k + 10u8}}"
+        }
+    }
+    r.app.detect_apps = parse_mic_processes("{\"event\":\"mic_processes\",\"apps\":[${apps}]}")
+    det_tour(mut r)
+}
+
+priv fn det_secondes(mut r: DetReel) needs { Native } {
+    for _ in 0..13 { r.maintenant += 250u64; det_tour(mut r) }
+}
+
+priv fn det_lancer(mut r: DetReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let helper = if r.app.helper != 0u64 { r.app.helper } else { test_echo_helper() }
+    if r.app.detector_raw != 0u64 { let _ = std.hot.try_box_take<core.Detector>(r.app.detector_raw) }
+    let db = std.path.join(r.racine, "plume.db")
+    let s = AppState { data_dir: r.racine.clone(), db: db, helper: helper, settings: load_settings(db) }
+    s.settings.audio_url = "http://127.0.0.1:9/v1"
+    initialize_runtime(mut s)
+    r.app = s
+    r.ident_a = ""
+    r.ident_b = ""
+}
+
+priv fn det_zero(mut r: DetReel) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let _ = store_init(std.path.join(r.racine, "plume.db"))
+    det_lancer(mut r)
+}
+
+/// Une copie du détecteur, sans le changer.
+priv fn det_copier(r: DetReel) -> core.Detector {
+    match std.hot.try_box_take<core.Detector>(r.app.detector_raw) {
+        .Some(d) => {
+            let copie = core.unmute_app(d, "")
+            let _ = std.hot.try_box_put<core.Detector>(r.app.detector_raw, d)
+            copie
+        }
+        .None => core.Detector.new(3000u64)
+    }
+}
+
+/// L'état d'une session, déduit de ce que répondrait le détecteur : ses champs sont privés.
+priv fn det_sonder(r: DetReel, k: u8) -> u8 {
+    let sorte = det_app(r, k).kind
+    let d = core.unmute_app(det_copier(r), sorte)
+    let rien: Vec<core.DetectedApp> = []
+    let (_, fins) = core.on_poll(d, rien.view_of(), r.maintenant + 10000u64)
+    for f in fins { if f is .SessionEnded { kind } { if kind == sorte { return 2u8 } } }
+    let seule: Vec<core.DetectedApp> = [det_app(r, k)]
+    let (_, debuts) = core.on_poll(d, seule.view_of(), r.maintenant + 3000u64)
+    for d2 in debuts { if d2 is .Notify { app } { if app.kind == sorte { return 1u8 } } }
+    0u8
+}
+
+priv fn det_noter(mut r: DetReel) -> DetEtat needs { std.sys.Fs, Native } {
+    let _ = helper_poll(r.app.helper)
+    let m = DetModele { navigateurs: r.navigateurs, defauts: DET_CODE }
+    let p = DetPlume { active: r.app.detect_listening, occupe: r.app.rec_active || r.app.rec_starting }
+    let garde = parse_muted(load_settings(r.app.db).detect_muted)
+    for k in 0u8..2u8 {
+        p.avis = det_mettre(p.avis, k, find_detect_notice(r.app, det_ident(r, k)) is .Some(_))
+        p.affiche = det_mettre(p.affiche, k, !det_ident(r, k).is_empty())
+        if det_case(m, k) != k { continue }
+        p = det_noter_session(p, k, det_sonder(r, k))
+        let sorte = det_app(r, k).kind
+        let muette = core.is_muted(det_copier(r), sorte)
+        // Un choix gardé en mémoire mais pas dans la base se verrait comme un écart.
+        if garde.contains(sorte) != muette { p = det_noter_session(p, k, 99u8) }
+        p.muette = det_mettre(p.muette, k, muette)
+    }
+    DetEtat { plume: p, ..r.vecu }
+}
+
+priv fn det_jouer(mut r: DetReel, a: DetAct) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let avant = det_noter(mut r)
+    if !det_possible(avant, a) { return false }
+    r.neuves = DetDeux {}
+    match a {
+        .Prend(k) => { r.micro = det_mettre(r.micro, k, true); det_annoncer(mut r) }
+        .Lache(k) => { r.micro = det_mettre(r.micro, k, false); det_annoncer(mut r) }
+        .Ferme(k) => { r.micro = det_mettre(r.micro, k, false); det_annoncer(mut r); det_secondes(mut r) }
+        .Attendre => { det_secondes(mut r) }
+        .AttendreLongtemps => { det_secondes(mut r); r.maintenant += 310000u64; det_tour(mut r) }
+        .Enregistrer(k) => {
+            handle_notification_action(mut r.app, "${det_ident(r, k)}:record")
+            r.ident_a = ""
+            r.ident_b = ""
+        }
+        .Ignorer(k) => { handle_notification_action(mut r.app, "${det_ident(r, k)}:ignore"); det_retenir(mut r, k, "") }
+        .Jamais(k) => { handle_notification_action(mut r.app, "${det_ident(r, k)}:never"); det_retenir(mut r, k, "") }
+        // La fin d'un enregistrement est vérifiée par les modèles 2 et 3 : seul son effet est repris ici.
+        .FinEnregistrement => { r.app.rec_active = false; r.app.rec_starting = false; r.app.rec_meeting_id = 0u64; r.app.rec_session = "" }
+        .Desactiver => { toggle_setting(mut r.app, "detect"); r.ident_a = ""; r.ident_b = ""; r.maintenant += 3250u64 }
+        // Le premier tour de Plume passe avant la première annonce du helper.
+        .Activer => { toggle_setting(mut r.app, "detect"); det_tour(mut r); det_annoncer(mut r) }
+        .Redemarre => { det_lancer(mut r); det_annoncer(mut r) }
+    }
+    let apres = det_noter(mut r)
+    r.vecu = det_vivre(DetModele { navigateurs: r.navigateurs, sans_vecu: r.sans_vecu, defauts: DET_CODE }, avant, a, apres.plume, r.neuves)
+    true
+}
+
+/// Le vrai état à un moment : la mémoire de Plume, son détecteur et sa base.
+priv struct DetPhoto { priv reel: DetReel, priv det: core.Detector, priv base: Vec<u8>, priv noeud: u64 }
+
+priv fn det_photographier(r: DetReel, noeud: u64) -> DetPhoto needs { std.sys.Fs } {
+    DetPhoto { reel: r.clone(), det: det_copier(r), base: act_read_bytes(r.app.db), noeud }
+}
+
+priv fn det_revenir(mut r: DetReel, p: DetPhoto) needs { std.sys.Fs } {
+    if r.app.detector_raw != 0u64 { let _ = std.hot.try_box_take<core.Detector>(r.app.detector_raw) }
+    r = p.reel.clone()
+    match std.hot.try_box_new<core.Detector>(core.unmute_app(p.det, "")) {
+        .Ok(raw) => { r.app.detector_raw = raw }
+        .Err(_) => { r.app.detector_raw = 0u64 }
+    }
+    let _ = act_write_bytes(r.app.db, p.base.view_of())
+}
+
+impl verify.Sut<DetEtat, DetAct> for VerArbre<DetEtat, DetAct> {
+    fn reset(mut sut: Self) { sut.ici = 0u64 }
+    fn apply(mut sut: Self, a: DetAct) fails { verify.Refused } { if !ver_suivre<DetEtat, DetAct>(mut sut, a) { fail verify.Refused {} } }
+    fn observe(sut: Self) -> DetEtat { sut.noeuds[sut.ici].vu }
+}
+
+/// Compare chaque transition du modèle au vrai code. Les règles sont coupées, sinon l'exploration
+/// s'arrête au premier défaut avant d'avoir tout vu.
+priv fn det_comparer(demande: DetModele, dir: str) -> verify.Proof<DetAct> needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let m = DetModele { regles: false, ..demande }
+    let sp = verify.spec<DetModele, DetEtat, DetAct>(m)
+    let space = sp.try_explore(.{ name: "detection" }).space
+    let r = det_reel(dir, m.navigateurs)
+    r.sans_vecu = m.sans_vecu
+    let plan = ver_plan<DetModele, DetEtat, DetAct>(m)
+    let t = std.time.Timer.start()
+    det_zero(mut r)
+    ver_debut<DetEtat, DetAct>(mut plan, det_noter(mut r))
+    // Chaque état atteint est photographié : une transition se joue depuis la photo de son départ,
+    // sans rejouer tout le chemin.
+    let photos: Vec<DetPhoto> = [det_photographier(r, 0u64)]
+    let n = 0u64
+    while n < plan.a_jouer.len() && plan.ecarts.len() < 6u64 {
+        let dernier = plan.a_jouer[n].actes.len() - 1u64
+        let de = plan.a_jouer[n].de
+        if de >= photos.len() { plan.ecarts.push("chemin ${n} : départ jamais atteint par le vrai code"); break }
+        det_revenir(mut r, photos[de])
+        plan.ici = photos[de].noeud
+        let bon = false
+        if det_jouer(mut r, plan.a_jouer[n].actes[dernier]) {
+            bon = ver_noter<DetEtat, DetAct>(mut plan, n, dernier, det_noter(mut r))
+        } else {
+            plan.ecarts.push("chemin ${n} : le vrai code ne permet pas cette action")
+        }
+        if !bon { std.sys.Stdio.eprintln("écart :${ver_dire<DetModele, DetEtat, DetAct>(m, plan, n)}\n${plan.ecarts[plan.ecarts.len() - 1u64]}") }
+        if plan.a_jouer[n].neuf { photos.push(det_photographier(r, plan.ici)) }
+        n += 1u64
+    }
+    helper_stop(r.app.helper)
+    std.sys.Stdio.eprintln("detection : ${space.states_len()} états, ${space.generated_edges()} transitions, ${n} parcours réels, ${t.elapsed_ms()} ms")
+    sp.try_conform(space, mut plan.arbre, .{ name: "detection" })
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite detection : Teams et Chrome" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        det_comparer(DetModele { sans_vecu: true, navigateurs: false, defauts: DET_CODE }, td.path()).assert_proved()
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1800000)
+test "conformite detection : Chrome et Edge" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        det_comparer(DetModele { sans_vecu: true, navigateurs: true, defauts: DET_CODE }, td.path()).assert_proved()
+    }
+}
+
+/// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
+test "conformite detection controle : la comparaison refuse un modele faux" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let faux = DetModele { sans_vecu: true, defauts: DetDefauts { coupure: false, ..DET_CODE } }
+        verify.breaks("coupure sans effet", det_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
+    }
+}
+
+// --- Défauts reproduits sur le vrai code : ces tests échouent tant que le défaut existe ---
+
+/// Joue `chemin` sur le vrai code et rend ce que l'état final casse.
+priv fn det_defaut(dir: str, navigateurs: bool, chemin: Vec<DetAct>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
+    let r = det_reel(dir, navigateurs)
+    det_zero(mut r)
+    for a in chemin { if !det_jouer(mut r, a) { return "action impossible : ${a}" } }
+    let vu = det_noter(mut r)
+    helper_stop(r.app.helper)
+    let casse: Vec<verify.FailureId> = []
+    verify.Model.check(DetModele { navigateurs: navigateurs }, vu, mut casse)
+    let texte = ""
+    for id in casse { texte = "${texte}${id.text()} " }
+    texte
+}
+
+test "defaut 5.1 : couper le micro quelques secondes repropose la meme reunion" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert det_defaut(td.path(), false, [.Prend(0u8), .Attendre, .Lache(0u8), .Attendre, .Prend(0u8), .Attendre]) == ""
+    }
+}
+
+test "defaut 5.1 : redemarrer Plume repropose la reunion en cours" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert det_defaut(td.path(), false, [.Prend(0u8), .Attendre, .Redemarre, .Attendre]) == ""
+    }
+}
+
+test "defaut 5.1 : reactiver la detection repropose la reunion en cours" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert det_defaut(td.path(), false, [.Prend(0u8), .Attendre, .Desactiver, .Activer, .Attendre]) == ""
+    }
+}
+
+test "defaut 5.3 : une reunion ignoree est reproposee apres une coupure du micro" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert det_defaut(td.path(), false, [.Prend(0u8), .Attendre, .Ignorer(0u8), .Lache(0u8), .Attendre, .Prend(0u8), .Attendre]) == ""
+    }
+}
+
+test "defaut 5.4 : Ne plus proposer dans Chrome fait taire Edge" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert det_defaut(td.path(), true, [.Prend(0u8), .Attendre, .Jamais(0u8), .Ferme(0u8), .Prend(1u8), .Attendre]) == ""
+    }
+}
+
+test "defaut 5.4 : Ne plus proposer est perdu si le micro vient d'etre coupe" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert det_defaut(td.path(), false, [.Prend(0u8), .Attendre, .Lache(0u8), .Attendre, .Jamais(0u8), .Prend(0u8), .Attendre]) == ""
+    }
+}
+
+test "defaut 5.5 : une reunion dans Edge n'est pas proposee si Chrome utilise le micro" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        assert det_defaut(td.path(), true, [.Prend(0u8), .Attendre, .Prend(1u8), .Attendre]) == ""
+    }
+}
