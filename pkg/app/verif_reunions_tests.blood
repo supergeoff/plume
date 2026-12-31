@@ -86,7 +86,7 @@ priv struct ReuDefauts {
 }
 
 /// Les défauts constatés dans le code actuel.
-priv const REU_CODE: ReuDefauts = ReuDefauts { reponse_perimee: true, resume_perime: true, tache_commune: true, reponse_apres_suppression: true, essai_en_double: true }
+priv const REU_CODE: ReuDefauts = ReuDefauts {}
 
 @derive(Copy)
 priv struct ReuModele {
@@ -454,9 +454,8 @@ test "modele reunions : attrape les fautes inventees et l'ancien defaut" {
     ])
 }
 
-/// Ce que le code actuel casse, dans tous les états atteints avec deux gestes au plus. La règle 2.1
-/// « transcription sans suite », celle du défaut déjà corrigé, ne doit pas y figurer.
-test "modele reunions : le code actuel casse exactement ces regles" {
+/// Le code actuel, dans tous les états atteints avec deux gestes au plus.
+test "modele reunions : le code actuel respecte toutes les regles" {
     let espace = reu_spec(ReuModele { regles: false, gestes: 2u8, defauts: REU_CODE }).try_explore(.{ name: "reunions" })
     espace.verdict.assert_proved()
     let vus: Map<str, bool> = Map.new()
@@ -470,14 +469,7 @@ test "modele reunions : le code actuel casse exactement ces regles" {
     let trouvees: Vec<str> = []
     for (nom, _) in vus.entries() { trouvees.push(nom.clone()) }
     trouvees.sort()
-    assert trouvees == [
-        "2.1 custom:résumé annoncé sans suite", "2.1 custom:résumé jamais demandé"
-        "2.2 custom:résultat rangé dans une autre partie"
-        "2.3 custom:ancien résultat rangé", "2.3 custom:ancien résumé rangé"
-        "2.4 custom:transcrite sans toutes ses parties"
-        "2.5 custom:essai programmé après un arrêt"
-        "3.3 custom:texte rangé après la suppression"
-    ]
+    assert trouvees.is_empty()
 }
 
 // --- Lien avec le vrai code ---
@@ -867,8 +859,8 @@ test "conformite reunions controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
         defer td.close_quiet()
-        let faux = ReuModele { defauts: ReuDefauts { tache_commune: false, ..REU_CODE }, ..reu_un_geste(.Coupure(0u8)) }
-        verify.breaks("tâche propre à la partie", reu_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
+        let faux = ReuModele { defauts: ReuDefauts { tache_commune: true, ..REU_CODE }, ..reu_un_geste(.Coupure(0u8)) }
+        verify.breaks("tâche commune", reu_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
     }
 }
 

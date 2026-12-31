@@ -71,7 +71,7 @@ priv struct ConDefauts {
     priv suppression_garde_texte: bool = false
 }
 
-priv const CON_CODE: ConDefauts = ConDefauts { reponse_apres_suppression: true, annulee_gardee: true, essai_oublie: true, annulation_oubliee: true, reponse_perimee: true }
+priv const CON_CODE: ConDefauts = ConDefauts { annulee_gardee: true }
 
 @derive(Copy)
 priv struct ConModele { priv dictee: bool, priv regles: bool = true, priv defauts: ConDefauts = ConDefauts {} }
@@ -304,7 +304,7 @@ test "modele conservation : le code actuel casse exactement ces regles" {
         if dictee {
             assert vues == ["3.5 custom:audio gardé après le délai"]
         } else {
-            assert vues == ["3.3 custom:texte après la suppression"]
+            assert vues.is_empty()
         }
     }
 }

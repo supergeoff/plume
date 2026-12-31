@@ -22,6 +22,8 @@ pub struct PendingReq {
     pub kind: str = ""
     pub ref_id: u64 = 0u64
     pub extra: str = ""
+    /// Demandée avant une relance ou une suppression : la réponse sera ignorée.
+    pub stale: bool = false
 }
 
 pub struct RetryItem {

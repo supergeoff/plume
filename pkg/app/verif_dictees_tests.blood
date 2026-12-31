@@ -91,7 +91,7 @@ priv struct DicDefauts {
 }
 
 /// Les défauts qui restent dans le code actuel. Ceux des règles 1.1, 1.6 et 1.7 sont corrigés.
-priv const DIC_CODE: DicDefauts = DicDefauts { annulation_oubliee: true }
+priv const DIC_CODE: DicDefauts = DicDefauts {}
 
 @derive(Copy)
 priv struct DicModele {
@@ -432,8 +432,8 @@ test "modele dictees : attrape les fautes inventees" {
     ])
 }
 
-/// Règles cassées quelque part dans le code actuel. Les autres tiennent dans tous ses états.
-test "modele dictees : le code actuel ne casse que la regle 1.4" {
+/// Aucune règle n'est cassée dans les états du code actuel.
+test "modele dictees : le code actuel respecte toutes les regles" {
     provide { std.sys.Host } {
         for maintenir in [false, true] {
             let trouve = dic_spec(DicModele { maintenir, regles: false, defauts: DIC_CODE }).try_explore(.{ name: "dictees" })
@@ -448,7 +448,7 @@ test "modele dictees : le code actuel ne casse que la regle 1.4" {
             }
             vues.sort()
             std.sys.Stdio.eprintln("code actuel, maintenir=${maintenir} : ${trouve.space.states_len()} états, ${trouve.space.generated_edges()} transitions")
-            assert vues == ["1.4"]
+            assert vues.is_empty()
         }
     }
 }

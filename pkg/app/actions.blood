@@ -997,6 +997,7 @@ fn confirm_delete(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
             }
         }
         let _ = delete_dictation(s.db, id)
+        drop_dictation_retries(mut s, id)
         reload_dictations(mut s)
     } else if kind == "meeting" {
         if get_meeting(s.db, id) is .Some(m) {
@@ -1006,11 +1007,19 @@ fn confirm_delete(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
         }
         let _ = delete_meeting(s.db, id)
         remove_meeting_retries(mut s, id)
+        expire_meeting_requests(mut s, id)
         reload_meetings(mut s)
         if s.screen is Screen.MeetingDetail && s.detail_id == id {
             s.screen = Screen.Meetings
             s.detail_id = 0u64
         }
+    }
+}
+
+/// Oublie les essais programmés d'une dictée relancée, refusée ou supprimée.
+fn drop_dictation_retries(mut s: AppState, id: u64) needs { std.sys.Fs } {
+    for kind in ["dict_send", "dict_retranscribe", "dict_clean_resume"] {
+        drop_retry(mut s, kind, id, 0u64)
     }
 }
 
@@ -1326,6 +1335,9 @@ pub fn process_helper_line(mut s: AppState, line: str) needs { std.sys.Clock, st
 }
 
 fn handle_helper_response(mut s: AppState, pending: PendingReq, ok: bool, error: str, line: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
+    if pending.stale {
+        return
+    }
     let kind = pending.kind.clone()
     if kind == "ping" {
         if ok {
@@ -1940,11 +1952,23 @@ fn notify_meeting_detected(mut s: AppState, app: core.DetectedApp, now: u64) nee
 /// Une dictée coupée en plein enregistrement repart à l'envoi, ou s'annule si rien n'a été capté.
 fn resume_cut_dictation(mut s: AppState, move d: Dictation, nowm: u64) needs { std.sys.Fs } {
     let pcm = act_read_bytes(session_file(d.audio_dir, "mic.pcm"))
-    let updated = if pcm.len() > 64u64 { Dictation { status: "pending", ..d } } else { Dictation { status: "cancelled", is_cancelled: true, has_audio: false, ..d } }
+    let has_audio = pcm.len() > 64u64
+    let send = has_audio && !d.is_cancelled
+    let updated = if send { Dictation { status: "pending", ..d } } else { Dictation { status: "cancelled", is_cancelled: true, has_audio: has_audio, ..d } }
     let _ = update_dictation(s.db, updated)
-    if pcm.len() > 64u64 {
+    if send {
         add_retry(mut s, "dict_send", d.id, 0u64, nowm, 0u64)
     }
+}
+
+/// Vrai si la suite de la transcription est déjà programmée.
+fn has_meeting_retry(s: AppState, id: u64) -> bool {
+    for item in s.retries {
+        if item.id == id && item.kind.starts_with("meeting_") {
+            return true
+        }
+    }
+    false
 }
 
 fn act_schedule_resume(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
@@ -1976,7 +2000,7 @@ fn act_schedule_resume(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
                 let upd = Meeting { summary_pending: false, ..m }
                 let _ = update_meeting(s.db, upd)
                 add_retry(mut s, "summary", m.id, 0u64, nowm, 0u64)
-            } else if !m.transcribed && m.halted.is_empty() && !m.audio_dir.is_empty() {
+            } else if !m.transcribed && m.halted.is_empty() && !m.audio_dir.is_empty() && !has_meeting_retry(s, m.id) {
                 let parts = list_parts(s.db, m.id)
                 if parts.len() == 0u64 {
                     add_retry(mut s, "meeting_resume", m.id, 0u64, nowm, 0u64)
@@ -2510,6 +2534,12 @@ fn stop_dictation(mut s: AppState, cancelled: bool) needs { std.sys.Clock, std.s
         s.dict_pill_text = "Transcription"
         pill_update(mut s, 0.0f32, s.dict_elapsed_ms, s.dict_pill_text, "working")
     }
+    if cancelled {
+        // Noté tout de suite : une coupure avant la réponse du helper ne doit pas envoyer la dictée.
+        if get_dictation(s.db, s.dict_id) is .Some(d) {
+            let _ = update_dictation(s.db, Dictation { is_cancelled: true, ..d })
+        }
+    }
     let kind = if cancelled { "dict_stop_cancel" } else { "dict_stop" }
     let rid = act_req(mut s, kind, s.dict_id, "")
     let _ = helper_send(s.helper, req_record_stop_session(rid, s.dict_session))
@@ -2551,6 +2581,7 @@ fn dict_fail(mut s: AppState, id: u64, message: str) needs { Native, std.sys.Clo
         }
         .None => {}
     }
+    drop_dictation_retries(mut s, id)
     reload_dictations(mut s)
     update_prevent_sleep(mut s)
     set_status(mut s, message, 0u64)
@@ -3092,6 +3123,7 @@ fn transcribe_saved_dictation(mut s: AppState, id: u64) needs { Native, std.sys.
                 set_status(mut s, "Aucun audio à transcrire pour cette dictée.", 2u64)
                 return
             }
+            drop_dictation_retries(mut s, id)
             let _ = update_dictation(s.db, Dictation {
                 status: "pending"
                 is_cancelled: false
@@ -3115,6 +3147,7 @@ fn retranscribe_dictation(mut s: AppState, id: u64) needs { Native, std.sys.Cloc
                 set_status(mut s, "L'audio de cette dictée a été effacé.", 2u64)
                 return
             }
+            drop_dictation_retries(mut s, id)
             let _ = update_dictation(s.db, Dictation {
                 status: "pending"
                 is_cancelled: false
@@ -3362,6 +3395,17 @@ fn drop_meeting_retries(mut s: AppState, id: u64) needs { std.sys.Fs } {
         }
     }
     s.retries = kept
+}
+
+/// Après une relance ou une suppression, les réponses déjà demandées ne valent plus rien. Elles restent
+/// comptées comme en route : le prochain envoi réécrit le fichier qu'elles lisent encore.
+fn expire_meeting_requests(mut s: AppState, id: u64) {
+    for i in 0..s.pending.len() {
+        let kind = s.pending[i].kind
+        if s.pending[i].ref_id == id && (kind == "meeting_send" || kind == "meeting_poll" || kind == "meeting_summary") {
+            s.pending[i].stale = true
+        }
+    }
 }
 
 fn has_pending_for(s: AppState, id: u64) -> bool {
@@ -3776,9 +3820,15 @@ fn poll_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: 
             return true
         }
     }
+    // Chaque partie a sa tâche ; celle de la réunion ne sert que si la partie n'a pas de ligne en base.
     let task_id = match get_meeting(s.db, id) {
         .Some(m) => m.task_id.clone()
         .None => { return false }
+    }
+    for p in list_parts(s.db, id) {
+        if p.part == part_no {
+            task_id = p.task_id.clone()
+        }
     }
     if task_id.is_empty() {
         add_retry(mut s, "meeting_send", id, part_no, now, attempt)
@@ -4590,6 +4640,7 @@ fn resend_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys.Fs } 
     match get_meeting(s.db, id) {
         .Some(m) => {
             if !m.transcribed {
+                expire_meeting_requests(mut s, id)
                 let upd = Meeting {
                     status: "transcribing"
                     halted: ""
@@ -4627,6 +4678,7 @@ fn retranscribe_meeting(mut s: AppState, id: u64) needs { std.sys.Clock, std.sys
                 set_status(mut s, "L'audio de cette réunion a été effacé.", 2u64)
                 return
             }
+            expire_meeting_requests(mut s, id)
             let _ = delete_segments(s.db, id)
             let upd = Meeting {
                 transcribed: false
