@@ -53,11 +53,17 @@ test "autorisation : une dictee sans aucun son accuse le micro, pas le serveur" 
     }
 }
 
-test "reformulation : l'ancienne consigne par defaut est remplacee, la tienne est gardee" {
-    assert own_clean_prompt(core.previous_clean_prompt()) == ""
-    assert own_clean_prompt("Corrige la ponctuation.") == "Corrige la ponctuation."
-    let consigne = clean_system_prompt_for(own_clean_prompt(core.previous_clean_prompt()))
-    assert consigne.contains("euh") && consigne.contains("Remove repeated words")
+test "reformulation : les anciennes consignes par defaut sont remplacees, la tienne est gardee" {
+    assert core.former_clean_prompts().len() == 2u64
+    for former in core.former_clean_prompts() {
+        assert own_prompt(former, core.former_clean_prompts()) == ""
+        assert clean_system_prompt_for(own_prompt(former, core.former_clean_prompts())) == core.clean_system_prompt("")
+    }
+    for former in core.former_summary_prompts() {
+        assert own_prompt(former, core.former_summary_prompts()) == ""
+    }
+    assert own_prompt("Résume en trois lignes.", core.former_summary_prompts()) == "Résume en trois lignes."
+    assert own_prompt("Corrige la ponctuation.", core.former_clean_prompts()) == "Corrige la ponctuation."
 }
 
 test "reformulation : un texte brut colle est annonce avec sa raison" {

@@ -1,5 +1,11 @@
 Un seul fichier par système : le `.dmg` pour Mac, le `.msi` pour Windows.
 
+## Nouveautés de la 4.0.5
+
+- **Sons** : le début et la fin d'un enregistrement sont signalés par un léger trait de crayon, identique sur Mac et Windows. Ils s'activent dans les réglages, « Sons de début et de fin ».
+- **Reformulation** : la consigne par défaut ne contient plus de français. Le texte reste dans la langue dictée.
+- **Résumé des réunions** : il est rédigé dans la langue de l'enregistrement.
+
 ## Plume pour Windows
 
 - **Installation** : double-cliquez sur `Plume-<version>-windows-x64.msi`. Plume s'installe sans droits administrateur, puis s'ouvre.

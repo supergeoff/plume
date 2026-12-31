@@ -112,6 +112,9 @@ def main():
         check("raccourci refusé avec sa raison", r, False, error=("accessibility", "hotkey_taken", "tap_failed"))
     check("raccourci retiré", h.ask("hotkey.unregister", slot="dictation"), True)
 
+    for kind in ("start", "stop"):
+        check("sound.play " + kind, h.ask("sound.play", kind=kind), True, played=bool)
+
     check("pill.show", h.ask("pill.show"), True)
     check("pill.update", h.ask("pill.update", level=0.5, duration_ms=65000, text="", state="listening"), True)
     if sys.platform == "win32":

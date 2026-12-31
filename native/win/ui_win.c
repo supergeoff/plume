@@ -7,6 +7,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <mmsystem.h>
+#include "../plume_sounds.h"
 #include "../plume_tokens.h"
 
 // --- Autorisations et réglages ---
@@ -116,13 +117,9 @@ void ui_prevent_sleep_handle(const JVal *req) {
 
 void ui_sound_play_handle(const JVal *req) {
     const char *kind = json_obj_str(req, "kind");
-    const wchar_t *alias = (kind != NULL && strcmp(kind, "stop") == 0) ? L"SystemExclamation"
-                                                                      : L"SystemAsterisk";
-    BOOL played = PlaySoundW(alias, NULL, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
-    if (!played) {
-        MessageBeep(MB_OK);
-        played = TRUE;
-    }
+    const unsigned char *wav = (kind != NULL && strcmp(kind, "stop") == 0) ? kPlumeSoundStop
+                                                                           : kPlumeSoundStart;
+    BOOL played = PlaySoundW((LPCWSTR)wav, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
     Buf fields;
     buf_init(&fields);
     buf_json_kv_bool(&fields, "played", played != FALSE);

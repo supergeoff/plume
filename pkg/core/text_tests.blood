@@ -33,6 +33,21 @@ test "text consignes par defaut" {
     assert folded_contains(summary, "invent")
 }
 
+test "text consignes par defaut sans francais" {
+    let clean = clean_system_prompt("")
+    assert folded_contains(clean, "never translate")
+    assert folded_contains(clean, "equivalents in the language spoken")
+    assert folded_contains(summary_system_prompt(), "main language of the transcription")
+    assert !folded_contains(summary_system_prompt(), "in English")
+    for prompt in [clean, summary_system_prompt(), clean_user_prompt(""), summary_user_prompt("")] {
+        // Aucune lettre accentuée ni autre caractère hors ASCII.
+        for i in 0..prompt.len() { assert prompt.byte(i) < 128 }
+        for word in ["euh", "heu", "voila", "du coup", "en fait", "genre", "raccourci"] {
+            assert !folded_contains(prompt, word)
+        }
+    }
+}
+
 test "text clean_system_prompt avec et sans mots" {
     let base = clean_system_prompt("")
     assert !base.is_empty()
