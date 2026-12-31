@@ -16,6 +16,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <CoreText/CoreText.h>
 #include "plume_tokens.h"
+#include "plume_sounds.h"
 #include <mach-o/dyld.h>
 #import <UserNotifications/UserNotifications.h>
 #import <signal.h>
@@ -3870,16 +3871,17 @@ static void handleImportAudio(NSDictionary *req, id rid) {
     respondFields(rid, @{@"duration_ms": @(durationMs), @"bytes": @(total)});
 }
 
-#pragma mark - Sons système
+#pragma mark - Sons de début et de fin
 
 static void handleSoundPlay(NSDictionary *req, id rid) {
-    NSString *kind = strArg(req, @"kind");
-    NSString *name = [kind isEqualToString:@"stop"] ? @"Pop" : @"Tink";
-    NSSound *s = [NSSound soundNamed:name];
-    BOOL played = NO;
-    if (s) {
-        played = [s play];
+    static NSSound *start, *stop;
+    if (!start) {
+        start = [[NSSound alloc] initWithData:[NSData dataWithBytes:kPlumeSoundStart length:sizeof(kPlumeSoundStart)]];
+        stop = [[NSSound alloc] initWithData:[NSData dataWithBytes:kPlumeSoundStop length:sizeof(kPlumeSoundStop)]];
     }
+    NSSound *s = [strArg(req, @"kind") isEqualToString:@"stop"] ? stop : start;
+    [s stop]; // play échoue si le son précédent n'est pas terminé
+    BOOL played = [s play];
     respondFields(rid, @{@"played": @(played)});
 }
 

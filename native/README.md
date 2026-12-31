@@ -88,7 +88,7 @@ Réponse positive : `{"id":12,"ok":true,...}`. Réponse négative : `{"id":12,"o
 | `pill.hide` | | `{}` |
 | `prevent_sleep` | `enabled` | `enabled` |
 | `import_audio` | `src_path`, `dst_pcm_path` | `duration_ms`, `bytes`, ou erreur `unsupported_media` sans toucher l'original |
-| `sound.play` | `kind`: `start` ou `stop` | `played` |
+| `sound.play` | `kind`: `start` ou `stop` (sons embarqués, voir `design/sounds`) | `played` |
 
 ### `http.request`
 
