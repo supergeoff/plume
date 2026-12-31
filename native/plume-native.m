@@ -178,10 +178,18 @@ static NSString *systemAudioAuthorizationString(void) {
     return CGPreflightScreenCaptureAccess() ? @"authorized" : @"not_determined";
 }
 
+// L'accès qui permet d'écouter le raccourci et de coller, lu comme le fait Hex (anomalyco/hex, licence
+// MIT) : AXIsProcessTrusted suit le réglage en direct ; depuis macOS 27.3, seul l'accès à l'envoi de
+// touches compte. Rend un vrai BOOL : AXIsProcessTrusted rend un entier, que JSON écrirait 1.
+static BOOL plumeAccessGranted(void) {
+    if (@available(macOS 27.3, *)) return CGPreflightPostEventAccess() ? YES : NO;
+    return AXIsProcessTrusted() ? YES : NO;
+}
+
 static void handlePermissionsStatus(id rid) {
     respondFields(rid, @{
         @"microphone": micAuthorizationString(),
-        @"accessibility": @(AXIsProcessTrusted()),
+        @"accessibility": @(plumeAccessGranted()),
         @"system_audio": systemAudioAuthorizationString(),
     });
 }
@@ -2690,7 +2698,7 @@ static BOOL startPlumeTap(void) {
         [gTapLock unlock];
         return YES;
     }
-    if (!AXIsProcessTrusted()) {
+    if (!plumeAccessGranted()) {
         [gTapLock unlock];
         return NO;
     }
@@ -2736,15 +2744,70 @@ static void stopPlumeTapIfIdle(void) {
     if (!needed) stopPlumeTapNow();
 }
 
+// Un relâchement perdu (veille, saisie sécurisée, écoute coupée) laisserait la touche « appuyée » et
+// ferait ignorer l'appui suivant. L'état physique du clavier tranche.
+static void plumeReleaseLostKeys(void) {
+    BOOL released[2] = {NO, NO};
+    BOOL escape = NO;
+    [gTapLock lock];
+    for (int i = 0; i < 2; i++) {
+        PlumeTapBinding *b = &gBindings[i];
+        if (b->used && b->pressed && !CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, b->pressedKey)) {
+            b->pressed = false;
+            released[i] = YES;
+        }
+    }
+    if (gEscapePressed && !CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, 53)) {
+        gEscapePressed = false;
+        escape = gEscapeMonitor;
+    }
+    [gTapLock unlock];
+    for (int i = 0; i < 2; i++) {
+        if (released[i]) emitEvent(@"hotkey", @{@"slot": i == 0 ? @"dictation" : @"meeting", @"phase": @"released", @"repeat": @NO});
+    }
+    if (escape) emitEvent(@"escape", @{@"pressed": @NO, @"repeat": @NO});
+}
+
+// Contrôle de l'écoute toutes les 5 s, d'après Hex (anomalyco/hex, src/suppression/tap.rs, licence MIT) :
+// macOS peut la couper sans prévenir. Elle est réactivée, sinon recréée, avec des essais de plus en
+// plus espacés (5 s à 60 s) tant que macOS la refuse. Appelé sur la file principale.
+static void plumeTapHealthCheck(void) {
+    static unsigned stuck = 0;
+    static unsigned wait = 0;
+    [gTapLock lock];
+    bool needed = gBindings[0].used || gBindings[1].used || gEscapeMonitor;
+    CFMachPortRef tap = gTap ? (CFMachPortRef)CFRetain(gTap) : NULL;
+    [gTapLock unlock];
+    BOOL alive = NO;
+    if (needed && tap && CFMachPortIsValid(tap)) {
+        if (!CGEventTapIsEnabled(tap)) CGEventTapEnable(tap, true);
+        alive = CGEventTapIsEnabled(tap);
+    }
+    if (tap) CFRelease(tap);
+    if (!needed) return;
+    if (alive) {
+        stuck = wait = 0;
+        plumeReleaseLostKeys();
+        return;
+    }
+    if (wait > 0) {
+        wait--;
+        return;
+    }
+    wait = MIN((1u << MIN(stuck, 4u)) - 1u, 11u);
+    stuck++;
+    plumeReleaseLostKeys();
+    stopPlumeTapNow();
+    (void)startPlumeTap();
+}
+
 static CGEventRef plumeTapHandleEvent(CGEventType type, CGEventRef ev) {
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         [gTapLock lock];
         CFMachPortRef tap = gTap;
-        gBindings[0].pressed = false;
-        gBindings[1].pressed = false;
-        gEscapePressed = false;
         [gTapLock unlock];
         if (tap) CGEventTapEnable(tap, true);
+        plumeReleaseLostKeys();
         return ev;
     }
     if (type != kCGEventKeyDown && type != kCGEventKeyUp) return ev;
@@ -2754,10 +2817,9 @@ static CGEventRef plumeTapHandleEvent(CGEventType type, CGEventRef ev) {
     if (sourcePid == getpid()) return ev;
 
     CGKeyCode keycode = (CGKeyCode)CGEventGetIntegerValueField(ev, kCGKeyboardEventKeycode);
-    CGEventFlags physical = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kPlumeTapModMask;
-    CGEventFlags eventMods = CGEventGetFlags(ev) & kPlumeTapModMask;
-    CGEventFlags mods = physical | eventMods;
-    BOOL nakedEscape = (mods & kPlumeTapModMask) == 0;
+    // Les modificateurs de l'événement seuls : l'état de la session peut garder une touche relâchée.
+    CGEventFlags mods = CGEventGetFlags(ev) & kPlumeTapModMask;
+    BOOL nakedEscape = mods == 0;
     BOOL repeat = CGEventGetIntegerValueField(ev, kCGKeyboardEventAutorepeat) != 0;
 
     BOOL consume = NO;
@@ -2770,24 +2832,24 @@ static CGEventRef plumeTapHandleEvent(CGEventType type, CGEventRef ev) {
     if (type == kCGEventKeyDown) {
         if (keycode == 53 && nakedEscape) {
             if (gEscapeMonitor) {
-                if (!gEscapePressed && !repeat) {
+                // Un appui qui n'est pas une répétition est nouveau, même si le relâchement
+                // précédent s'est perdu.
+                if (!repeat) {
                     gEscapePressed = true;
                     emitEscapeDown = YES;
-                    consume = YES;
-                } else if (gEscapePressed || repeat) {
-                    consume = YES;
                 }
+                consume = YES;
             }
         }
         if (!consume) {
             for (int i = 0; i < 2; i++) {
                 PlumeTapBinding *b = &gBindings[i];
                 if (!b->used || keycode != b->macKey) continue;
-                if (b->pressed) {
+                if (repeat) {
+                    if (!b->pressed) continue;
                     consume = YES;
                     break;
                 }
-                if (repeat) continue;
                 if (mods == b->cgMods) {
                     b->pressed = true;
                     b->pressedKey = keycode;
@@ -2946,7 +3008,7 @@ static void handleHotKeyRegister(NSDictionary *req, id rid) {
         respondError(rid, @"hotkey_failed", @"Un modificateur est requis");
         return;
     }
-    if (!AXIsProcessTrusted()) {
+    if (!plumeAccessGranted()) {
         respondAccessibilityError(rid, NO, NO);
         return;
     }
@@ -2968,7 +3030,7 @@ static void handleHotKeyRegister(NSDictionary *req, id rid) {
         return;
     }
     if (!startPlumeTap()) {
-        if (!AXIsProcessTrusted()) respondAccessibilityError(rid, NO, NO);
+        if (!plumeAccessGranted()) respondAccessibilityError(rid, NO, NO);
         else respondError(rid, @"hotkey_failed", @"Service des raccourcis indisponible");
         return;
     }
@@ -3003,7 +3065,7 @@ static void handleHotKeyUnregister(NSDictionary *req, id rid) {
 static void handleEscapeMonitor(NSDictionary *req, id rid) {
     BOOL enabled = boolArg(req, @"enabled", NO);
     if (enabled) {
-        if (!AXIsProcessTrusted()) {
+        if (!plumeAccessGranted()) {
             [gTapLock lock];
             gEscapeMonitor = false;
             [gTapLock unlock];
@@ -3019,7 +3081,7 @@ static void handleEscapeMonitor(NSDictionary *req, id rid) {
             gEscapeMonitor = false;
             [gTapLock unlock];
             stopPlumeTapIfIdle();
-            respondAccessibilityError(rid, YES, AXIsProcessTrusted());
+            respondAccessibilityError(rid, YES, plumeAccessGranted());
             return;
         }
     } else {
@@ -3028,7 +3090,7 @@ static void handleEscapeMonitor(NSDictionary *req, id rid) {
         [gTapLock unlock];
         stopPlumeTapIfIdle();
     }
-    BOOL ax = AXIsProcessTrusted();
+    BOOL ax = plumeAccessGranted();
     bool active = false;
     bool tapRunning = false;
     [gTapLock lock];
@@ -3220,7 +3282,7 @@ static void handlePasteText(NSDictionary *req, id rid) {
         usleep(10000);
     }
 
-    if (!AXIsProcessTrusted()) {
+    if (!plumeAccessGranted()) {
         respondPasteResult(rid, NO, @"accessibility", NO, YES);
         return;
     }
@@ -4009,8 +4071,17 @@ int main(int argc, const char *argv[]) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 
+        // Sans cela, macOS endort le processus en arrière-plan et l'appui sur le raccourci se perd.
+        id awake = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                                                  reason:@"Plume écoute son raccourci"];
+        dispatch_source_t health = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_timer(health, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), 5 * NSEC_PER_SEC, NSEC_PER_SEC / 2);
+        dispatch_source_set_event_handler(health, ^{ plumeTapHealthCheck(); });
+        dispatch_resume(health);
+
         startStdinReader();
         [NSApp run];
+        (void)awake;
     }
     return 0;
 }

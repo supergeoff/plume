@@ -52,3 +52,10 @@ test "autorisation : une dictee sans aucun son accuse le micro, pas le serveur" 
         }
     }
 }
+
+test "reformulation : l'ancienne consigne par defaut est remplacee, la tienne est gardee" {
+    assert own_clean_prompt(core.previous_clean_prompt()) == ""
+    assert own_clean_prompt("Corrige la ponctuation.") == "Corrige la ponctuation."
+    let consigne = clean_system_prompt_for(own_clean_prompt(core.previous_clean_prompt()))
+    assert consigne.contains("euh") && consigne.contains("Remove repeated words")
+}

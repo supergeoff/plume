@@ -646,6 +646,10 @@ void plume_app_init(void) {
         }
         g_initialized = YES;
         (void)[NSApplication sharedApplication];
+        // Fenêtre cachée, macOS ralentirait Plume et l'appui sur le raccourci serait traité en retard.
+        static id __strong awake = nil;
+        awake = [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                                                               reason:@"Plume écoute son raccourci"];
         plume_install_observers();
         plume_install_dock_menu_hook();
 
@@ -903,7 +907,9 @@ int32_t plume_app_launch_at_login_status(void) {
     return 3;
 }
 
+// Même règle que le helper (plumeAccessGranted) : macOS 27.3 a séparé l'envoi de touches.
 int32_t plume_app_accessibility_trusted(void) {
+    if (@available(macOS 27.3, *)) return CGPreflightPostEventAccess() ? 1 : 0;
     PlumeAXTrustedFn fn = plume_ax_trusted_fn();
     if (fn == NULL) {
         return 0;
@@ -931,6 +937,7 @@ void plume_app_request_accessibility(void) {
     }
     (void)fn(options);
     CFRelease(options);
+    if (@available(macOS 27.3, *)) (void)CGRequestPostEventAccess();
 }
 
 void plume_app_open_settings(const char *pane) {

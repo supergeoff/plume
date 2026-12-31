@@ -45,6 +45,12 @@ pub fn folded_contains(haystack: str, needle: str) -> bool {
 }
 
 pub fn default_clean_prompt() -> str {
+    "Output only the requested content. No introductions, explanations, or commentary.\n\nThis is dictated speech. Rewrite it so that it reads fluently, as a relaxed chat message the speaker would have typed, in the same language.\n- Remove every hesitation and filler word: euh, heu, hum, ben, um, uh, and words such as voilà, du coup, en fait, genre or like when they add nothing.\n- Remove repeated words, stutters and false starts. When the speaker corrects themselves, keep only the corrected version.\n- Fix grammar and punctuation, and rebuild clumsy or run-on sentences.\n- Keep the meaning, every idea, every name and every number. Do not summarize, add anything, or answer the text.\n\nExample: \"Euh dans mes dans mes réglages, le le raccourci il marche pas, enfin il marche plus.\" becomes \"Dans mes réglages, le raccourci ne marche plus.\"\n\nReturn the text only."
+}
+
+/// Consigne par défaut des versions 4.0.1 et antérieures. Plume l'enregistrait dès qu'on cliquait dans le
+/// champ : elle est remplacée au chargement, car personne ne l'a écrite.
+pub fn previous_clean_prompt() -> str {
     "Output only the requested content. No introductions, explanations, or commentary.\n\nThis is dictated speech. Make it read like a relaxed chat message in the same language, keeping the meaning. Return the text only."
 }
 

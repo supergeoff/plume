@@ -39,6 +39,11 @@ echo "helper $HELPER : responsable $("$TMP/sonde" "$HELPER")"
 [ "$("$TMP/sonde" "$PLUME")" = "$PLUME" ] || { echo "ECHEC : Plume dépend du programme qui l'a lancé" >&2; exit 1; }
 [ "$("$TMP/sonde" "$HELPER")" = "$PLUME" ] || { echo "ECHEC : le helper ne dépend pas de Plume" >&2; exit 1; }
 
+# Le helper doit répondre par true ou false : un 1 serait lu comme un refus par Plume.
+REPONSE=$( (printf '{"id":1,"cmd":"permissions.status"}\n'; sleep 3) | "$APP/Contents/Helpers/PlumeNative.app/Contents/MacOS/plume-native" | grep '"microphone"' | head -1)
+echo "$REPONSE"
+echo "$REPONSE" | grep -Eq '"accessibility": ?(true|false)' || { echo "ECHEC : réponse d'accessibilité illisible" >&2; exit 1; }
+
 for f in "$APP" "$APP/Contents/Helpers/PlumeNative.app"; do
     codesign -d -r- "$f" 2>&1 | grep 'designated =>'
     if codesign -d -r- "$f" 2>&1 | grep -q 'cdhash'; then echo "ECHEC : signature liée à cette seule version : $f" >&2; exit 1; fi

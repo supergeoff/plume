@@ -1,10 +1,12 @@
 ## Plume pour macOS
 
-Cette version corrige l'autorisation Accessibilité sur Mac. Rien ne change sous Windows.
+Cette version corrige l'autorisation Accessibilité et le raccourci sur Mac. La reformulation est améliorée partout.
 
 - **Une seule autorisation** : seul Plume est à autoriser, même s'il a été lancé par une autre application.
 - **Raccourci** : il marche dès que l'autorisation est donnée, sans redémarrer Plume.
-- **État affiché** : « Accordé » n'apparaît que si le raccourci et le collage sont vraiment autorisés.
+- **Écoute du raccourci** : elle est contrôlée toutes les cinq secondes et relancée si macOS l'a coupée.
+- **État affiché** : « Accordé » apparaît dès que Plume est autorisé, et seulement dans ce cas.
+- **Reformulation** : la consigne par défaut retire les hésitations, les répétitions et les faux départs. Une consigne que vous avez écrite est gardée.
 - **Dictée vide** : le micro ne redémarre plus en boucle, ce qui n'enregistrait que du silence sur certains Mac.
 - **Micro** : son accès est demandé à la première dictée, et une dictée sans aucun son est signalée comme telle.
 - **Mises à jour** : l'autorisation est conservée pour les versions suivantes.
