@@ -176,7 +176,7 @@ et se place en bas à droite de la zone de travail rendue par
 Le fond est sombre, le texte clair et la police Segoe UI.
 
 Elle porte deux contrôles `STATIC` (titre et corps) et trois boutons `BUTTON` « Enregistrer »
-(ID 1), « Ignorer » (ID 2) et « Ne plus demander » (ID 3). `WM_COMMAND` sur ces identifiants, le
+(ID 1), « Ignorer » (ID 2) et « Ne plus proposer » (ID 3). `WM_COMMAND` sur ces identifiants, le
 clic sur le titre ou le corps (`SS_NOTIFY`) et `WM_LBUTTONUP` poussent respectivement
 `notif:<ident>:record`, `notif:<ident>:ignore`, `notif:<ident>:never` ou `notif:<ident>:click`,
 puis détruisent la fenêtre. Une minuterie de 10 secondes (`WM_TIMER`) la ferme sans action. Une

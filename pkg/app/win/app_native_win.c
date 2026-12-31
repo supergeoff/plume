@@ -608,7 +608,7 @@ static LRESULT CALLBACK plume_toast_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
                 } else if (dis->CtlID == TOAST_CMD_IGNORE) {
                     label = L"Ignorer";
                 } else if (dis->CtlID == TOAST_CMD_NEVER) {
-                    label = L"Ne plus demander";
+                    label = L"Ne plus proposer";
                 }
                 DrawTextW(dis->hDC, label, -1, &dis->rcItem,
                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -780,7 +780,7 @@ static Toast *plume_toast_create(const char *ident, const char *title, const cha
     HWND ignore_ctrl = CreateWindowExW(0, L"BUTTON", L"Ignorer", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                                        btn_x + bw_record + gap, btn_y, bw_ignore, btn_h, hwnd,
                                        (HMENU)(INT_PTR)TOAST_CMD_IGNORE, inst, NULL);
-    HWND never_ctrl = CreateWindowExW(0, L"BUTTON", L"Ne plus demander", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+    HWND never_ctrl = CreateWindowExW(0, L"BUTTON", L"Ne plus proposer", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                                       btn_x + bw_record + bw_ignore + 2 * gap, btn_y, bw_never, btn_h, hwnd,
                                       (HMENU)(INT_PTR)TOAST_CMD_NEVER, inst, NULL);
     if (title_ctrl == NULL || body_ctrl == NULL || record_ctrl == NULL || ignore_ctrl == NULL ||
