@@ -418,6 +418,7 @@ priv fn reu_situations(space: verify.Space<ReuEtat, ReuAct, verify.Exact<ReuMode
     vu
 }
 
+@tag("verify")
 test "modele reunions : le comportement voulu respecte les regles" {
     provide { std.sys.Host } {
         let trouve = reu_spec(ReuModele {}).try_explore(.{ name: "reunions" })
@@ -432,6 +433,7 @@ priv fn reu_mutant(nom: str, f: ReuDefauts, regle: str, quoi: str) -> verify.Bre
     verify.breaks(nom, preuve, op: .Some(regle.clone()), kind: .Some(verify.FailureKind.Custom(quoi.clone())))
 }
 
+@tag("verify")
 test "modele reunions : retrouve seul chaque defaut du code" {
     let d = ReuDefauts {}
     verify.assert_all_break([
@@ -443,6 +445,7 @@ test "modele reunions : retrouve seul chaque defaut du code" {
     ])
 }
 
+@tag("verify")
 test "modele reunions : attrape les fautes inventees et l'ancien defaut" {
     let d = ReuDefauts {}
     verify.assert_all_break([
@@ -455,6 +458,7 @@ test "modele reunions : attrape les fautes inventees et l'ancien defaut" {
 }
 
 /// Le code actuel, dans tous les états atteints avec deux gestes au plus.
+@tag("verify")
 test "modele reunions : le code actuel respecte toutes les regles" {
     let espace = reu_spec(ReuModele { regles: false, gestes: 2u8, defauts: REU_CODE }).try_explore(.{ name: "reunions" })
     espace.verdict.assert_proved()
@@ -787,6 +791,7 @@ priv fn reu_un_geste(seul: ReuAct) -> ReuModele { ReuModele { gestes: 1u8, seul:
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite reunions : redemarrage" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -797,6 +802,7 @@ test "conformite reunions : redemarrage" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite reunions : coupure entre deux ecritures" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -807,6 +813,7 @@ test "conformite reunions : coupure entre deux ecritures" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite reunions : reprendre" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -817,6 +824,7 @@ test "conformite reunions : reprendre" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite reunions : renvoyer" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -827,6 +835,7 @@ test "conformite reunions : renvoyer" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite reunions : transcrire de nouveau" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -837,6 +846,7 @@ test "conformite reunions : transcrire de nouveau" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite reunions : refaire le resume" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -847,6 +857,7 @@ test "conformite reunions : refaire le resume" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite reunions : supprimer" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -856,6 +867,7 @@ test "conformite reunions : supprimer" {
 }
 /// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
 @timeout(ms: 600000)
+@tag("verify")
 test "conformite reunions controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -884,6 +896,7 @@ priv fn reu_defaut(dir: str, regle: str, chemin: Vec<ReuAct>) -> str needs { std
     texte
 }
 
+@tag("verify")
 test "defaut 2.1 : un refus en double puis un redemarrage font perdre le resume" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -892,6 +905,7 @@ test "defaut 2.1 : un refus en double puis un redemarrage font perdre le resume"
     }
 }
 
+@tag("verify")
 test "defaut 2.2 : une coupure entre deux ecritures range la partie 1 dans la partie 2" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -900,6 +914,7 @@ test "defaut 2.2 : une coupure entre deux ecritures range la partie 1 dans la pa
     }
 }
 
+@tag("verify")
 test "defaut 2.3 : un ancien resultat remplace le nouveau calcul" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -908,6 +923,7 @@ test "defaut 2.3 : un ancien resultat remplace le nouveau calcul" {
     }
 }
 
+@tag("verify")
 test "defaut 2.3 : un ancien resume s'affiche sur la nouvelle transcription" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -916,6 +932,7 @@ test "defaut 2.3 : un ancien resume s'affiche sur la nouvelle transcription" {
     }
 }
 
+@tag("verify")
 test "defaut 2.4 : une partie repart au serveur alors que la reunion est transcrite" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -924,6 +941,7 @@ test "defaut 2.4 : une partie repart au serveur alors que la reunion est transcr
     }
 }
 
+@tag("verify")
 test "defaut 2.5 : une cle refusee n'arrete pas le second suivi" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -932,6 +950,7 @@ test "defaut 2.5 : une cle refusee n'arrete pas le second suivi" {
     }
 }
 
+@tag("verify")
 test "defaut 3.3 : une reponse tardive range du texte apres la suppression" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?

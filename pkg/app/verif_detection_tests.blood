@@ -308,6 +308,7 @@ impl verify.Named<DetAct> for DetModele {
 
 priv fn det_spec(m: DetModele) -> verify.Spec<DetModele, DetEtat, DetAct, verify.Exact<DetModele, DetEtat>> { verify.spec<DetModele, DetEtat, DetAct>(m) }
 
+@tag("verify")
 test "modele detection : le comportement voulu respecte les regles" {
     provide { std.sys.Host } {
         for navigateurs in [false, true] {
@@ -334,6 +335,7 @@ priv fn det_mutant(nom: str, m: DetModele, regle: str, quoi: str) -> verify.Brea
     verify.breaks(nom, preuve, op: .Some(regle.clone()), kind: .Some(verify.FailureKind.Custom(quoi.clone())))
 }
 
+@tag("verify")
 test "modele detection : retrouve seul chaque defaut du code" {
     let d = DetDefauts {}
     verify.assert_all_break([
@@ -345,6 +347,7 @@ test "modele detection : retrouve seul chaque defaut du code" {
     ])
 }
 
+@tag("verify")
 test "modele detection : attrape les fautes inventees" {
     let d = DetDefauts {}
     verify.assert_all_break([
@@ -355,6 +358,7 @@ test "modele detection : attrape les fautes inventees" {
     ])
 }
 
+@tag("verify")
 test "modele detection : le code actuel respecte toutes les regles" {
     provide { std.sys.Host } {
         for navigateurs in [false, true] {
@@ -611,6 +615,7 @@ priv fn det_comparer(demande: DetModele, dir: str) -> verify.Proof<DetAct> needs
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite detection : Teams et Chrome" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -621,6 +626,7 @@ test "conformite detection : Teams et Chrome" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite detection : Chrome et Edge" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -631,6 +637,7 @@ test "conformite detection : Chrome et Edge" {
 
 /// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
 @timeout(ms: 600000)
+@tag("verify")
 test "conformite detection controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -656,6 +663,7 @@ priv fn det_defaut(dir: str, navigateurs: bool, chemin: Vec<DetAct>) -> str need
     texte
 }
 
+@tag("verify")
 test "defaut 5.1 : couper le micro quelques secondes repropose la meme reunion" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -664,6 +672,7 @@ test "defaut 5.1 : couper le micro quelques secondes repropose la meme reunion" 
     }
 }
 
+@tag("verify")
 test "defaut 5.1 : redemarrer Plume repropose la reunion en cours" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -672,6 +681,7 @@ test "defaut 5.1 : redemarrer Plume repropose la reunion en cours" {
     }
 }
 
+@tag("verify")
 test "defaut 5.1 : reactiver la detection repropose la reunion en cours" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -680,6 +690,7 @@ test "defaut 5.1 : reactiver la detection repropose la reunion en cours" {
     }
 }
 
+@tag("verify")
 test "defaut 5.3 : une reunion ignoree est reproposee apres une coupure du micro" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -688,6 +699,7 @@ test "defaut 5.3 : une reunion ignoree est reproposee apres une coupure du micro
     }
 }
 
+@tag("verify")
 test "defaut 5.4 : Ne plus proposer dans Chrome fait taire Edge" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -696,6 +708,7 @@ test "defaut 5.4 : Ne plus proposer dans Chrome fait taire Edge" {
     }
 }
 
+@tag("verify")
 test "defaut 5.4 : Ne plus proposer est perdu si le micro vient d'etre coupe" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -704,6 +717,7 @@ test "defaut 5.4 : Ne plus proposer est perdu si le micro vient d'etre coupe" {
     }
 }
 
+@tag("verify")
 test "defaut 5.5 : une reunion dans Edge n'est pas proposee si Chrome utilise le micro" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?

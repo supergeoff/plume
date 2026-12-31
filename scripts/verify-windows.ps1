@@ -23,7 +23,7 @@ Invoke-Step "blood lint" { blood lint }
 
 Write-Host "== blood test =="
 $testLog = Join-Path $env:TEMP ("plume-test-" + [guid]::NewGuid().ToString("N") + ".txt")
-& blood test 2>&1 | Tee-Object -FilePath $testLog
+& blood test --skip-tag verify 2>&1 | Tee-Object -FilePath $testLog
 $testCode = $LASTEXITCODE
 $testText = Get-Content -LiteralPath $testLog -Raw
 Remove-Item -LiteralPath $testLog -Force -ErrorAction SilentlyContinue

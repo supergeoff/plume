@@ -395,6 +395,7 @@ priv fn dic_situations(space: verify.Space<DicEtat, DicAct, verify.Exact<DicMode
     vu
 }
 
+@tag("verify")
 test "modele dictees : le comportement voulu respecte les regles" {
     provide { std.sys.Host } {
         for maintenir in [false, true] {
@@ -406,6 +407,7 @@ test "modele dictees : le comportement voulu respecte les regles" {
     }
 }
 
+@tag("verify")
 test "modele dictees : retrouve seul chaque defaut du code" {
     let d = DicDefauts {}
     verify.assert_all_break([
@@ -420,6 +422,7 @@ test "modele dictees : retrouve seul chaque defaut du code" {
     ])
 }
 
+@tag("verify")
 test "modele dictees : attrape les fautes inventees" {
     let d = DicDefauts {}
     verify.assert_all_break([
@@ -433,6 +436,7 @@ test "modele dictees : attrape les fautes inventees" {
 }
 
 /// Aucune règle n'est cassée dans les états du code actuel.
+@tag("verify")
 test "modele dictees : le code actuel respecte toutes les regles" {
     provide { std.sys.Host } {
         for maintenir in [false, true] {
@@ -789,6 +793,7 @@ priv fn dic_conforme(m: DicModele, dir: str) needs { std.sys.Clock, std.sys.Fs, 
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite dictees : une dictee et une reunion" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -799,6 +804,7 @@ test "conformite dictees : une dictee et une reunion" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite dictees : une dictee et une reunion, touche maintenue" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -809,6 +815,7 @@ test "conformite dictees : une dictee et une reunion, touche maintenue" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite dictees : deux dictees" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -819,6 +826,7 @@ test "conformite dictees : deux dictees" {
 
 @tag("slow")
 @timeout(ms: 5400000)
+@tag("verify")
 test "conformite dictees : deux dictees, touche maintenue" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -829,6 +837,7 @@ test "conformite dictees : deux dictees, touche maintenue" {
 
 /// Contrôle de la comparaison elle-même : un modèle volontairement faux doit être refusé.
 @timeout(ms: 600000)
+@tag("verify")
 test "conformite controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -856,6 +865,7 @@ priv fn dic_defaut(dir: str, regle: str, chemin: Vec<DicAct>) -> str needs { std
     texte
 }
 
+@tag("verify")
 test "defaut 1.1 : un refus en arriere-plan fait oublier le micro ouvert" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -864,6 +874,7 @@ test "defaut 1.1 : un refus en arriere-plan fait oublier le micro ouvert" {
     }
 }
 
+@tag("verify")
 test "defaut 1.1 : un texte tardif fait oublier le micro ouvert" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -872,6 +883,7 @@ test "defaut 1.1 : un texte tardif fait oublier le micro ouvert" {
     }
 }
 
+@tag("verify")
 test "defaut 1.1 : le collage de la dictee precedente fait oublier le micro ouvert" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -880,6 +892,7 @@ test "defaut 1.1 : le collage de la dictee precedente fait oublier le micro ouve
     }
 }
 
+@tag("verify")
 test "defaut 1.1 : l'arret d'une dictee au micro refuse fait oublier la suivante" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -888,6 +901,7 @@ test "defaut 1.1 : l'arret d'une dictee au micro refuse fait oublier la suivante
     }
 }
 
+@tag("verify")
 test "defaut 1.4 : une dictee annulee part au serveur apres un redemarrage" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -896,6 +910,7 @@ test "defaut 1.4 : une dictee annulee part au serveur apres un redemarrage" {
     }
 }
 
+@tag("verify")
 test "defaut 1.6 : l'arret du helper bloque la dictee en transcription" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
@@ -905,6 +920,7 @@ test "defaut 1.6 : l'arret du helper bloque la dictee en transcription" {
     }
 }
 
+@tag("verify")
 test "defaut 1.7 : Echap reste intercepte pendant la transcription" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
