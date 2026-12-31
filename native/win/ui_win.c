@@ -11,10 +11,31 @@
 
 // --- Autorisations et réglages ---
 
+static bool mic_consent_denied(HKEY root, const wchar_t *key) {
+    wchar_t value[16];
+    DWORD size = sizeof(value);
+    return RegGetValueW(root, key, L"Value", RRF_RT_REG_SZ, NULL, value, &size) ==
+               ERROR_SUCCESS &&
+           _wcsicmp(value, L"Deny") == 0;
+}
+
+// Windows ne refuse pas toujours l'ouverture d'un micro interdit : il peut ne livrer que du silence.
+static const char *mic_permission(void) {
+    static const wchar_t *kConsent =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone";
+    static const wchar_t *kDesktop =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged";
+    return mic_consent_denied(HKEY_LOCAL_MACHINE, kConsent) ||
+                   mic_consent_denied(HKEY_CURRENT_USER, kConsent) ||
+                   mic_consent_denied(HKEY_CURRENT_USER, kDesktop)
+               ? "denied"
+               : "authorized";
+}
+
 void ui_permissions_status_handle(const JVal *req) {
     Buf fields;
     buf_init(&fields);
-    buf_json_kv_str(&fields, "microphone", "authorized");
+    buf_json_kv_str(&fields, "microphone", mic_permission());
     buf_json_kv_bool(&fields, "accessibility", true);
     buf_json_kv_str(&fields, "system_audio", "authorized");
     respond_ok(req, fields.data != NULL ? fields.data : "");
@@ -30,7 +51,7 @@ void ui_permissions_request_handle(const JVal *req) {
     Buf fields;
     buf_init(&fields);
     if (strcmp(kind, "microphone") == 0) {
-        buf_json_kv_str(&fields, "microphone", "authorized");
+        buf_json_kv_str(&fields, "microphone", mic_permission());
     } else if (strcmp(kind, "accessibility") == 0) {
         buf_json_kv_bool(&fields, "accessibility", true);
     } else if (strcmp(kind, "system_audio") == 0 || strcmp(kind, "screen_capture") == 0) {
@@ -577,7 +598,11 @@ static void pill_render_and_show(PillState *p) {
 
     HDC final_dc = CreateCompatibleDC(screen);
     void *final_bits = NULL;
-    HBITMAP final_bmp = CreateDIBSection(final_dc, &bmi, DIB_RGB_COLORS, &final_bits, NULL, 0);
+    // L'image finale est à la taille de la fenêtre, pas à celle des masques, quatre fois plus grands.
+    BITMAPINFO final_bmi = bmi;
+    final_bmi.bmiHeader.biWidth = Wpx;
+    final_bmi.bmiHeader.biHeight = -Hpx;
+    HBITMAP final_bmp = CreateDIBSection(final_dc, &final_bmi, DIB_RGB_COLORS, &final_bits, NULL, 0);
     if (final_bmp != NULL && final_bits != NULL) {
         unsigned char *fb = (unsigned char *)final_bits;
         double bgR = (double)((PLUME_PILL_BG >> 16) & 255u);
@@ -634,7 +659,7 @@ static void pill_render_and_show(PillState *p) {
                         }
                         if (cov <= 0.0) continue;
                         cov /= 16.0;
-                        double dc = dot_colors[di] / 255.0;
+                        double dc = dot_colors[di];
                         r = r * (1.0 - cov) + dc * cov;
                         g = g * (1.0 - cov) + dc * cov;
                         b = b * (1.0 - cov) + dc * cov;
@@ -779,10 +804,9 @@ static void pill_handle_cmd(PillState *p, PillCmd *cmd) {
         }
     } else if (cmd->kind == 1) {
         if (p->hwnd == NULL) {
-            PillCmd show;
-            memset(&show, 0, sizeof(show));
-            show.kind = 0;
-            pill_handle_cmd(p, &show);
+            // Commande allouée : pill_handle_cmd libère celle qu'elle reçoit.
+            PillCmd *show = (PillCmd *)calloc(1u, sizeof(PillCmd));
+            pill_handle_cmd(p, show);
         }
         p->level = cmd->level;
         p->duration_ms = cmd->duration_ms;

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MIC = ("authorized", "denied", "not_determined", "restricted")
@@ -64,6 +65,32 @@ def check(name, msg, ok, /, **fields):
         failures.append(name)
 
 
+def pill_is_full():
+    """Windows : la pastille est peinte sur toute la hauteur de sa fenêtre, pas écrasée en haut."""
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.WinDLL("user32")
+    gdi = ctypes.WinDLL("gdi32")
+    user.SetProcessDPIAware()
+    user.FindWindowW.restype = wintypes.HWND
+    user.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user.GetDC.restype = wintypes.HDC
+    user.GetDC.argtypes = [wintypes.HWND]
+    gdi.GetPixel.restype = wintypes.COLORREF
+    gdi.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    r = wintypes.RECT()
+    hwnd = user.FindWindowW("PlumePillWindow", None)
+    if not hwnd or not user.GetWindowRect(hwnd, ctypes.byref(r)):
+        return "fenêtre absente"
+    dc = user.GetDC(None)
+    # À 14 px du bord gauche : le fond, avant l'icône, en haut, au milieu et en bas.
+    h = r.bottom - r.top
+    got = ["%06x" % gdi.GetPixel(dc, r.left + h * 14 // 40, r.top + h * k // 8) for k in (2, 4, 6)]
+    return "" if got == ["151515"] * 3 else "couleurs " + " ".join(got)
+
+
 def main():
     h = Helper(os.path.abspath(sys.argv[1]))
     check("ping", h.ask("ping"), True, version=str)
@@ -84,6 +111,14 @@ def main():
     else:
         check("raccourci refusé avec sa raison", r, False, error=("accessibility", "hotkey_taken", "tap_failed"))
     check("raccourci retiré", h.ask("hotkey.unregister", slot="dictation"), True)
+
+    check("pill.show", h.ask("pill.show"), True)
+    check("pill.update", h.ask("pill.update", level=0.5, duration_ms=65000, text="", state="listening"), True)
+    if sys.platform == "win32":
+        time.sleep(1)
+        why = pill_is_full()
+        check("pastille peinte en entier" + (" (" + why + ")" if why else ""), {"ok": not why}, True)
+    check("pill.hide", h.ask("pill.hide"), True)
 
     check("detect.start", h.ask("detect.start"), True)
     ev = h.events.get(timeout=20)

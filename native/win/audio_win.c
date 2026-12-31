@@ -1,6 +1,7 @@
 // audio_win.c : WASAPI (micro et boucle locale), moteur audio multi-sessions aligné
 // sur QPC, conversion PCM 16 kHz mono s16le et détection des applications audio.
 #include "common.h"
+#include "capture_time.h"
 
 #include <objbase.h>
 #include <mmdeviceapi.h>
@@ -231,7 +232,9 @@ void audio_inputs_handle(const JVal *req) {
 #define PLUME_MAX_SUBSCRIBERS 8
 #define PLUME_MAX_SESSIONS_ARCHIVE 16
 
-static const uint64_t kPlumeGapToleranceSamples = 32; // 2 ms
+// 100 ms. Les dates des blocs varient de plusieurs millisecondes d'un bloc à l'autre : avec un seuil
+// plus serré, Plume insérait du silence entre des blocs qui se suivent et hachait la voix.
+static const uint64_t kPlumeGapToleranceSamples = 1600;
 static const uint64_t kPlumeSparseGapSamples = 2ULL * kPlumeSampleRate; // 2 s
 
 static const char *kMsgMicFallback = "Le micro choisi n'est plus disponible, le micro du système prend le relais.";
@@ -1877,7 +1880,9 @@ static bool capture_read_packets(CaptureStream *cs, RingSlot *slots, bool *got_p
             meta.channels = (uint16_t)cs->channels;
             meta.bits = (uint8_t)cs->bits;
             meta.is_float = cs->is_float ? 1u : 0u;
-            meta.qpc = qpc_pos != 0 ? qpc_pos : qpc_now();
+            meta.qpc = capture_time_to_qpc(qpc_pos, (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) == 0,
+                                           qpc_now(), frames, cs->sample_rate,
+                                           (uint64_t)(g_qpc_freq > 0 ? g_qpc_freq : 10000000));
             if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || data == NULL) {
                 meta.silent = 1;
                 meta.byte_len = 0;

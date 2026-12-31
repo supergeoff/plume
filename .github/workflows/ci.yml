@@ -23,7 +23,7 @@ jobs:
     if: ${{ !inputs.essai_windows }}
     runs-on: macos-15
     env:
-      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.3-dev' }}
+      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.4-dev' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -65,7 +65,7 @@ jobs:
     if: ${{ !inputs.essai_mac }}
     runs-on: windows-latest
     env:
-      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.3-dev' }}
+      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.4-dev' }}
     defaults:
       run:
         shell: pwsh
@@ -117,6 +117,10 @@ jobs:
           ./scripts/build-native-win.ps1
           python tools/check_helper.py build/plume-native.exe
           if ($LASTEXITCODE -ne 0) { throw "helper hors contrat" }
+          clang -o build/capture_time_test.exe native/win/tests/capture_time_test.c
+          if ($LASTEXITCODE -ne 0) { throw "contrôle des dates de capture non compilé" }
+          ./build/capture_time_test.exe
+          if ($LASTEXITCODE -ne 0) { throw "dates de capture fausses" }
 
       - name: Vérifier (check, lint, tests, faux serveur)
         if: ${{ !inputs.essai_windows }}
