@@ -5,6 +5,7 @@ Cette version corrige l'autorisation Accessibilité sur Mac. Rien ne change sous
 - **Une seule autorisation** : seul Plume est à autoriser, même s'il a été lancé par une autre application.
 - **Raccourci** : il marche dès que l'autorisation est donnée, sans redémarrer Plume.
 - **État affiché** : « Accordé » n'apparaît que si le raccourci et le collage sont vraiment autorisés.
+- **Micro** : son accès est demandé à la première dictée, et une dictée sans aucun son est signalée comme telle.
 - **Mises à jour** : l'autorisation est conservée pour les versions suivantes.
 
 **À faire une fois après l'installation** : dans Plume, ouvrez Autorisations, cliquez sur « Autoriser » à côté

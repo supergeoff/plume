@@ -1885,7 +1885,16 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
 
 - (void)configureMicSource:(PlumeMicSource *)src force:(BOOL)force {
     if (!src || src.subscribers.count == 0) return;
-    if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusAuthorized) {
+    AVAuthorizationStatus access = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (access == AVAuthorizationStatusNotDetermined) {
+        // Premier enregistrement : macOS pose la question, puis le micro s'ouvre si la session dure encore.
+        __weak PlumeAudioEngine *weakSelf = self;
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+            PlumeAudioEngine *eng = weakSelf;
+            if (granted && eng) dispatch_async(eng.queue, ^{ [eng configureMicSource:src force:YES]; });
+        }];
+    }
+    if (access != AVAuthorizationStatusAuthorized) {
         [self teardownMicSource:src];
         [self notifyMicUnavailableForSource:src];
         return;

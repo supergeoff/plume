@@ -2823,6 +2823,14 @@ fn dict_wait_retry(mut s: AppState, id: u64, fresh: bool, attempt: u64, delay_ms
     }
 }
 
+/// Vrai si le micro n'a donné que des zéros : macOS se tait ainsi quand l'accès manque.
+priv fn is_dictation_silent(s: AppState, id: u64) -> bool needs { std.sys.Fs } {
+    let d = get_dictation(s.db, id) ?? Dictation {}
+    let pcm = act_read_bytes(session_file(d.audio_dir, "mic.pcm"))
+    for b in pcm { if b != 0u8 { return false } }
+    pcm.len() > 0u64
+}
+
 fn on_dict_transcribe(mut s: AppState, pending: PendingReq, ok: bool, line: str) needs { Native, std.sys.Clock, std.sys.Fs } {
     let id = pending.ref_id
     let bits = pending.extra.split(":")
@@ -2836,7 +2844,8 @@ fn on_dict_transcribe(mut s: AppState, pending: PendingReq, ok: bool, line: str)
         match core.parse_dictation_text(body) {
             .Ok(raw) => {
                 if std.text.trim(raw).is_empty() {
-                    dict_halt(mut s, id, "Réponse vide du serveur audio.", attempt, immediate)
+                    let cause = if is_dictation_silent(s, id) { "Le micro n'a transmis aucun son. Vérifie son accès dans Autorisations." } else { "Réponse vide du serveur audio." }
+                    dict_halt(mut s, id, cause, attempt, immediate)
                 } else {
                     if !start_dictation_cleanup(mut s, id, raw, attempt, immediate) {
                         add_retry(mut s, "dict_clean_resume", id, 0u64, now_ms() + 5000u64, 0u64)

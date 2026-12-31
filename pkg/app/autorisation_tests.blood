@@ -33,3 +33,24 @@ test "autorisation : accorde seulement si le helper et Plume ont l'acces" {
     apply_perm_response(mut s, "{\"microphone\":\"authorized\"}", true)
     assert s.perm_access
 }
+
+test "autorisation : une dictee sans aucun son accuse le micro, pas le serveur" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-silence")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        for octet in [0u8, 7u8] {
+            let id = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "transcribing" })
+            let dir = dictation_audio_dir(s.data_dir, id)
+            act_make_dirs(dir)
+            let son = Vec.new<u8>()
+            for _ in 0..128u64 { son.push(octet) }
+            let _ = act_write_bytes(session_file(dir, "mic.pcm"), son.view_of())
+            let _ = update_dictation(s.db, Dictation { audio_dir: dir.clone(), ..(get_dictation(s.db, id) ?? Dictation {}) })
+            on_dict_transcribe(mut s, PendingReq { id: 9u64, kind: "dict_transcribe", ref_id: id, extra: "0:0:1" }, true, "{\"id\":9,\"ok\":true,\"status\":200,\"body\":\"{\\\"text\\\":\\\"\\\"}\"}")
+            let d = get_dictation(s.db, id) ?? Dictation {}
+            assert d.error.contains("micro") == (octet == 0u8)
+            assert d.error.contains("serveur") == (octet == 7u8)
+        }
+    }
+}
