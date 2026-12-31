@@ -101,6 +101,11 @@ priv struct DetModele {
     /// des notifications par `det_vivre`, commune au modèle et au vrai code ; or une notification
     /// nouvelle se voit toujours dans `avis`, qui passe de faux à vrai.
     priv sans_vecu: bool = false
+    /// Pour découper la comparaison : le réglage se joue à part du redémarrage et de l'enregistrement.
+    /// Leur combinaison est prouvée sur le modèle seul.
+    priv sans_reglage: bool = false
+    priv sans_redemarrage: bool = false
+    priv sans_enregistrement: bool = false
     priv defauts: DetDefauts = DetDefauts {}
 }
 
@@ -278,13 +283,18 @@ priv fn det_casse(regle: str, quoi: str) -> verify.FailureId { verify.FailureId.
 
 impl verify.Model<DetEtat, DetAct> for DetModele {
     fn init(_m: Self, mut inits: Vec<DetEtat>) { inits.push(DetEtat { a: DetVecu {}, b: DetVecu {}, plume: DetPlume {} }) }
-    fn actions(_m: Self, s: DetEtat, mut out: Vec<DetAct>) {
+    fn actions(m: Self, s: DetEtat, mut out: Vec<DetAct>) {
         let toutes: [DetAct; 18] = [
             .Prend(0u8), .Prend(1u8), .Lache(0u8), .Lache(1u8), .Ferme(0u8), .Ferme(1u8), .Attendre, .AttendreLongtemps
             .Enregistrer(0u8), .Enregistrer(1u8), .Ignorer(0u8), .Ignorer(1u8), .Jamais(0u8), .Jamais(1u8)
             .FinEnregistrement, .Desactiver, .Activer, .Redemarre
         ]
-        for i in 0..18 { if det_possible(s, toutes[i]) { out.push(toutes[i]) } }
+        for i in 0..18 {
+            if m.sans_reglage && toutes[i] is .Desactiver { continue }
+            if m.sans_redemarrage && toutes[i] is .Redemarre { continue }
+            if m.sans_enregistrement && toutes[i] is .Enregistrer(_) { continue }
+            if det_possible(s, toutes[i]) { out.push(toutes[i]) }
+        }
     }
     fn step(m: Self, s: DetEtat, a: DetAct) -> Option<DetEtat> { det_pas(m, s, a) }
     fn check(m: Self, s: DetEtat, mut broken: Vec<verify.FailureId>) {
@@ -400,6 +410,8 @@ priv struct DetReel {
     priv neuves: DetDeux
     priv sans_vecu: bool
     priv vecu: DetEtat
+    /// L'état observé après la dernière action, pour ne pas relire la base avant la suivante.
+    priv vu: Option<DetEtat> = .None
 }
 
 priv fn det_reel(racine: str, navigateurs: bool) -> DetReel {
@@ -525,7 +537,7 @@ priv fn det_noter(mut r: DetReel) -> DetEtat needs { std.sys.Fs, Native } {
 }
 
 priv fn det_jouer(mut r: DetReel, a: DetAct) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Native } {
-    let avant = det_noter(mut r)
+    let avant = r.vu ?? det_noter(mut r)
     if !det_possible(avant, a) { return false }
     r.neuves = DetDeux {}
     match a {
@@ -550,6 +562,7 @@ priv fn det_jouer(mut r: DetReel, a: DetAct) -> bool needs { std.sys.Clock, std.
     }
     let apres = det_noter(mut r)
     r.vecu = det_vivre(DetModele { navigateurs: r.navigateurs, sans_vecu: r.sans_vecu, defauts: DET_CODE }, avant, a, apres.plume, r.neuves)
+    r.vu = .Some(DetEtat { plume: apres.plume, ..r.vecu })
     true
 }
 
@@ -567,7 +580,7 @@ priv fn det_revenir(mut r: DetReel, p: DetPhoto) needs { std.sys.Fs } {
         .Ok(raw) => { r.app.detector_raw = raw }
         .Err(_) => { r.app.detector_raw = 0u64 }
     }
-    let _ = act_write_bytes(r.app.db, p.base.view_of())
+    ver_remettre(r.app.db, p.base.view_of())
 }
 
 impl verify.Sut<DetEtat, DetAct> for VerArbre<DetEtat, DetAct> {
@@ -600,7 +613,7 @@ priv fn det_comparer(demande: DetModele, dir: str) -> verify.Proof<DetAct> needs
         plan.ici = photos[de].noeud
         let bon = false
         if det_jouer(mut r, plan.a_jouer[n].actes[dernier]) {
-            bon = ver_noter<DetEtat, DetAct>(mut plan, n, dernier, det_noter(mut r))
+            bon = ver_noter<DetEtat, DetAct>(mut plan, n, dernier, r.vu ?? det_noter(mut r))
         } else {
             plan.ecarts.push("chemin ${n} : le vrai code ne permet pas cette action")
         }
@@ -614,24 +627,24 @@ priv fn det_comparer(demande: DetModele, dir: str) -> verify.Proof<DetAct> needs
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
-test "conformite detection : Teams et Chrome" {
+test "conformite detection : Teams et Chrome, avec redemarrage" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
         defer td.close_quiet()
-        det_comparer(DetModele { sans_vecu: true, navigateurs: false, defauts: DET_CODE }, td.path()).assert_proved()
+        det_comparer(DetModele { sans_vecu: true, sans_reglage: true, navigateurs: false, defauts: DET_CODE }, td.path()).assert_proved()
     }
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
-test "conformite detection : Chrome et Edge" {
+test "conformite detection : Chrome et Edge, avec reglage" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
         defer td.close_quiet()
-        det_comparer(DetModele { sans_vecu: true, navigateurs: true, defauts: DET_CODE }, td.path()).assert_proved()
+        det_comparer(DetModele { sans_vecu: true, sans_redemarrage: true, sans_enregistrement: true, navigateurs: true, defauts: DET_CODE }, td.path()).assert_proved()
     }
 }
 

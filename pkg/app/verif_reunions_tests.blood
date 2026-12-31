@@ -739,7 +739,7 @@ priv fn reu_photographier(r: ReuReel, noeud: u64) -> ReuPhoto needs { std.sys.Fs
 
 priv fn reu_revenir(mut r: ReuReel, p: ReuPhoto) needs { std.sys.Fs } {
     r = p.reel.clone()
-    let _ = act_write_bytes(r.app.db, p.base.view_of())
+    ver_remettre(r.app.db, p.base.view_of())
     if get_meeting(r.app.db, r.id) is .Some(m) { reu_audio(m.audio_dir) }
 }
 
@@ -790,7 +790,7 @@ priv fn reu_comparer(demande: ReuModele, dir: str) -> verify.Proof<ReuAct> needs
 priv fn reu_un_geste(seul: ReuAct) -> ReuModele { ReuModele { gestes: 1u8, seul: .Some(seul), defauts: REU_CODE } }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
 test "conformite reunions : redemarrage" {
     provide { std.sys.Host, Native } {
@@ -801,7 +801,7 @@ test "conformite reunions : redemarrage" {
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
 test "conformite reunions : coupure entre deux ecritures" {
     provide { std.sys.Host, Native } {
@@ -812,7 +812,7 @@ test "conformite reunions : coupure entre deux ecritures" {
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
 test "conformite reunions : reprendre" {
     provide { std.sys.Host, Native } {
@@ -823,7 +823,7 @@ test "conformite reunions : reprendre" {
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
 test "conformite reunions : renvoyer" {
     provide { std.sys.Host, Native } {
@@ -834,7 +834,7 @@ test "conformite reunions : renvoyer" {
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
 test "conformite reunions : transcrire de nouveau" {
     provide { std.sys.Host, Native } {
@@ -845,7 +845,7 @@ test "conformite reunions : transcrire de nouveau" {
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
 test "conformite reunions : refaire le resume" {
     provide { std.sys.Host, Native } {
@@ -856,7 +856,7 @@ test "conformite reunions : refaire le resume" {
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
 test "conformite reunions : supprimer" {
     provide { std.sys.Host, Native } {

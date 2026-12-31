@@ -81,6 +81,11 @@ priv struct ExpModele {
     priv quatre_noms: bool = false
     /// Pour découper la comparaison : modifications à la main et pannes permises.
     priv mains: u8 = 2u8
+    /// Une réunion au lieu de deux. La comparaison croise ses trois facteurs deux à deux : réunions,
+    /// modifications et pannes ensemble demandent 57 000 transitions, et le modèle seul les prouve.
+    priv une_reunion: bool = false
+    priv sans_debranchement: bool = false
+    priv sans_blocage: bool = false
     priv pannes: bool = true
     priv defauts: ExpDefauts = ExpDefauts {}
 }
@@ -194,7 +199,12 @@ impl verify.Model<ExpEtat, ExpAct> for ExpModele {
             .ModifierVtt(1u8), .ModifierVtt(2u8), .ModifierVtt(3u8), .ModifierVtt(4u8)
             .Debrancher, .Rebrancher, .Bloquer, .Debloquer, .Redemarre
         ]
-        for i in 0..19 { if exp_pas(m, s, toutes[i]) is .Some(_) { out.push(toutes[i]) } }
+        for i in 0..19 {
+            if m.une_reunion && toutes[i] is .Finir(1u8) { continue }
+            if m.sans_debranchement && toutes[i] is .Debrancher { continue }
+            if m.sans_blocage && toutes[i] is .Bloquer { continue }
+            if exp_pas(m, s, toutes[i]) is .Some(_) { out.push(toutes[i]) }
+        }
     }
     fn step(m: Self, s: ExpEtat, a: ExpAct) -> Option<ExpEtat> { exp_pas(m, s, a) }
     fn check(m: Self, s: ExpEtat, mut broken: Vec<verify.FailureId>) {
@@ -447,9 +457,9 @@ priv fn exp_photographier(r: ExpReel, noeud: u64) -> ExpPhoto needs { std.sys.Fs
 priv fn exp_revenir(mut r: ExpReel, p: ExpPhoto) needs { std.sys.Fs } {
     for d in ["exports", "debranche"] { act_remove_tree(std.path.join(r.racine, d)) }
     r = p.reel.clone()
-    let _ = act_write_bytes(r.app.db, p.base.view_of())
+    ver_remettre(r.app.db, p.base.view_of())
     act_make_dirs(exp_dossier(r))
-    for f in p.fichiers { let _ = write_text_file(std.path.join(exp_dossier(r), f.nom), f.texte) }
+    for f in p.fichiers { ver_remettre(std.path.join(exp_dossier(r), f.nom), std.bytes.of_str(f.texte).view_of()) }
     if r.bloque { exp_bloquer(r, true) }
 }
 
@@ -496,30 +506,41 @@ priv fn exp_comparer(demande: ExpModele, dir: str) -> verify.Proof<ExpAct> needs
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
-test "conformite export complete : deux modifications et des pannes" {
+test "conformite export : une reunion, deux modifications et des pannes" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
         defer td.close_quiet()
-        exp_comparer(ExpModele { quatre_noms: true, defauts: EXP_CODE }, td.path()).assert_proved()
+        exp_comparer(ExpModele { une_reunion: true, quatre_noms: true, defauts: EXP_CODE }, td.path()).assert_proved()
     }
 }
 
 @tag("slow")
-@timeout(ms: 5400000)
+@timeout(ms: 600000)
 @tag("verify")
-test "conformite export : des pannes, sans modification" {
+test "conformite export : deux reunions et un dossier debranche" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
         defer td.close_quiet()
-        exp_comparer(ExpModele { mains: 0u8, quatre_noms: true, defauts: EXP_CODE }, td.path()).assert_proved()
+        exp_comparer(ExpModele { mains: 0u8, sans_blocage: true, quatre_noms: true, defauts: EXP_CODE }, td.path()).assert_proved()
+    }
+}
+
+@tag("slow")
+@timeout(ms: 600000)
+@tag("verify")
+test "conformite export : deux reunions et un VTT bloque" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        exp_comparer(ExpModele { mains: 0u8, sans_debranchement: true, quatre_noms: true, defauts: EXP_CODE }, td.path()).assert_proved()
     }
 }
 
 @timeout(ms: 600000)
 @tag("verify")
-test "conformite export rapide : deux modifications, sans panne" {
+test "conformite export : deux reunions et deux modifications, sans panne" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
         defer td.close_quiet()

@@ -515,12 +515,12 @@ priv fn con_photographier(r: ConReel, noeud: u64) -> ConPhoto needs { std.sys.Fs
 
 priv fn con_revenir(mut r: ConReel, p: ConPhoto) needs { std.sys.Fs } {
     r = p.reel.clone()
-    let _ = act_write_bytes(r.app.db, p.base.view_of())
+    ver_remettre(r.app.db, p.base.view_of())
     let dir = con_dossier(r)
     act_remove_tree(dir)
     if p.son.len() > 0u64 || p.partie.len() > 0u64 { act_make_dirs(dir) }
-    if p.son.len() > 0u64 { let _ = act_write_bytes(session_file(dir, "mic.pcm"), p.son.view_of()) }
-    if p.partie.len() > 0u64 { let _ = act_write_bytes(session_file(dir, "part-1.flac"), p.partie.view_of()) }
+    if p.son.len() > 0u64 { ver_remettre(session_file(dir, "mic.pcm"), p.son.view_of()) }
+    if p.partie.len() > 0u64 { ver_remettre(session_file(dir, "part-1.flac"), p.partie.view_of()) }
 }
 
 impl verify.Sut<ConEtat, ConAct> for VerArbre<ConEtat, ConAct> {

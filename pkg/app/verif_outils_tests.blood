@@ -81,15 +81,10 @@ fn ver_debut<S: Copy, A>(mut p: VerPlan<S, A>, vu: S) {
     p.ici = 0u64
 }
 
-/// Vrai si l'étape `i` du chemin `n` a déjà été observée : inutile de relire la base. L'étape juste
-/// avant la dernière est toujours relue, pour vérifier que le vrai code se répète.
-fn ver_sauter<S, A: Copy + std.Eq>(mut p: VerPlan<S, A>, n: u64, i: u64) -> bool {
-    let c = p.a_jouer[n]
-    if i + 2u64 >= c.actes.len() { return false }
-    match ver_suite<S, A>(p.arbre.noeuds[p.ici], c.actes[i]) {
-        .Some(x) => { p.ici = x; true }
-        .None => false
-    }
+/// Remet un fichier de test dans l'état d'une photo. Sans attendre le disque, contrairement à
+/// `act_write_bytes` : ces fichiers disparaissent à la fin du test.
+fn ver_remettre(chemin: str, octets: [u8]) needs { std.sys.Fs } {
+    match (try std.sys.Fs.write(chemin, octets.to_vec())) { .Ok { .. } => {}, .Err { .. } => {} }
 }
 
 /// Range l'état observé après l'étape `i` du chemin `n`. Rend faux s'il diffère du modèle.
