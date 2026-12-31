@@ -90,14 +90,13 @@ test "helper perdu : une relance ratee attend 5 s, un helper vivant n'est pas to
     }
 }
 
-test "helper perdu : un processus tue de l'exterieur est remarque" {
+test "helper perdu : un processus arrete de lui-meme est remarque" {
     provide { std.sys.Host, Native } {
-        let raw = helper_start_with("/bin/sh", ["-c", "exit 3"])
-        if raw != 0u64 {
-            let t = std.time.Timer.start()
-            while helper_alive(raw) && t.elapsed_ms() < 3000u64 {}
-            assert !helper_alive(raw)
-            helper_stop(raw)
-        }
+        let raw = if std.os.target() is .Windows { helper_start_with("C:\\Windows\\System32\\cmd.exe", ["/c", "exit 3"]) } else { helper_start_with("/bin/sh", ["-c", "exit 3"]) }
+        assert raw != 0u64
+        let t = std.time.Timer.start()
+        while helper_alive(raw) && t.elapsed_ms() < 3000u64 {}
+        assert !helper_alive(raw)
+        helper_stop(raw)
     }
 }
