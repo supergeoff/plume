@@ -88,6 +88,10 @@ function LimitedMsiexec([string]$Verb) {
         throw "ECHEC : msiexec $Verb sans droits a rendu $code"
     }
 }
+# La CI est un Windows Server, qui réserve par défaut les MSI aux administrateurs. Valeur de Windows 10 et 11 :
+$policy = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer"
+if (-not (Test-Path $policy)) { New-Item -Path $policy -Force | Out-Null }
+Set-ItemProperty -Path $policy -Name "DisableMSI" -Value 0 -Type DWord
 LimitedMsiexec "/i"
 CheckEntry $Version "installation sans droits administrateur"
 Check (Test-Path (Join-Path $app "Plume.exe")) "Plume est dans le dossier de l'utilisateur"
