@@ -93,7 +93,7 @@ for f in \
     design/plume-fonts/Figtree-Medium.ttf design/plume-fonts/Figtree-SemiBold.ttf \
     design/plume-fonts/OFL.txt native/plume_tokens.h \
     tools/gen_tokens.py \
-    packaging/windows/install.ps1 packaging/windows/uninstall.ps1 packaging/windows/LISEZ-MOI.txt \
+    packaging/windows/plume.wxs scripts/build-msi.ps1 scripts/check-msi.ps1 \
     scripts/build-native-win.ps1 scripts/package-windows.ps1 scripts/verify-windows.ps1 \
     pkg/app/win/app_native_win.c pkg/app/win/plume-clair.ico \
     native/win/common.c native/win/http_win.c native/win/keychain_win.c \

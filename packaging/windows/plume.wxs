@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Installateur de Plume pour l'utilisateur courant, sans droits administrateur (WiX 5).
+     Variables : Version (x.y.z), Stage (dossier des fichiers livrés), Icon (icône .ico).
+     Les données de %APPDATA%\Plume ne sont jamais touchées. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Plume" Manufacturer="Plume" Version="$(Version)" Language="1036" Codepage="1252"
+           UpgradeCode="6B0E7C52-3B5C-4E0B-9D57-2C1C5A0F4D31" Scope="perUser" Compressed="yes">
+    <SummaryInformation Description="Plume, dictée et réunions" Codepage="1252" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="Une version plus récente de Plume est déjà installée." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="PlumeIcon" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="PlumeIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <!-- Remplace toujours les fichiers, même ceux de l'ancienne installation portable. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Plume" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Main">
+      <Component Id="PlumeExeComponent" Directory="INSTALLFOLDER">
+        <File Id="PlumeExe" Source="$(Stage)\Plume.exe" KeyPath="yes" />
+      </Component>
+      <Files Directory="INSTALLFOLDER" Include="$(Stage)\**">
+        <Exclude Files="$(Stage)\Plume.exe" />
+      </Files>
+      <Component Id="ShortcutsComponent" Directory="INSTALLFOLDER">
+        <RegistryValue Root="HKCU" Key="Software\Plume\Installer" Name="Shortcuts" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="MenuShortcut" Directory="ProgramMenuFolder" Name="Plume" Target="[#PlumeExe]"
+                  WorkingDirectory="INSTALLFOLDER" Description="Plume, dictée et réunions" />
+        <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="Plume" Target="[#PlumeExe]"
+                  WorkingDirectory="INSTALLFOLDER" Description="Plume, dictée et réunions" />
+        <!-- Restes de l'installation portable (4.0.2 et avant). -->
+        <RemoveFile Id="OldInstall" Name="install.ps1" On="install" />
+        <RemoveFile Id="OldUninstall" Name="uninstall.ps1" On="install" />
+        <RemoveFile Id="OldReadme" Name="LISEZ-MOI.txt" On="install" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      </Component>
+    </Feature>
+
+    <!-- Ferme Plume avant de toucher à ses fichiers. Le helper finit d'écrire l'audio quand Plume s'arrête :
+         il a trois secondes avant d'être arrêté à son tour. -->
+    <SetProperty Action="SetClosePlume" Id="WixQuietExecCmdLine" Before="ClosePlume" Sequence="execute"
+                 Value="&quot;[System64Folder]cmd.exe&quot; /c taskkill /F /IM Plume.exe &amp;&amp; ping -n 4 127.0.0.1 &amp; taskkill /F /IM plume-native.exe"
+                 Condition="NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="ClosePlume" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+
+    <!-- « Lancer au démarrage » est écrit par Plume : une vraie désinstallation le retire. -->
+    <SetProperty Action="SetRemoveAutostart" Id="WixQuietExecCmdLine" Before="RemoveAutostart" Sequence="execute"
+                 Value="&quot;[System64Folder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Plume /f"
+                 Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="RemoveAutostart" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" />
+
+    <CustomAction Id="LaunchPlume" FileRef="PlumeExe" ExeCommand="" Execute="immediate" Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="ClosePlume" Before="InstallValidate" Condition="NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveAutostart" After="InstallFinalize" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="LaunchPlume" After="InstallFinalize" Condition="NOT REMOVE AND UILevel &gt; 2" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

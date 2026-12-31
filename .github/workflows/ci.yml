@@ -10,15 +10,20 @@ on:
         description: "Construire seulement la version d'essai Mac, sans les tests ni Windows"
         type: boolean
         default: false
+      essai_windows:
+        description: "Construire et contrôler seulement l'installateur Windows, sans les tests ni macOS"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   macos:
+    if: ${{ !inputs.essai_windows }}
     runs-on: macos-15
     env:
-      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.2-dev' }}
+      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.3-dev' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,7 +51,7 @@ jobs:
         if: ${{ !inputs.essai_mac }}
         run: ./scripts/verify.sh
 
-      - name: Empaqueter (DMG, ZIP, SHA256SUMS)
+      - name: Empaqueter (DMG)
         run: ./scripts/package-release.sh "${APP_VERSION#v}" release
 
       - name: Téléverser l'artefact de build
@@ -60,7 +65,7 @@ jobs:
     if: ${{ !inputs.essai_mac }}
     runs-on: windows-latest
     env:
-      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.2-dev' }}
+      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.3-dev' }}
     defaults:
       run:
         shell: pwsh
@@ -114,6 +119,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "helper hors contrat" }
 
       - name: Vérifier (check, lint, tests, faux serveur)
+        if: ${{ !inputs.essai_windows }}
         shell: pwsh
         # Les tests écrivent beaucoup de petites bases : le disque de travail est plus rapide que C:.
         env:
@@ -121,11 +127,15 @@ jobs:
           TMP: ${{ runner.temp }}
         run: ./scripts/verify-windows.ps1
 
-      - name: Construire et empaqueter (exe, helper, installation portable, ZIP, SHA256SUMS)
+      - name: Construire et empaqueter (exe, helper, MSI)
         shell: pwsh
         env:
           PLUME_APP_VERSION: ${{ env.APP_VERSION }}
         run: ./scripts/package-windows.ps1 -Version "${{ env.APP_VERSION }}" -OutDir release
+
+      - name: Installer, mettre à jour et désinstaller le vrai MSI
+        shell: pwsh
+        run: ./scripts/check-msi.ps1 -Msi (Get-Item release/*.msi).FullName -Stage (Resolve-Path build/windows-stage).Path
 
       - name: Téléverser l'artefact de build
         uses: actions/upload-artifact@v4
@@ -155,9 +165,10 @@ jobs:
         run: |
           set -eu
           mkdir -p release
-          find artifacts -type f \( -name '*.dmg' -o -name '*.zip' \) -exec cp {} release/ \;
+          find artifacts -type f \( -name '*.dmg' -o -name '*.msi' \) -exec cp {} release/ \;
           ls -lh release
-          (cd release && sha256sum *.dmg *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          # Un fichier par système. GitHub affiche lui-même la somme SHA-256 de chacun.
+          [ "$(ls release | wc -l)" -eq 2 ] || { echo "ECHEC : un DMG et un MSI attendus" >&2; exit 1; }
           TAG="${GITHUB_REF_NAME}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release/* --clobber

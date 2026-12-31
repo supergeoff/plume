@@ -1,5 +1,5 @@
 #!/bin/sh
-# Empaquette dist/Plume.app pour une release GitHub : DMG (glisser dans Applications), ZIP et SHA256SUMS.
+# Empaquette dist/Plume.app pour une release GitHub : un seul DMG (glisser dans Applications).
 # Usage : ./scripts/package-release.sh <version> [dossier_sortie]
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -33,7 +33,6 @@ APP_MB=$(du -sm "$APP" | awk '{print $1}')
 SIZE_MB=$((APP_MB + 64))
 RW="$STAGE/plume-rw.dmg"
 DMG="$OUT/Plume-$VERSION-macos-arm64.dmg"
-ZIP="$OUT/Plume-$VERSION-macos-arm64.zip"
 mkdir -p "$MNT"
 hdiutil create -quiet -size "${SIZE_MB}m" -fs HFS+ -volname "Plume $VERSION" "$RW"
 hdiutil attach -nobrowse -noverify -mountpoint "$MNT" "$RW" >/dev/null
@@ -43,8 +42,8 @@ cat > "$MNT/LISEZ-MOI.txt" <<DOC
 Plume $VERSION pour macOS 15 ou plus récent (Apple Silicon).
 
 1. Glissez Plume dans le dossier Applications.
-2. Au premier lancement, faites un clic droit sur Plume puis « Ouvrir » (l'application est signée
-   localement, sans identifiant Apple Developer). Vous pouvez aussi retirer la quarantaine :
+2. macOS bloque le premier lancement, car l'application n'est pas validée par Apple. Ouvrez Réglages Système >
+   Confidentialité et sécurité, puis cliquez sur « Ouvrir quand même ». Cette commande évite ce passage :
    xattr -dr com.apple.quarantine /Applications/Plume.app
 3. Ouvrez Plume et suivez le guide des autorisations (micro, son du système, accessibilité,
    notifications), puis renseignez les adresses, clés et modèles des serveurs dans Réglages.
@@ -52,11 +51,6 @@ DOC
 sync
 hdiutil detach "$MNT" >/dev/null
 hdiutil convert -quiet "$RW" -format UDZO -o "$DMG"
-ditto -c -k --keepParent "$APP" "$ZIP"
-(
-    cd "$OUT"
-    shasum -a 256 "$(basename "$DMG")" "$(basename "$ZIP")" > SHA256SUMS.txt
-)
 cleanup
 trap - EXIT INT TERM
 ls -lh "$OUT"

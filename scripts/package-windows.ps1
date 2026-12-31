@@ -1,7 +1,5 @@
-﻿# Construit et empaquette Plume pour Windows (64 bits) dans un dossier portable :
-#   Plume-<version>-windows-x64/
-#     Plume.exe, plume-native.exe, resources/, install.ps1, uninstall.ps1, LISEZ-MOI.txt
-# puis crée Plume-<version>-windows-x64.zip et SHA256SUMS.txt.
+﻿# Construit Plume pour Windows (64 bits) et produit un installateur unique :
+#   Plume-<version>-windows-x64.msi
 param(
     [string]$Version = "",
     [string]$OutDir = "",
@@ -17,7 +15,7 @@ if ([string]::IsNullOrEmpty($Version)) {
     $Version = $env:PLUME_APP_VERSION
 }
 if ([string]::IsNullOrEmpty($Version)) {
-    $Version = "4.0.2"
+    $Version = "4.0.3"
 }
 $Version = $Version.TrimStart("v")
 
@@ -65,8 +63,8 @@ if (-not (Test-Path -LiteralPath $nativeExe)) {
     throw "plume-native.exe introuvable ($nativeExe)"
 }
 
-$stageName = "Plume-$Version-windows-x64"
-$stage = Join-Path $OutDir $stageName
+# Dossier de travail hors de $OutDir : seul l'installateur est livré.
+$stage = Join-Path $Root "build\windows-stage"
 if (Test-Path -LiteralPath $stage) {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
@@ -93,31 +91,11 @@ foreach ($icon in @("plume-clair.ico", "plume-sombre.ico", "plume-barre-des-menu
         -Destination (Join-Path $stage "resources\icones\$icon") -Force
 }
 
-# Scripts et notice d'installation avec la version remplacée.
-$templates = Join-Path $Root "packaging\windows"
-foreach ($name in @("install.ps1", "uninstall.ps1", "LISEZ-MOI.txt")) {
-    $src = Join-Path $templates $name
-    $dst = Join-Path $stage $name
-    $content = Get-Content -LiteralPath $src -Raw -Encoding UTF8
-    $content = $content.Replace("__VERSION__", $Version)
-    $utf8Bom = New-Object System.Text.UTF8Encoding($true)
-    [System.IO.File]::WriteAllText($dst, $content, $utf8Bom)
+$msi = Join-Path $OutDir "Plume-$Version-windows-x64.msi"
+if (Test-Path -LiteralPath $msi) {
+    Remove-Item -LiteralPath $msi -Force
 }
+& (Join-Path $PSScriptRoot "build-msi.ps1") -Version $Version -Stage $stage -Output $msi
 
-$zip = Join-Path $OutDir "$stageName.zip"
-if (Test-Path -LiteralPath $zip) {
-    Remove-Item -LiteralPath $zip -Force
-}
-Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
-if (-not (Test-Path -LiteralPath $zip)) {
-    throw "Archive Windows absente après compression ($zip)"
-}
-
-$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-$sums = Join-Path $OutDir "SHA256SUMS.txt"
-"$hash  $(Split-Path -Leaf $zip)" | Set-Content -LiteralPath $sums -Encoding ASCII
-
-Write-Host "== paquet Windows prêt =="
-Write-Host "dossier : $stage"
-Write-Host "archive : $zip"
-Write-Host "somme   : $sums"
+Write-Host "== installateur Windows prêt =="
+Write-Host "installateur : $msi"
