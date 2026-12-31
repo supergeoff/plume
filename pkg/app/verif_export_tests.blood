@@ -590,3 +590,27 @@ test "defaut 4.5 : un VTT en echec cree une copie du Markdown a chaque essai" {
         assert exp_defaut(td.path(), [.Finir(0u8), .ModifierMd(1u8), .Bloquer, .Renommer(0u8), .Essai(0u8)]) == ""
     }
 }
+
+/// Règle 4.6 : après un changement de dossier, chaque réunion transcrite est exportée dans le nouveau.
+test "defaut 4.6 : le nouveau dossier d'export reste vide" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-verif")?
+        defer td.close_quiet()
+        let r = exp_reel(td.path(), 2u8)
+        exp_zero(mut r)
+        let _ = exp_jouer(mut r, .Finir(0u8))
+        let _ = exp_jouer(mut r, .Finir(1u8))
+        let neuf = std.path.join(td.path(), "neuf")
+        act_make_dirs(neuf)
+        // Ce que fait Plume quand un dossier est choisi, hors de la fenêtre de choix.
+        r.app.settings.export_dir = neuf.clone()
+        export_all_transcribed(mut r.app)
+        helper_stop(r.app.helper)
+        let manquantes: Vec<u64> = []
+        for id in 1..3u64 {
+            let m = get_meeting(r.app.db, id) ?? Meeting {}
+            if act_dir_name(m.export_md) != neuf || act_dir_name(m.export_vtt) != neuf || !act_exists(m.export_md) || !act_exists(m.export_vtt) { manquantes.push(id) }
+        }
+        assert manquantes == []
+    }
+}
