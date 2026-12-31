@@ -52,6 +52,48 @@ function CheckEntry([string]$Version, [string]$What) {
 $next = Join-Path $temp "plume-suivante.msi"
 & (Join-Path $PSScriptRoot "build-msi.ps1") -Version "99.0.0" -Stage $Stage -Output $next
 
+# Le paquet ne doit demander aucun droit administrateur : bit 8 du résumé, et pas de ALLUSERS.
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$flags = $installer.SummaryInformation($Msi).Property(15)
+Check (($flags -band 8) -eq 8) "le MSI n'annonce aucun besoin de droits administrateur (résumé : $flags)"
+$db = $installer.OpenDatabase($Msi, 0)
+$view = $db.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ALLUSERS'")
+$view.Execute()
+$record = $view.Fetch()
+$allUsers = if ($null -eq $record) { "" } else { $record.StringData(1) }
+Check ($allUsers -eq "") "le MSI est réservé à l'utilisateur courant (ALLUSERS : '$allUsers')"
+$view.Close()
+foreach ($o in @($record, $view, $db, $installer)) {
+    if ($null -ne $o) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($o) }
+}
+
+# La CI est administratrice : « runas /trustlevel » retire ces droits, comme sur un poste normal.
+function LimitedMsiexec([string]$Verb) {
+    $id = [guid]::NewGuid().ToString("N")
+    $bat = Join-Path $temp "limite-$id.cmd"
+    $done = Join-Path $temp "limite-$id.txt"
+    $log = Join-Path $temp "msi-$id.log"
+    @("@echo off",
+      "whoami /groups | findstr S-1-5-32-544 > `"$done.droits`"",
+      "msiexec.exe $Verb `"$Msi`" /qn /norestart /l*v `"$log`"",
+      "echo %ERRORLEVEL%> `"$done`"") | Set-Content -LiteralPath $bat -Encoding ascii
+    & runas.exe /trustlevel:0x20000 "cmd.exe /c $bat"
+    for ($i = 0; $i -lt 90 -and -not (Test-Path -LiteralPath $done); $i++) { Start-Sleep -Seconds 1 }
+    if (-not (Test-Path -LiteralPath $done)) { throw "ECHEC : msiexec $Verb sans droits n'a pas fini" }
+    Start-Sleep -Milliseconds 300
+    Get-Content -LiteralPath "$done.droits" | Write-Host
+    $code = (Get-Content -LiteralPath $done -Raw).Trim()
+    if ($code -ne "0") {
+        Get-Content -LiteralPath $log -Tail 120 -ErrorAction SilentlyContinue | Write-Host
+        throw "ECHEC : msiexec $Verb sans droits a rendu $code"
+    }
+}
+LimitedMsiexec "/i"
+CheckEntry $Version "installation sans droits administrateur"
+Check (Test-Path (Join-Path $app "Plume.exe")) "Plume est dans le dossier de l'utilisateur"
+LimitedMsiexec "/x"
+Check (@(Entries).Count -eq 0 -and -not (Test-Path $app)) "désinstallation sans droits administrateur"
+
 # Ancienne installation portable et données existantes.
 New-Item -ItemType Directory -Path $app, (Split-Path -Parent $data) -Force | Out-Null
 "ancien" | Set-Content -LiteralPath (Join-Path $app "Plume.exe")
