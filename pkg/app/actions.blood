@@ -949,15 +949,14 @@ priv fn apply_perm_response(mut s: AppState, line: str, access_now: bool) {
     if !system_audio.is_empty() {
         s.perm_system = system_audio
     }
-    // Le helper écoute le raccourci et colle le texte : sans son accès, rien n'est « Accordé ».
-    let helper_access = if line.contains("\"accessibility\":") { resp_bool(line, "accessibility") } else { s.perm_access }
-    s.perm_access = helper_access && access_now
+    // Le helper écoute le raccourci et colle le texte : sa réponse seule dit si l'accès marche.
+    s.perm_access = if line.contains("\"accessibility\":") { resp_bool(line, "accessibility") } else { s.perm_access && access_now }
     if s.perm_access && s.hotkeys_refused {
         act_register_hotkeys(mut s)
     }
 }
 
-fn ask_permission(mut s: AppState, kind: str) needs { Native } {
+fn ask_permission(mut s: AppState, kind: str) needs { Native, std.sys.Clock } {
     if kind == "notifications" {
         native_notifications_request()
         return
@@ -969,6 +968,7 @@ fn ask_permission(mut s: AppState, kind: str) needs { Native } {
         // Une seule demande, au nom de Plume. Le helper hérite de l'accès.
         native_request_accessibility()
         act_request_permissions(mut s)
+        set_status(mut s, "Active Plume dans ${system_settings_name()}. S'il l'est déjà, quitte puis rouvre Plume.", 2u64)
         return
     }
     let rid = act_req(mut s, "perm_ask", 0u64, kind)

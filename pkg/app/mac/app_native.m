@@ -62,11 +62,17 @@ __attribute__((constructor)) static void plume_become_responsible(void) {
 }
 
 // Une autorisation donnée à une ancienne signature reste cochée sans rien autoriser. Elle est
-// effacée avant la nouvelle demande, pour Plume seulement.
+// effacée avant la nouvelle demande, pour Plume seulement et une seule fois par ordinateur : un
+// deuxième clic effacerait l'accord qui vient d'être donné, si macOS tarde à le signaler.
 static void plume_forget_stale_accessibility(void) {
     if (![[[NSBundle mainBundle] bundleIdentifier] isEqualToString:@"com.plume.app"]) {
         return;
     }
+    NSUserDefaults *memory = [NSUserDefaults standardUserDefaults];
+    if ([memory boolForKey:@"accessibilityReset"]) {
+        return;
+    }
+    [memory setBool:YES forKey:@"accessibilityReset"];
     char *const args[] = { "tccutil", "reset", "Accessibility", "com.plume.app", NULL };
     pid_t pid = 0;
     if (posix_spawn(&pid, "/usr/bin/tccutil", NULL, NULL, args, environ) == 0) {

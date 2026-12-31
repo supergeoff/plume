@@ -21,13 +21,11 @@ test "autorisation : le raccourci refuse est repris des que l'acces est donne" {
     }
 }
 
-test "autorisation : accorde seulement si le helper et Plume ont l'acces" {
+test "autorisation : accorde si le helper, qui ecoute et colle, a l'acces" {
     let s = AppState {}
     apply_perm_response(mut s, "{\"accessibility\":false}", true)
     assert !s.perm_access
     apply_perm_response(mut s, "{\"accessibility\":true}", false)
-    assert !s.perm_access
-    apply_perm_response(mut s, "{\"accessibility\":true}", true)
     assert s.perm_access
     // La réponse à une autre demande n'y change rien.
     apply_perm_response(mut s, "{\"microphone\":\"authorized\"}", true)
