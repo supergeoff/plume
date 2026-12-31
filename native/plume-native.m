@@ -913,6 +913,8 @@ typedef struct {
     BOOL usingFallback;
     BOOL startedOnce;
     AudioDeviceID lastDeviceID;
+    _Atomic bool heard;
+    int restarts;
 }
 @property (nonatomic, copy) NSString *requestedUID;
 @property (nonatomic, strong) AVAudioEngine *engine;
@@ -1406,6 +1408,8 @@ static void plumeCheckOverflows(PlumeAudioSession *s, PlumeTrack *t, BOOL isMic,
         }
         atomic_init(&self->running, false);
         atomic_init(&self->callbacks, 0);
+        atomic_init(&self->heard, false);
+        self->restarts = 0;
         self->usingFallback = NO;
         self->startedOnce = NO;
         self->lastDeviceID = kAudioObjectUnknown;
@@ -1527,6 +1531,7 @@ static void plumeMicCallback(PlumeMicSource *src, AVAudioPCMBuffer *buffer, AVAu
     uint32_t frames = (uint32_t)buffer.frameLength;
     uint32_t rate = src->fRate ? src->fRate : 48000;
     if (frames == 0) return;
+    atomic_store_explicit(&src->heard, true, memory_order_release);
     uint64_t hostTicks = mach_absolute_time();
     if (when && when.hostTimeValid && when.hostTime != 0) hostTicks = when.hostTime;
     uint64_t startNs = plumeHostTicksToNs(hostTicks);
@@ -1864,7 +1869,7 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
         PlumeMicSource *strongSrc = weakSrc;
         if (eng && strongSrc) {
             dispatch_async(eng.queue, ^{
-                [eng configureMicSource:strongSrc force:YES];
+                [eng micConfigurationChangedForSource:strongSrc];
             });
         }
     }];
@@ -1881,6 +1886,33 @@ static void plumeSystemCallback(PlumeSystemSource *src, const AudioBufferList *a
     src.engine = engine;
     atomic_store_explicit(&src->running, true, memory_order_release);
     return YES;
+}
+
+// macOS signale aussi un changement quand Plume choisit lui-même le micro. Tout reconstruire à chaque
+// signal relançait le micro en boucle, sans qu'aucun son n'arrive : on garde le moteur tant que le
+// micro et son format sont les mêmes, et on s'arrête après cinq essais sans son.
+- (void)micConfigurationChangedForSource:(PlumeMicSource *)src {
+    AVAudioEngine *engine = src.engine;
+    if (!engine || src.subscribers.count == 0) return;
+    if (atomic_exchange_explicit(&src->heard, false, memory_order_acq_rel)) src->restarts = 0;
+    AVAudioFormat *fmt = [engine.inputNode inputFormatForBus:0];
+    BOOL sameFormat = fmt && (uint32_t)llround(fmt.sampleRate) == src->fRate && (uint32_t)fmt.channelCount == src->fChannels;
+    if (engine.isRunning && sameFormat) {
+        [self configureMicSource:src force:NO];
+        return;
+    }
+    src->restarts += 1;
+    if (src->restarts > 5) {
+        [self teardownMicSource:src];
+        [self notifyMicUnavailableForSource:src];
+        return;
+    }
+    NSError *err = nil;
+    if (sameFormat && [engine startAndReturnError:&err]) {
+        [self configureMicSource:src force:NO];
+        return;
+    }
+    [self configureMicSource:src force:YES];
 }
 
 - (void)configureMicSource:(PlumeMicSource *)src force:(BOOL)force {
