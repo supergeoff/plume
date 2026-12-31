@@ -65,9 +65,13 @@ fn str_or(v: Option<str>, fallback: str) -> str {
     }
 }
 
-/// L'ancienne consigne par défaut, enregistrée par un simple clic, laisse la place à la nouvelle.
+/// Une ancienne consigne par défaut, enregistrée par un simple clic, laisse la place à la nouvelle.
 priv fn own_clean_prompt(saved: str) -> str {
-    if saved.trim() == core.previous_clean_prompt() { "" } else { saved.clone() }
+    let text = saved.trim()
+    for former in core.former_clean_prompts() {
+        if text == former { return "" }
+    }
+    saved.clone()
 }
 
 /// Lit tous les réglages de la base, en appliquant les valeurs par défaut.
