@@ -76,7 +76,7 @@ function LimitedMsiexec([string]$Verb) {
     @("@echo off",
       "whoami /groups | findstr S-1-5-32-544 > `"$done.droits`"",
       "msiexec.exe $Verb `"$Msi`" /qn /norestart /l*v `"$log`"",
-      "echo %ERRORLEVEL%> `"$done`"") | Set-Content -LiteralPath $bat -Encoding ascii
+      "> `"$done`" echo %ERRORLEVEL%") | Set-Content -LiteralPath $bat -Encoding ascii
     & runas.exe /trustlevel:0x20000 "cmd.exe /c $bat"
     for ($i = 0; $i -lt 90 -and -not (Test-Path -LiteralPath $done); $i++) { Start-Sleep -Seconds 1 }
     if (-not (Test-Path -LiteralPath $done)) { throw "ECHEC : msiexec $Verb sans droits n'a pas fini" }
