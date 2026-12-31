@@ -82,7 +82,7 @@ def main():
     if r.get("ok") is True:
         check("raccourci enregistré", r, True, slot="dictation", key_code=49, modifiers=6144)
     else:
-        check("raccourci refusé avec sa raison", r, False, error=("accessibility", "hotkey_taken", "hotkey_failed"))
+        check("raccourci refusé avec sa raison", r, False, error=("accessibility", "hotkey_taken", "tap_failed"))
     check("raccourci retiré", h.ask("hotkey.unregister", slot="dictation"), True)
 
     check("detect.start", h.ask("detect.start"), True)

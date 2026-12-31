@@ -828,9 +828,6 @@ fn dictation_row_body(s: AppState, d: Dictation, off: i64, mut v: ui.View<Msg>, 
         if d.error.len() > 0u64 {
             text_wrapped(mut v, "err", d.error, caption_font(), p.destructive)
         }
-        if !clean && s.clean_fault_id == d.id && !s.clean_fault.is_empty() {
-            text_wrapped(mut v, "brut", "Non nettoyée : ${s.clean_fault}.", caption_font(), p.muted_foreground)
-        }
         if clean && d.raw_text.len() > 0u64 {
             v.col("rawwrap", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }, |mut v| {
                 text_line(mut v, "rh", "Texte brut", label_font(), p.muted_foreground)
