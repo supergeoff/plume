@@ -90,7 +90,7 @@ priv struct DetDefauts {
     priv chaque_attente: bool = false
 }
 
-priv const DET_CODE: DetDefauts = DetDefauts { coupure: true, par_sorte: true, redemarrage: true, reglage: true, clic_tardif: true }
+priv const DET_CODE: DetDefauts = DetDefauts {}
 
 @derive(Copy)
 priv struct DetModele {
@@ -175,7 +175,8 @@ priv fn det_vivre(m: DetModele, s: DetEtat, a: DetAct, p: DetPlume, neuves: DetD
             .Prend(q) => if q == k { v.micro = true; v.reunion = true }
             .Lache(q) => if q == k { v.micro = false }
             .Ferme(q) => if q == k { v = DetVecu { jamais: v.jamais, malgre: v.malgre } }
-            .AttendreLongtemps => if !v.micro { v = DetVecu { jamais: v.jamais, malgre: v.malgre } }
+            // Cinq minutes sans détection : la réunion vue au retour compte comme une nouvelle.
+            .AttendreLongtemps => if !v.micro || !s.plume.active { v = DetVecu { micro: v.micro, reunion: v.micro, jamais: v.jamais, malgre: v.malgre } }
             .Ignorer(q) => if q == k && v.reunion { v.ignoree = true }
             .Jamais(q) => if q == k { v.jamais = true }
             _ => {}
@@ -238,6 +239,8 @@ priv fn det_pas(m: DetModele, s: DetEtat, a: DetAct) -> Option<DetEtat> {
             p = q
             neuves = n
             for k in 0u8..2u8 { if !det_lire(micro, k) { p = det_finie(m, p, micro, k) } }
+            // Détection désactivée si longtemps, Plume ne sait plus si c'est la même réunion.
+            if !p.active { p.session_a = 0u8; p.session_b = 0u8 }
         }
         .Enregistrer(_) => { p.avis = DetDeux {}; p.affiche = DetDeux {}; p.occupe = true }
         .Ignorer(k) => {
@@ -261,6 +264,9 @@ priv fn det_pas(m: DetModele, s: DetEtat, a: DetAct) -> Option<DetEtat> {
             p.avis = DetDeux {}
             p.affiche = DetDeux {}
             if f.redemarrage { p.session_a = 0u8; p.session_b = 0u8 }
+            // Une réunion trop courte pour être proposée n'est pas gardée : elle est revue juste après.
+            if p.session_a == 1u8 { p.session_a = 0u8 }
+            if p.session_b == 1u8 { p.session_b = 0u8 }
             if f.jamais_oublie { p.muette = DetDeux {} }
             p = det_regarder(m, p, micro)
         }
@@ -349,7 +355,7 @@ test "modele detection : attrape les fautes inventees" {
     ])
 }
 
-test "modele detection : le code actuel casse exactement ces regles" {
+test "modele detection : le code actuel respecte toutes les regles" {
     provide { std.sys.Host } {
         for navigateurs in [false, true] {
             let e = det_spec(DetModele { regles: false, navigateurs: navigateurs, defauts: DET_CODE }).try_explore(.{ name: "detection" })
@@ -367,9 +373,7 @@ test "modele detection : le code actuel casse exactement ces regles" {
                 }
             }
             vues.sort()
-            let attendu: Vec<str> = ["5.1 custom:deux notifications pour une réunion", "5.3 custom:reproposée après Ignorer", "5.4 custom:Ne plus proposer oublié"]
-            if navigateurs { attendu.push("5.4 custom:Ne plus proposer touche une autre application"); attendu.push("5.5 custom:réunion jamais proposée") }
-            assert vues == attendu
+            assert vues.is_empty()
         }
     }
 }
@@ -382,6 +386,9 @@ priv struct DetReel {
     priv app: AppState
     priv navigateurs: bool
     priv micro: DetDeux
+    /// Applications ouvertes, et combien de fois chacune a été fermée : son numéro de processus change.
+    priv ouvert: DetDeux
+    priv fermetures: Vec<u64>
     priv maintenant: u64
     /// Dernière notification affichée pour chaque application, tant que Plume n'a pas demandé son retrait.
     priv ident_a: str
@@ -392,7 +399,7 @@ priv struct DetReel {
 }
 
 priv fn det_reel(racine: str, navigateurs: bool) -> DetReel {
-    DetReel { racine: racine.clone(), app: AppState {}, navigateurs, micro: DetDeux {}, maintenant: 1000000u64, ident_a: "", ident_b: "", neuves: DetDeux {}, sans_vecu: false, vecu: DetEtat { a: DetVecu {}, b: DetVecu {}, plume: DetPlume {} } }
+    DetReel { racine: racine.clone(), app: AppState {}, navigateurs, micro: DetDeux {}, ouvert: DetDeux {}, fermetures: [0u64, 0u64], maintenant: 1000000u64, ident_a: "", ident_b: "", neuves: DetDeux {}, sans_vecu: false, vecu: DetEtat { a: DetVecu {}, b: DetVecu {}, plume: DetPlume {} } }
 }
 
 priv fn det_app(r: DetReel, k: u8) -> core.DetectedApp {
@@ -405,8 +412,10 @@ priv fn det_ident(r: DetReel, k: u8) -> str { if k == 0u8 { r.ident_a.clone() } 
 priv fn det_retenir(mut r: DetReel, k: u8, ident: str) { if k == 0u8 { r.ident_a = ident.clone() } else { r.ident_b = ident.clone() } }
 
 /// Le tour de Plume toutes les 250 ms, avec la liste que donne le helper.
-priv fn det_tour(mut r: DetReel) needs { Native } {
+priv fn det_tour(mut r: DetReel) needs { std.sys.Fs, Native } {
     run_detect_poll(mut r.app, r.maintenant)
+    // Une notification oubliée par Plume est aussi retirée de l'écran, par la même fonction.
+    for k in 0u8..2u8 { if find_detect_notice(r.app, det_ident(r, k)) is .None { det_retenir(mut r, k, "") } }
     for n in r.app.detect_notices {
         for k in 0u8..2u8 {
             if det_app(r, k).label == n.app && det_ident(r, k) != n.ident {
@@ -417,8 +426,17 @@ priv fn det_tour(mut r: DetReel) needs { Native } {
     }
 }
 
-/// Le helper annonce qui utilise le micro.
-priv fn det_annoncer(mut r: DetReel) needs { Native } {
+/// Les programmes ouverts, donnés par leur nom, avec un programme sans rapport.
+priv fn det_ouvertes(r: DetReel) -> str {
+    let out = "{\"name\":\"Finder\",\"pid\":1}"
+    for k in 0u8..2u8 {
+        if det_lire(r.ouvert, k) { out = "${out},{\"name\":\"${det_app(r, k).name}\",\"pid\":${100u64 * (k.to_u64() + 1u64) + r.fermetures[k.to_u64()]}}" }
+    }
+    out
+}
+
+/// Le helper annonce qui utilise le micro et quelles applications sont ouvertes.
+priv fn det_annoncer(mut r: DetReel) needs { std.sys.Fs, Native } {
     if !r.app.detect_listening { return }
     let apps = ""
     for k in 0u8..2u8 {
@@ -427,11 +445,13 @@ priv fn det_annoncer(mut r: DetReel) needs { Native } {
             apps = "${apps}${if apps.is_empty() { "" } else { "," }}{\"bundle_id\":\"${a.bundle_id}\",\"name\":\"${a.name}\",\"pid\":${k + 10u8}}"
         }
     }
-    r.app.detect_apps = parse_mic_processes("{\"event\":\"mic_processes\",\"apps\":[${apps}]}")
+    let ligne = "{\"event\":\"mic_processes\",\"apps\":[${apps}],\"open\":[${det_ouvertes(r)}]}"
+    r.app.detect_apps = parse_mic_processes(ligne)
+    r.app.detect_open = parse_open_apps(ligne)
     det_tour(mut r)
 }
 
-priv fn det_secondes(mut r: DetReel) needs { Native } {
+priv fn det_secondes(mut r: DetReel) needs { std.sys.Fs, Native } {
     for _ in 0..13 { r.maintenant += 250u64; det_tour(mut r) }
 }
 
@@ -466,14 +486,18 @@ priv fn det_copier(r: DetReel) -> core.Detector {
 
 /// L'état d'une session, déduit de ce que répondrait le détecteur : ses champs sont privés.
 priv fn det_sonder(r: DetReel, k: u8) -> u8 {
-    let sorte = det_app(r, k).kind
-    let d = core.unmute_app(det_copier(r), sorte)
+    let sorte = core.detect_key(det_app(r, k))
+    // Détection désactivée, Plume n'apprend une fermeture qu'au retour : le sondage la lui donne.
+    let la: Vec<core.DetectedApp> = []
+    if det_lire(r.micro, k) { la.push(det_app(r, k)) }
+    let ouvertes = parse_open_apps("{\"open\":[${det_ouvertes(r)}]}")
+    let (d, _) = core.end_sessions(core.unmute_app(det_copier(r), sorte), la.view_of(), ouvertes.view_of(), r.maintenant)
     let rien: Vec<core.DetectedApp> = []
-    let (_, fins) = core.on_poll(d, rien.view_of(), r.maintenant + 10000u64)
+    let (_, fins) = core.on_poll(d, rien.view_of(), r.maintenant + 400000u64)
     for f in fins { if f is .SessionEnded { kind } { if kind == sorte { return 2u8 } } }
     let seule: Vec<core.DetectedApp> = [det_app(r, k)]
     let (_, debuts) = core.on_poll(d, seule.view_of(), r.maintenant + 3000u64)
-    for d2 in debuts { if d2 is .Notify { app } { if app.kind == sorte { return 1u8 } } }
+    for d2 in debuts { if d2 is .Notify { app } { if core.detect_key(app) == sorte { return 1u8 } } }
     0u8
 }
 
@@ -487,7 +511,7 @@ priv fn det_noter(mut r: DetReel) -> DetEtat needs { std.sys.Fs, Native } {
         p.affiche = det_mettre(p.affiche, k, !det_ident(r, k).is_empty())
         if det_case(m, k) != k { continue }
         p = det_noter_session(p, k, det_sonder(r, k))
-        let sorte = det_app(r, k).kind
+        let sorte = core.detect_key(det_app(r, k))
         let muette = core.is_muted(det_copier(r), sorte)
         // Un choix gardé en mémoire mais pas dans la base se verrait comme un écart.
         if garde.contains(sorte) != muette { p = det_noter_session(p, k, 99u8) }
@@ -501,11 +525,11 @@ priv fn det_jouer(mut r: DetReel, a: DetAct) -> bool needs { std.sys.Clock, std.
     if !det_possible(avant, a) { return false }
     r.neuves = DetDeux {}
     match a {
-        .Prend(k) => { r.micro = det_mettre(r.micro, k, true); det_annoncer(mut r) }
+        .Prend(k) => { r.ouvert = det_mettre(r.ouvert, k, true); r.micro = det_mettre(r.micro, k, true); det_annoncer(mut r) }
         .Lache(k) => { r.micro = det_mettre(r.micro, k, false); det_annoncer(mut r) }
-        .Ferme(k) => { r.micro = det_mettre(r.micro, k, false); det_annoncer(mut r); det_secondes(mut r) }
+        .Ferme(k) => { r.ouvert = det_mettre(r.ouvert, k, false); r.fermetures[k.to_u64()] += 1u64; r.micro = det_mettre(r.micro, k, false); det_annoncer(mut r); det_secondes(mut r) }
         .Attendre => { det_secondes(mut r) }
-        .AttendreLongtemps => { det_secondes(mut r); r.maintenant += 310000u64; det_tour(mut r) }
+        .AttendreLongtemps => { det_secondes(mut r); for _ in 0..31 { r.maintenant += 10000u64; det_tour(mut r) } }
         .Enregistrer(k) => {
             handle_notification_action(mut r.app, "${det_ident(r, k)}:record")
             r.ident_a = ""
@@ -610,8 +634,8 @@ test "conformite detection controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
         defer td.close_quiet()
-        let faux = DetModele { sans_vecu: true, defauts: DetDefauts { coupure: false, ..DET_CODE } }
-        verify.breaks("coupure sans effet", det_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
+        let faux = DetModele { sans_vecu: true, defauts: DetDefauts { coupure: true, ..DET_CODE } }
+        verify.breaks("coupure du micro", det_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
     }
 }
 

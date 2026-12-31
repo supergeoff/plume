@@ -24,6 +24,7 @@
 #import <fcntl.h>
 #import <sys/stat.h>
 #import <sys/sysctl.h>
+#import <libproc.h>
 #import <time.h>
 #import <math.h>
 #import <stdatomic.h>
@@ -2469,6 +2470,29 @@ static NSArray<NSDictionary *> *listMicProcesses(void) {
     return out;
 }
 
+// Applications ouvertes, au micro ou non : nom de l'exécutable principal de chaque paquet .app. Les
+// sous-processus logés dans un paquet imbriqué (« Helper.app ») sont écartés. Vide si la lecture échoue.
+static NSArray<NSDictionary *> *listOpenApps(void) {
+    int wanted = proc_listallpids(NULL, 0);
+    if (wanted <= 0) return @[];
+    int cap = wanted + 64;
+    pid_t *pids = (pid_t *)calloc((size_t)cap, sizeof(pid_t));
+    if (!pids) return @[];
+    int got = proc_listallpids(pids, cap * (int)sizeof(pid_t));
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    for (int i = 0; i < got && i < cap; i++) {
+        char path[PROC_PIDPATHINFO_MAXSIZE];
+        if (pids[i] <= 0 || proc_pidpath(pids[i], path, sizeof(path)) <= 0) continue;
+        const char *app = strstr(path, ".app/");
+        if (!app || strstr(app + 1, ".app/")) continue;
+        const char *base = strrchr(path, '/');
+        NSString *name = [NSString stringWithUTF8String:base ? base + 1 : path];
+        if (name.length) [out addObject:@{@"name": name, @"pid": @((int)pids[i])}];
+    }
+    free(pids);
+    return out;
+}
+
 static dispatch_queue_t gDetectQueue;
 static dispatch_source_t gDetectTimer;
 
@@ -2482,13 +2506,13 @@ static void handleDetectStart(id rid) {
     dispatch_source_set_timer(gDetectTimer, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), 500 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
     dispatch_source_set_event_handler(gDetectTimer, ^{
         if (!gDetectTimer) return;
-        emitEvent(@"mic_processes", @{@"apps": listMicProcesses()});
+        emitEvent(@"mic_processes", @{@"apps": listMicProcesses(), @"open": listOpenApps()});
     });
     dispatch_resume(gDetectTimer);
     respondFields(rid, @{});
     dispatch_async(gDetectQueue, ^{
         if (!gDetectTimer) return;
-        emitEvent(@"mic_processes", @{@"apps": listMicProcesses()});
+        emitEvent(@"mic_processes", @{@"apps": listMicProcesses(), @"open": listOpenApps()});
     });
 }
 

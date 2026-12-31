@@ -156,6 +156,12 @@ priv fn detect_is_meeting_kind(kind: str) -> bool {
     kind == "teams" || kind == "zoom" || kind == "webex" || kind == "facetime" || kind == "slack" || kind == "discord" || kind == "browser"
 }
 
+/// Ce qui distingue une application d'une autre : son type, sauf pour les navigateurs, qui sont
+/// suivis et rendus muets un par un.
+pub fn detect_key(app: DetectedApp) -> str {
+    if app.kind == "browser" { "browser-${std.text.lower(app.label)}" } else { app.kind.clone() }
+}
+
 priv fn detect_has(values: [str], item: str) -> bool {
     for v in values {
         if v == item {
@@ -194,6 +200,8 @@ struct DetectSession {
     started_ms: u64,
     last_seen_ms: u64,
     marked: bool,
+    // Processus de l'application, pour savoir si elle a été fermée. Vide : pas encore vue ouverte.
+    pids: Vec<u64>,
 }
 
 pub struct Detector {
@@ -220,6 +228,7 @@ priv fn detect_clone_session(s: DetectSession) -> DetectSession {
         started_ms: s.started_ms,
         last_seen_ms: s.last_seen_ms,
         marked: s.marked,
+        pids: s.pids.clone(),
     }
 }
 
@@ -253,9 +262,10 @@ pub fn on_poll(detector: Detector, apps: [DetectedApp], now_ms: u64) -> (Detecto
         if !detect_is_meeting_kind(app.kind) {
             continue
         }
+        let key = detect_key(app)
         let dup = false
         for s in next {
-            if s.app.kind == app.kind {
+            if detect_key(s.app) == key {
                 dup = true
             }
         }
@@ -264,7 +274,7 @@ pub fn on_poll(detector: Detector, apps: [DetectedApp], now_ms: u64) -> (Detecto
         }
         let old_idx: i64 = -1
         for i in 0..old.len() {
-            if !used[i] && old[i].app.kind == app.kind && old_idx < 0 {
+            if !used[i] && detect_key(old[i].app) == key && old_idx < 0 {
                 old_idx = i.to_i64()
             }
         }
@@ -276,6 +286,7 @@ pub fn on_poll(detector: Detector, apps: [DetectedApp], now_ms: u64) -> (Detecto
                 started_ms: old[oi].started_ms,
                 last_seen_ms: now_ms,
                 marked: old[oi].marked,
+                pids: old[oi].pids.clone(),
             })
         } else {
             next.push(DetectSession {
@@ -283,6 +294,7 @@ pub fn on_poll(detector: Detector, apps: [DetectedApp], now_ms: u64) -> (Detecto
                 started_ms: now_ms,
                 last_seen_ms: now_ms,
                 marked: false,
+                pids: Vec.new<u64>(),
             })
         }
     }
@@ -292,7 +304,7 @@ pub fn on_poll(detector: Detector, apps: [DetectedApp], now_ms: u64) -> (Detecto
         if used[i] {
             continue
         }
-        let kind = old[i].app.kind
+        let kind = detect_key(old[i].app)
         if !old[i].marked {
             // Faux départ ou session ignorée interrompue : compteur remis à zéro, session oubliée.
             ignored = detect_without(ignored, kind)
@@ -314,8 +326,8 @@ pub fn on_poll(detector: Detector, apps: [DetectedApp], now_ms: u64) -> (Detecto
         }
         if now_ms >= next[i].started_ms && now_ms - next[i].started_ms >= detector.min_duration_ms {
             next[i].marked = true
-            let kind = next[i].app.kind
-            if !detect_has(detector.muted, kind) && !detect_has(ignored, kind) {
+            let kind = detect_key(next[i].app)
+            if !is_muted(detector, kind) && !detect_has(ignored, kind) {
                 let act = DetectAction.Notify { app: detect_clone_app(next[i].app) }
                 actions.push(act)
             }
@@ -330,6 +342,106 @@ pub fn on_poll(detector: Detector, apps: [DetectedApp], now_ms: u64) -> (Detecto
         sessions: next,
     }
     (nd, actions)
+}
+
+priv fn detect_pids(open: [DetectedApp], key: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for app in open {
+        if detect_key(app) == key {
+            out.push(app.pid)
+        }
+    }
+    out
+}
+
+/// Termine les réunions dont l'application a été fermée ou relancée, et celles que Plume n'a pas vues
+/// au micro depuis `rearm_ms`. `open` liste les applications ouvertes ; vide, il n'apprend rien.
+pub fn end_sessions(detector: Detector, apps: [DetectedApp], open: [DetectedApp], now_ms: u64) -> (Detector, Vec<DetectAction>) {
+    let out = detect_clone(detector)
+    let actions = Vec.new<DetectAction>()
+    let kept = Vec.new<DetectSession>()
+    for s in detector.sessions {
+        let key = detect_key(s.app)
+        let ended = now_ms >= s.last_seen_ms && now_ms - s.last_seen_ms >= detector.rearm_ms
+        if !ended && open.len() > 0 && s.pids.len() > 0 {
+            let same = false
+            let pids = detect_pids(open, key)
+            for pid in pids {
+                if s.pids.contains(pid) {
+                    same = true
+                }
+            }
+            // Au micro mais absente de la liste : la liste se trompe, la réunion continue.
+            ended = !same && (pids.len() > 0 || detect_pids(apps, key).len() == 0)
+        }
+        if ended {
+            actions.push(DetectAction.SessionEnded { kind: key.clone() })
+            out.ignored = detect_without(out.ignored, key)
+        } else {
+            kept.push(detect_clone_session(s))
+        }
+    }
+    out.sessions = kept
+    (out, actions)
+}
+
+/// Un tour de détection : fins de réunion, puis nouvelles réunions.
+pub fn watch(detector: Detector, apps: [DetectedApp], open: [DetectedApp], now_ms: u64) -> (Detector, Vec<DetectAction>) {
+    let (rest, actions) = end_sessions(detector, apps, open, now_ms)
+    let (next, more) = on_poll(rest, apps, now_ms)
+    for a in move more {
+        actions.push(a)
+    }
+    let out = detect_clone(next)
+    for i in 0..out.sessions.len() {
+        let pids = detect_pids(open, detect_key(out.sessions[i].app))
+        if pids.len() > 0 {
+            out.sessions[i].pids = pids
+        }
+    }
+    (out, actions)
+}
+
+/// Les réunions déjà traitées, à la minute près, pour ne pas les reproposer après un redémarrage.
+pub fn sessions_text(detector: Detector) -> str {
+    let out = ""
+    for s in detector.sessions {
+        if s.marked {
+            let pids = ""
+            for p in s.pids {
+                pids = "${pids}+${p}"
+            }
+            out = "${out}${s.app.kind},${s.app.label},${s.last_seen_ms / 60000}${pids};"
+        }
+    }
+    out
+}
+
+/// Reprend les réunions écrites par `sessions_text`. Une ligne illisible est ignorée.
+pub fn with_sessions(detector: Detector, text: str) -> Detector {
+    let out = detect_clone(detector)
+    for line in text.split(";") {
+        let bits = line.split(",")
+        if bits.len() != 3 || !detect_is_meeting_kind(bits[0]) {
+            continue
+        }
+        let nums = Vec.new<u64>()
+        for n in bits[2].split("+") {
+            nums.push(std.num.parse_u64(n) ?? 0)
+        }
+        let pids = Vec.new<u64>()
+        for i in 1..nums.len() {
+            pids.push(nums[i])
+        }
+        out.sessions.push(DetectSession {
+            app: DetectedApp { bundle_id: "", name: "", pid: 0, kind: bits[0].clone(), label: bits[1].clone() },
+            started_ms: nums[0] * 60000,
+            last_seen_ms: nums[0] * 60000,
+            marked: true,
+            pids: pids,
+        })
+    }
+    out
 }
 
 pub fn mute_app(detector: Detector, kind: str) -> Detector {
@@ -347,14 +459,15 @@ pub fn unmute_app(detector: Detector, kind: str) -> Detector {
 }
 
 pub fn is_muted(detector: Detector, kind: str) -> bool {
-    detect_has(detector.muted, kind)
+    // « browser » vient des anciennes versions, qui rendaient muets tous les navigateurs ensemble.
+    detect_has(detector.muted, kind) || (kind.starts_with("browser-") && detect_has(detector.muted, "browser"))
 }
 
 pub fn ignore_current(detector: Detector, kind: str) -> Detector {
     let out = detect_clone(detector)
     let mut_active = false
     for s in out.sessions {
-        if s.app.kind == kind {
+        if detect_key(s.app) == kind {
             mut_active = true
         }
     }

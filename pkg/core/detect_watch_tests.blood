@@ -1,0 +1,53 @@
+namespace core
+
+priv fn watch_app(name: str, pid: u64) -> DetectedApp {
+    DetectedApp { pid: pid, ..classify_app("", name) }
+}
+
+priv fn watch_det() -> Detector {
+    let d = Detector.new(3000)
+    d.rearm_ms = 300000
+    d
+}
+
+test "detection suivie : fermer l'application termine la reunion, couper le micro non" {
+    let teams: Vec<DetectedApp> = [watch_app("MSTeams", 10)]
+    let ouvertes: Vec<DetectedApp> = [watch_app("Finder", 1), watch_app("MSTeams", 10)]
+    let rien: Vec<DetectedApp> = []
+    let sans: Vec<DetectedApp> = [watch_app("Finder", 1)]
+    let relance: Vec<DetectedApp> = [watch_app("Finder", 1), watch_app("MSTeams", 11)]
+    let (d1, _) = watch(watch_det(), teams, ouvertes, 1000)
+    let (d2, a2) = watch(d1, teams, ouvertes, 4000)
+    assert a2.len() == 1
+    // Micro coupé, puis liste des programmes inconnue : rien ne finit.
+    let (d3, a3) = watch(d2, rien, ouvertes, 60000)
+    let (d4, a4) = watch(d3, rien, rien, 61000)
+    assert a3.len() == 0 && a4.len() == 0
+    let fin = DetectAction.SessionEnded { kind: "teams" }
+    for liste in [sans, relance] {
+        let (_, a5) = watch(d4, rien, liste, 62000)
+        assert a5.len() == 1 && a5[0] == fin
+    }
+    let (_, a6) = watch(d4, rien, ouvertes, 304001)
+    assert a6.len() == 1 && a6[0] == fin
+}
+
+test "detection suivie : une reunion proposee survit au redemarrage, une ligne illisible est ignoree" {
+    let teams: Vec<DetectedApp> = [watch_app("MSTeams", 10)]
+    let (d1, _) = watch(watch_det(), teams, teams, 600000)
+    let (d2, _) = watch(d1, teams, teams, 604000)
+    let texte = sessions_text(d2)
+    let (d3, a3) = watch(with_sessions(watch_det(), "x;teams;,,;teams,Teams;${texte}"), teams, teams, 610000)
+    let (_, a4) = watch(d3, teams, teams, 620000)
+    assert a3.len() == 0 && a4.len() == 0
+    // Le lendemain, c'est une autre réunion.
+    let (_, a5) = watch(with_sessions(watch_det(), texte), teams, teams, 90000000)
+    assert a5.len() == 1
+}
+
+test "detection suivie : chaque navigateur est muet separement, sauf l'ancien reglage commun" {
+    let d = mute_app(watch_det(), "browser-chrome")
+    assert is_muted(d, detect_key(watch_app("Google Chrome", 1))) && !is_muted(d, detect_key(watch_app("Microsoft Edge", 2)))
+    let ancien = mute_app(watch_det(), "browser")
+    assert is_muted(ancien, "browser-edge") && !is_muted(ancien, "teams")
+}

@@ -223,6 +223,7 @@ fn act_set_detect(mut s: AppState, enabled: bool) needs { Native } {
         }
         s.detect_listening = false
         s.detect_apps = []
+        s.detect_open = []
         clear_detect_notices(mut s)
     }
 }
@@ -286,6 +287,7 @@ fn on_helper_lost(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, std.sys.En
     s.prevent_sleep_on = false
     s.detect_listening = false
     s.detect_apps = []
+    s.detect_open = []
     s.dict_level = 0.0f32
     s.clip_target = ""
     s.clip_target_at_ms = 0u64
@@ -352,7 +354,12 @@ pub fn initialize_runtime(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, st
     s.perm_access = native_accessibility_trusted()
 
     let det0 = core.Detector.new(3000u64)
-    let det1 = act_detector_with_muted(det0, s.settings.detect_muted)
+    // Un micro coupé quelques minutes ne termine pas la réunion.
+    det0.rearm_ms = 300000u64
+    if !s.db.is_empty() {
+        s.detect_saved = get_setting(s.db, "detect_sessions") ?? ""
+    }
+    let det1 = act_detector_with_muted(core.with_sessions(det0, s.detect_saved), s.settings.detect_muted)
     match std.hot.try_box_new<core.Detector>(det1) {
         .Ok(raw) => { s.detector_raw = raw }
         .Err(_) => { s.detector_raw = 0u64 }
@@ -1561,16 +1568,27 @@ fn handle_helper_event(mut s: AppState, event: str, line: str) needs { std.sys.C
             return
         }
         s.detect_apps = parse_mic_processes(line)
+        s.detect_open = parse_open_apps(line)
         run_detect_poll(mut s, now_ms())
     }
 }
 
 fn parse_mic_processes(line: str) -> Vec<core.DetectedApp> {
+    parse_apps(line, "apps")
+}
+
+/// Tous les programmes ouverts : filtrée, la liste serait vide aussi bien quand la seule réunion se ferme
+/// que quand le helper ne sait pas répondre.
+fn parse_open_apps(line: str) -> Vec<core.DetectedApp> {
+    parse_apps(line, "open")
+}
+
+fn parse_apps(line: str, field: str) -> Vec<core.DetectedApp> {
     let out: Vec<core.DetectedApp> = []
     let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(line)?) } catch { std.json.Bad { .. } => .None }
     match parsed {
         .Some(root) => {
-            if root.get_view("apps") is .Some(apps) {
+            if root.get_view(field) is .Some(apps) {
                 for i in 0..apps.len() {
                     if apps.at_view(i) is .Some(item) {
                         let bundle_id = if item.get_view("bundle_id") is .Some(v) { v.as_str() ?? "" } else { "" }
@@ -1896,7 +1914,7 @@ pub fn remove_detect_notice(mut s: AppState, ident: str) -> Option<DetectNotice>
     found
 }
 
-pub fn remove_detect_notices_for_kind(mut s: AppState, kind: str) {
+pub fn remove_detect_notices_for_kind(mut s: AppState, kind: str) needs { Native } {
     let kept: Vec<DetectNotice> = []
     for i in 0..s.detect_notices.len() {
         let n = s.detect_notices[i]
@@ -1907,6 +1925,9 @@ pub fn remove_detect_notices_for_kind(mut s: AppState, kind: str) {
                 kind: n.kind.clone()
                 at_ms: n.at_ms
             })
+        } else {
+            // Retirée aussi de l'écran, sinon ses boutons ne feraient plus rien.
+            native_notifications_clear(n.ident)
         }
     }
     s.detect_notices = kept
@@ -1919,13 +1940,14 @@ pub fn clear_detect_notices(mut s: AppState) needs { Native } {
     s.detect_notices = []
 }
 
-fn run_detect_poll(mut s: AppState, now: u64) needs { Native } {
+fn run_detect_poll(mut s: AppState, now: u64) needs { std.sys.Fs, Native } {
     if !s.detect_listening || s.detector_raw == 0u64 {
         return
     }
     match std.hot.try_box_take<core.Detector>(s.detector_raw) {
         .Some(det) => {
-            let (nd, actions) = core.on_poll(det, s.detect_apps.view_of(), now)
+            let (nd, actions) = core.watch(det, s.detect_apps.view_of(), s.detect_open.view_of(), now)
+            let text = core.sessions_text(nd)
             let _ = std.hot.try_box_put<core.Detector>(s.detector_raw, nd)
             for act in actions {
                 match act {
@@ -1934,6 +1956,10 @@ fn run_detect_poll(mut s: AppState, now: u64) needs { Native } {
                         remove_detect_notices_for_kind(mut s, kind)
                     }
                 }
+            }
+            if text != s.detect_saved && !s.db.is_empty() {
+                let _ = set_setting(s.db, "detect_sessions", text)
+                s.detect_saved = text
             }
         }
         .None => {}
@@ -1946,7 +1972,7 @@ fn notify_meeting_detected(mut s: AppState, app: core.DetectedApp, now: u64) nee
     }
     s.next_id += 1u64
     let ident = "d${s.next_id}"
-    if !add_detect_notice(mut s, ident, app.label, app.kind, now) {
+    if !add_detect_notice(mut s, ident, app.label, core.detect_key(app), now) {
         return
     }
     native_notify_meeting(ident, core.notification_title(app.label), "Enregistrer cette réunion ?")

@@ -76,6 +76,10 @@ pub struct AppState {
     pub title_dirty_ms: u64 = 0u64
     pub detect_listening: bool = false
     pub detect_apps: Vec<core.DetectedApp> = []
+    /// Programmes ouverts, au micro ou non. Vide : inconnu.
+    pub detect_open: Vec<core.DetectedApp> = []
+    /// Ce que la base retient des réunions déjà proposées.
+    pub detect_saved: str = ""
     pub detector_raw: u64 = 0u64
     pub retries: Vec<RetryItem> = []
     pub recovery_id: u64 = 0u64

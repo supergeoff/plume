@@ -177,7 +177,7 @@ macOS charge `Figtree-Medium.ttf` depuis les ressources de l'application (`Conte
 | `record_levels` | `session_id`, `elapsed_ms`, `mic_level`, `system_level` | toutes les ~100 ms par session active |
 | `record_warning` | `session_id`, `kind` (`mic_fallback`, `mic_unavailable`, `system_unavailable`, `audio_overflow`, `io_error`), `message` | micro choisi indisponible, micro refusé, son du système indisponible, dépassement de l'anneau ou échec d'écriture audio ou de manifeste (une fois par type et par session) |
 | `record_interrupted` | `session_id`, `reason` (`sleep` ou `exit`), `elapsed_ms`, `mic_bytes`, `system_bytes` | veille système ou fermeture de stdin pendant une session active |
-| `mic_processes` | `apps`: `[{bundle_id, name, pid}]` | au démarrage de `detect.start` puis à chaque tick de 500 ms tant que la détection est active, même liste inchangée (processus actifs sur l'entrée audio, hors helper et arbre de Plume) |
+| `mic_processes` | `apps`: `[{bundle_id, name, pid}]`, `open`: `[{name, pid}]` | au démarrage de `detect.start` puis à chaque tick de 500 ms tant que la détection est active, même liste inchangée (processus actifs sur l'entrée audio, hors helper et arbre de Plume). `open` liste les programmes ouverts, au micro ou non (macOS : exécutable principal de chaque paquet `.app` ; Windows : exécutable, sans les enfants du même nom), et reste vide si la lecture échoue |
 | `hotkey` | `slot`, `phase` (`pressed` ou `released`), `repeat` (`false`) | appui ou relâchement du raccourci enregistré, consommé par le tap ou le hook |
 | `escape` | `pressed` (`true` ou `false`), `repeat` (`false`) | appui ou relâchement d'Échap nue pendant que `escape.monitor` est actif, consommé par le tap ou le hook |
 

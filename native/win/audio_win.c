@@ -3122,6 +3122,55 @@ static char *list_audio_apps_json(void) {
     return b.data;
 }
 
+// Applications ouvertes, au micro ou non. Un processus lancé par un processus du même nom (onglets
+// d'un navigateur) est écarté. Vide si la lecture échoue.
+static char *list_open_apps_json(void) {
+    Buf b;
+    buf_init(&b);
+    buf_append_ch(&b, '[');
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W *all = NULL;
+    size_t len = 0;
+    size_t cap = 0;
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe;
+        pe.dwSize = sizeof(pe);
+        for (BOOL more = Process32FirstW(snap, &pe); more; more = Process32NextW(snap, &pe)) {
+            if (len == cap) {
+                size_t ncap = cap == 0 ? 256u : cap * 2u;
+                PROCESSENTRY32W *grown = (PROCESSENTRY32W *)realloc(all, ncap * sizeof(*all));
+                if (grown == NULL) break;
+                all = grown;
+                cap = ncap;
+            }
+            all[len++] = pe;
+        }
+        CloseHandle(snap);
+    }
+    bool first = true;
+    for (size_t i = 0; i < len; i++) {
+        bool child = false;
+        for (size_t k = 0; k < len && !child; k++) {
+            child = k != i && all[k].th32ProcessID == all[i].th32ParentProcessID &&
+                    _wcsicmp(all[k].szExeFile, all[i].szExeFile) == 0;
+        }
+        if (child) continue;
+        char *name = wide_to_utf8(all[i].szExeFile);
+        if (name == NULL) continue;
+        if (!first) buf_append_ch(&b, ',');
+        first = false;
+        buf_append_ch(&b, '{');
+        obj_kv_str(&b, "name", name);
+        buf_append_ch(&b, ',');
+        obj_kv_u64(&b, "pid", all[i].th32ProcessID);
+        buf_append_ch(&b, '}');
+        free(name);
+    }
+    free(all);
+    buf_append_ch(&b, ']');
+    return b.data != NULL ? b.data : str_dup_plume("[]");
+}
+
 static CRITICAL_SECTION g_detect_lock;
 static bool g_detect_init = false;
 static bool g_detect_running = false;
@@ -3144,6 +3193,10 @@ static DWORD WINAPI detect_thread(LPVOID param) {
         buf_init(&fields);
         buf_append_str(&fields, ",\"apps\":");
         buf_append_str(&fields, apps != NULL ? apps : "[]");
+        char *open = list_open_apps_json();
+        buf_append_str(&fields, ",\"open\":");
+        buf_append_str(&fields, open != NULL ? open : "[]");
+        free(open);
         emit_event("mic_processes", fields.data != NULL ? fields.data : "");
         buf_free(&fields);
         free(apps);
