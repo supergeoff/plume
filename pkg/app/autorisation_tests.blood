@@ -59,3 +59,24 @@ test "reformulation : l'ancienne consigne par defaut est remplacee, la tienne es
     let consigne = clean_system_prompt_for(own_clean_prompt(core.previous_clean_prompt()))
     assert consigne.contains("euh") && consigne.contains("Remove repeated words")
 }
+
+test "reformulation : un texte brut colle est annonce avec sa raison" {
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-brut")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.cleanup_enabled = true
+        s.settings.text_url = "https://texte.exemple/v1"
+        s.settings.clean_model = ""
+        let id = insert_dictation(s.db, Dictation { created_at: 1000u64, status: "transcribing" })
+        assert start_dictation_cleanup(mut s, id, "euh bonjour", 0u64, true)
+        assert pasted_label(s, id) == "Texte brut collé : aucun modèle de nettoyage choisi"
+        on_dict_clean(mut s, PendingReq { id: 3u64, kind: "dict_clean", ref_id: id, extra: "0:1" }, true, "{\"id\":3,\"ok\":true,\"status\":401,\"body\":\"\"}")
+        assert pasted_label(s, id) == "Texte brut collé : clé du serveur de texte refusée"
+        // Une autre dictée n'hérite pas de cette raison, et un réglage coupé n'est pas une panne.
+        assert pasted_label(s, id + 1u64) == "Texte collé"
+        s.settings.cleanup_enabled = false
+        assert start_dictation_cleanup(mut s, id, "euh bonjour", 0u64, true)
+        assert pasted_label(s, id) == "Texte collé"
+    }
+}

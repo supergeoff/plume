@@ -62,6 +62,9 @@ pub struct AppState {
     pub helper_started_ms: u64 = 0u64
     /// Un raccourci a été refusé faute d'accès Accessibilité : à reprendre dès que l'accès est donné.
     pub hotkeys_refused: bool = false
+    /// Pourquoi la dictée `clean_fault_id` n'a pas été reformulée, vide si elle l'a été.
+    pub clean_fault: str = ""
+    pub clean_fault_id: u64 = 0u64
     pub next_id: u64 = 1u64
     pub dark: bool = true
     pub window_visible: bool = true
