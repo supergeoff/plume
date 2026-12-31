@@ -37,4 +37,6 @@ installées > Plume > Désinstaller. Vos données restent dans `%APPDATA%\Plume`
 Plume est écrit en [Blood](https://blood-lang.org) 0.0.28, avec des composants natifs en Objective-C et en C. Les commandes,
 l'architecture et la règle des tests sont dans [AGENTS.md](AGENTS.md), et les fonctions dans le [PRD](docs/PRD-plume.md).
 
+Les maquettes de l'interface sont dans `design/plume.bleed`, qui s'ouvre avec [Bleed](https://github.com/anomalyco/bleed). Le code fait foi, et un changement d'écran se reporte dans ce fichier.
+
 Le code repris d'autres projets est cité dans [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1,7 +1,6 @@
 # Barre de titre Windows et icônes des boutons : brief pour le dev
 
-Maquette : `docs/maquettes/17-fenetre-windows.html` (ajouter `#clair` ou `#sombre` à l'adresse), avec les
-captures `17-fenetre-windows.png` et `17-fenetre-windows-sombre.png`. L'écran Réunions sert d'exemple, et
+Maquette : écran « Fenêtre Windows » de `design/plume.bleed`. L'écran Réunions sert d'exemple, et
 la correction vaut pour toutes les pages. Base de travail : `main`, version 3.0.0 ou suivante.
 
 ## Le problème
