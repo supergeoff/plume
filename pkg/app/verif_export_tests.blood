@@ -63,8 +63,8 @@ priv struct ExpDefauts {
     priv fichier_partage: bool = false
     /// Si un des deux fichiers échoue, l'emplacement de l'autre est oublié.
     priv reussite_oubliee: bool = false
-    /// Quand tous les noms sont pris, le dernier essayé est écrasé. Le code réel ne le fait qu'après
-    /// 200 noms : ce défaut est vérifié par un test direct, pas par la comparaison.
+    /// Quand tous les noms sont pris, le dernier essayé est écrasé. Corrigé ; vérifié par
+    /// un test direct, car la comparaison s'arrête à quatre noms.
     priv dernier_nom_ecrase: bool = false
     // Fautes inventées.
     priv empreinte_ignoree: bool = false
@@ -72,7 +72,7 @@ priv struct ExpDefauts {
     priv echec_oublie: bool = false
 }
 
-priv const EXP_CODE: ExpDefauts = ExpDefauts { fichier_partage: true, reussite_oubliee: true }
+priv const EXP_CODE: ExpDefauts = ExpDefauts {}
 
 @derive(Copy)
 priv struct ExpModele {
@@ -261,8 +261,7 @@ test "modele export : attrape les fautes inventees" {
     ])
 }
 
-/// La règle 4.1 n'y figure pas : le code réel ne la casse qu'après 200 noms (test direct plus bas).
-test "modele export : le code actuel casse exactement ces regles" {
+test "modele export : le code actuel respecte toutes les regles" {
     let e = exp_spec(ExpModele { regles: false, quatre_noms: true, defauts: EXP_CODE }).try_explore(.{ name: "export" })
     provide { std.sys.Host } { std.sys.Stdio.eprintln("modele 4, code actuel : ${e.space.states_len()} états, ${e.space.generated_edges()} transitions") }
     e.verdict.assert_proved()
@@ -275,7 +274,7 @@ test "modele export : le code actuel casse exactement ces regles" {
         }
     }
     vues.sort()
-    assert vues == ["4.2 custom:fichier remplacé par celui de l'autre réunion", "4.2 custom:un fichier pour deux réunions", "4.5 custom:copies en série"]
+    assert vues.is_empty()
 }
 
 // --- Lien avec le vrai code ---
@@ -526,8 +525,8 @@ test "conformite export controle : la comparaison refuse un modele faux" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-verif")?
         defer td.close_quiet()
-        let faux = ExpModele { quatre_noms: true, defauts: ExpDefauts { fichier_partage: false, ..EXP_CODE } }
-        verify.breaks("fichier propre", exp_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
+        let faux = ExpModele { quatre_noms: true, defauts: ExpDefauts { fichier_partage: true, ..EXP_CODE } }
+        verify.breaks("fichier partagé", exp_comparer(faux, td.path()), kind: .Some(verify.FailureKind.ConformDrift)).assert_caught()
     }
 }
 

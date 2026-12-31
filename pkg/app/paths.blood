@@ -87,7 +87,25 @@ pub fn helper_path() -> str needs { std.sys.Env, Native, std.sys.Fs } {
 /// Vrai si le chemin est un dossier d'audio interne de Plume (jamais le dossier d'export).
 pub fn is_inside_audio_root(dir: str, path: str) -> bool {
     let root = audio_root(dir)
-    path.starts_with(root)
+    if !path.starts_with(root) || path.len() <= root.len() + 1u64 {
+        return false
+    }
+    // Le dossier audio doit être suivi d'un séparateur : « audio-copie » n'en fait pas partie.
+    let sep = path.byte(root.len())
+    if sep != 47u8 && sep != 92u8 {
+        return false
+    }
+    let named = false
+    let rest = path[root.len()..].clone().replace("\\", "/")
+    for part in rest.split("/") {
+        if part == ".." {
+            return false
+        }
+        if !part.is_empty() && part != "." {
+            named = true
+        }
+    }
+    named
 }
 
 test "paths data dir et sous-dossiers" {

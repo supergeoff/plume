@@ -1231,7 +1231,7 @@ fn on_test_audio(mut s: AppState, line: str) needs { std.sys.Clock, std.sys.Fs }
     let body = resp_str(line, "body")
     let server = server_kind(s.settings)
     if status < 200u64 || status >= 300u64 {
-        let outcome = core.classify_http_failure(status.to_u16(), body, server)
+        let outcome = core.classify_http_failure(http_status(status), body, server)
         s.audio_test_msg = core.test_outcome_label(outcome)
         s.audio_test_tone = 0u64
         s.audio_connected = false
@@ -1283,7 +1283,7 @@ fn on_test_text(mut s: AppState, line: str) needs { std.sys.Clock, std.sys.Fs } 
     let status = resp_u64(line, "status")
     let body = resp_str(line, "body")
     if status < 200u64 || status >= 300u64 {
-        let outcome = core.classify_http_failure(status.to_u16(), body, core.ServerKind.OpenAiCompatible)
+        let outcome = core.classify_http_failure(http_status(status), body, core.ServerKind.OpenAiCompatible)
         s.text_test_msg = core.test_outcome_label(outcome)
         s.text_test_tone = 0u64
         s.text_connected = false
@@ -1332,6 +1332,11 @@ pub fn process_helper_line(mut s: AppState, line: str) needs { std.sys.Clock, st
         .Some(p) => handle_helper_response(mut s, p, resp.ok, resp.error, line),
         .None => {}
     }
+}
+
+/// Un statut hors plage reste une erreur, au lieu de retomber sur 200 en perdant ses bits hauts.
+fn http_status(status: u64) -> u16 {
+    std.num.min(status, 65535u64).to_u16()
 }
 
 fn handle_helper_response(mut s: AppState, pending: PendingReq, ok: bool, error: str, line: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, Native } {
@@ -2269,7 +2274,8 @@ fn purge_audio(mut s: AppState, now_s: u64) needs { std.sys.Clock, std.sys.Fs } 
     let d_records: Vec<core.AudioRecord> = []
     for i in 0..s.dictations.len() {
         let d = s.dictations[i]
-        let transcribed = d.status == "done" || !d.raw_text.trim().is_empty()
+        // Une dictée annulée n'attend plus rien : son audio suit le même délai.
+        let transcribed = d.status == "done" || d.status == "cancelled" || !d.raw_text.trim().is_empty()
         d_records.push(core.AudioRecord {
             id: d.id
             created_at_s: d.created_at
@@ -2787,7 +2793,7 @@ fn on_dict_transcribe(mut s: AppState, pending: PendingReq, ok: bool, line: str)
     let immediate = act_parse_u64(bits[2], 0u64) == 1u64
     let status = resp_u64(line, "status")
     let body = resp_str(line, "body")
-    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(status.to_u16(), body, server_kind(s.settings)) }
+    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(http_status(status), body, server_kind(s.settings)) }
     if kind is core.ErrorKind.None {
         match core.parse_dictation_text(body) {
             .Ok(raw) => {
@@ -3134,7 +3140,7 @@ fn transcribe_saved_dictation(mut s: AppState, id: u64) needs { Native, std.sys.
                 ..d
             })
             reload_dictations(mut s)
-            let _ = send_dictation_audio(mut s, id, now_ms(), now_ms(), false, false)
+            let _ = send_dictation_audio(mut s, id, 0u64, now_ms(), false, false)
         }
         .None => {}
     }
@@ -3158,7 +3164,7 @@ fn retranscribe_dictation(mut s: AppState, id: u64) needs { Native, std.sys.Cloc
                 ..d
             })
             reload_dictations(mut s)
-            let _ = send_dictation_audio(mut s, id, now_ms(), now_ms(), true, false)
+            let _ = send_dictation_audio(mut s, id, 0u64, now_ms(), true, false)
         }
         .None => {}
     }
@@ -3607,11 +3613,7 @@ fn resume_meeting(mut s: AppState, id: u64, now: u64) -> bool needs { Native, st
         drop_retry(mut s, "meeting_resume", id, 0u64)
         return true
     }
-    let attempt = match get_meeting(s.db, id) {
-        .Some(m2) => m2.attempt
-        .None => 0u64
-    }
-    if send_meeting_part(mut s, id, next_part, attempt, now) {
+    if send_meeting_part(mut s, id, next_part, 0u64, now) {
         drop_retry(mut s, "meeting_resume", id, 0u64)
         return true
     }
@@ -3639,7 +3641,7 @@ fn send_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: 
         return true
     }
     let now_s = now / 1000u64
-    let nonce = core.nonce_for_attempt(id, attempt * 10000u64 + part_no, now_s)
+    let nonce = core.nonce_for_attempt(id, (m.attempt + attempt) * 10000u64 + part_no, now_s)
     let with_nonce = try { core.insert_nonce(raw.view_of(), nonce)? } catch { core.FlacMetaError { .. } => raw.clone() }
     let upload = session_file(m.audio_dir, "upload.flac")
     if !act_write_bytes(upload, with_nonce.view_of()) {
@@ -3743,7 +3745,7 @@ fn on_meeting_send(mut s: AppState, pending: PendingReq, ok: bool, line: str) ne
     let attempt = act_parse_u64(bits[1], 0u64)
     let status = resp_u64(line, "status")
     let body = resp_str(line, "body")
-    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(status.to_u16(), body, server_kind(s.settings)) }
+    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(http_status(status), body, server_kind(s.settings)) }
     if kind is core.ErrorKind.None {
         let parsed = core.parse_task(body)
         match parsed {
@@ -3855,7 +3857,7 @@ fn on_meeting_poll(mut s: AppState, pending: PendingReq, ok: bool, line: str) ne
     let attempt = act_parse_u64(bits[1], 0u64)
     let status = resp_u64(line, "status")
     let body = resp_str(line, "body")
-    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(status.to_u16(), body, server_kind(s.settings)) }
+    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(http_status(status), body, server_kind(s.settings)) }
     if !(kind is core.ErrorKind.None) {
         if kind is core.ErrorKind.TaskExpired {
             resend_meeting_audio(mut s, id, part_no, attempt + 1u64, now_ms() + 800u64)
@@ -4229,7 +4231,7 @@ fn on_meeting_summary(mut s: AppState, pending: PendingReq, ok: bool, line: str)
                 let label = if !ok {
                     "Serveur de texte injoignable."
                 } else {
-                    match core.classify_http_failure(status.to_u16(), body, core.ServerKind.OpenAiCompatible) {
+                    match core.classify_http_failure(http_status(status), body, core.ServerKind.OpenAiCompatible) {
                         .KeyRefused => "Clé refusée par le serveur de texte."
                         .ModelUnknown => "Modèle de résumé inconnu."
                         .Unreachable => "Serveur de texte injoignable."
@@ -4436,7 +4438,9 @@ fn act_export_write(target: str, content: str) -> bool needs { std.sys.Fs } {
 fn write_export_file(target: str, content: str, last_fp: str) -> ExportOutcome needs { std.sys.Fs } {
     let existing: Option<str> = if act_exists(target) { .Some(read_text_file(target)) } else { .None }
     let fp_opt: Option<str> = if last_fp.is_empty() { .None } else { .Some(last_fp.clone()) }
-    let dec = core.decide_export(existing, fp_opt, content)
+    // Sans empreinte, la réunion n'a encore rien écrit ici : un contenu identique est à une autre.
+    let foreign = last_fp.is_empty() && existing is .Some(_)
+    let dec = if foreign { core.ExportDecision.WriteBeside { suffix: 2 } } else { core.decide_export(existing, fp_opt, content) }
     let new_fp = core.fingerprint(content)
     match dec {
         .Unchanged => ExportOutcome { path: target.clone(), fp: new_fp, conflict: false, ok: true },
@@ -4457,16 +4461,9 @@ fn write_export_file(target: str, content: str, last_fp: str) -> ExportOutcome n
         .WriteBeside { suffix: s0 } => {
             let n = s0
             let chosen = export_beside(target, n)
-            let found = false
-            let tries = 0u64
-            while !found && tries < 200u64 {
-                if !act_exists(chosen) {
-                    found = true
-                } else {
-                    n += 1u64
-                    chosen = export_beside(target, n)
-                    tries += 1u64
-                }
+            while act_exists(chosen) {
+                n += 1u64
+                chosen = export_beside(target, n)
             }
             if act_export_write(chosen, content) {
                 ExportOutcome { path: chosen, fp: new_fp, conflict: true, ok: true }
@@ -4510,36 +4507,34 @@ fn export_meeting(mut s: AppState, id: u64) -> bool needs { std.sys.Clock, std.s
 
     let keep_md = m.export_md.clone()
     let keep_vtt = m.export_vtt.clone()
-    let target_md = if !keep_md.is_empty() && act_base_name(keep_md).starts_with(base) {
-        keep_md.clone()
-    } else {
-        std.path.join(dir, "${base}.md")
-    }
-    let target_vtt = if !keep_vtt.is_empty() && act_base_name(keep_vtt).starts_with(base) {
-        keep_vtt.clone()
-    } else {
-        std.path.join(dir, "${base}.vtt")
-    }
+    let new_md = std.path.join(dir, "${base}.md")
+    let new_vtt = std.path.join(dir, "${base}.vtt")
+    let same_md = act_base_name(keep_md).starts_with(base) && act_dir_name(keep_md) == act_dir_name(new_md)
+    let same_vtt = act_base_name(keep_vtt).starts_with(base) && act_dir_name(keep_vtt) == act_dir_name(new_vtt)
+    let target_md = if same_md { keep_md.clone() } else { new_md }
+    let target_vtt = if same_vtt { keep_vtt.clone() } else { new_vtt }
     if !core.is_export_path_allowed(target_md) || !core.is_export_path_allowed(target_vtt) {
         drop_retry(mut s, "export", id, 0u64)
         return true
     }
-    let md_out = write_export_file(target_md, md_content, m.export_md_fp.clone())
-    let vtt_out = write_export_file(target_vtt, vtt_content, m.export_vtt_fp.clone())
+    let md_out = write_export_file(target_md, md_content, if same_md { m.export_md_fp.clone() } else { "" })
+    let vtt_out = write_export_file(target_vtt, vtt_content, if same_vtt { m.export_vtt_fp.clone() } else { "" })
+    // Un fichier réussi est retenu même si l'autre échoue, sinon le prochain essai en fait une copie.
+    let upd = Meeting { export_conflict: md_out.conflict || vtt_out.conflict, ..m }
+    if md_out.ok {
+        upd.export_md = md_out.path
+        upd.export_md_fp = md_out.fp
+    }
+    if vtt_out.ok {
+        upd.export_vtt = vtt_out.path
+        upd.export_vtt_fp = vtt_out.fp
+    }
+    let _ = update_meeting(s.db, upd)
+    reload_meetings(mut s)
     if !md_out.ok || !vtt_out.ok {
         add_retry(mut s, "export", id, 0u64, now_ms() + 3000u64, 0u64)
         return true
     }
-    let upd = Meeting {
-        export_md: md_out.path
-        export_vtt: vtt_out.path
-        export_md_fp: md_out.fp
-        export_vtt_fp: vtt_out.fp
-        export_conflict: md_out.conflict || vtt_out.conflict
-        ..m
-    }
-    let _ = update_meeting(s.db, upd)
-    reload_meetings(mut s)
     drop_retry(mut s, "export", id, 0u64)
     if s.screen is Screen.MeetingDetail && s.detail_id == id {
         reload_detail(mut s)
