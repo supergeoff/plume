@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Msi,
     [Parameter(Mandatory = $true)][string]$Stage
 )
+$Version = if ((Split-Path -Leaf $Msi) -match '^Plume-(\d+\.\d+\.\d+)') { $Matches[1] } else { throw "nom de MSI inattendu" }
 $ErrorActionPreference = "Stop"
 if ($env:CI -ne "true") { throw "à lancer seulement dans la CI : ce script désinstalle Plume" }
 
@@ -24,9 +25,28 @@ function Msiexec([string]$Verb, [string]$Target) {
         throw "ECHEC : msiexec $Verb a rendu $($p.ExitCode)"
     }
 }
+# Les trois emplacements lus par « Applications installées » de Windows.
+$uninstall = @(
+    "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+    "HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall")
 function Entries {
-    @(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
-        Where-Object { $_.PSObject.Properties["DisplayName"] -and $_.DisplayName -eq "Plume" })
+    foreach ($root in $uninstall) {
+        foreach ($key in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+            if ($key.GetValue("DisplayName") -eq "Plume") {
+                [pscustomobject]@{ Key = $key.Name; Version = $key.GetValue("DisplayVersion"); Hidden = $key.GetValue("SystemComponent") }
+            }
+        }
+    }
+}
+function CheckEntry([string]$Version, [string]$What) {
+    $found = @(Entries)
+    $found | Format-List | Out-String | Write-Host
+    if ($found.Count -ne 1) {
+        Get-ChildItem -LiteralPath $temp -Filter "msi-*.log" | Sort-Object LastWriteTime | Select-Object -Last 1 |
+            Get-Content | Select-String "ALLUSERS|MSIINSTALLPERUSER|ARP|RegisterProduct|Uninstall" | Out-String | Write-Host
+    }
+    Check ($found.Count -eq 1 -and $found[0].Version -eq $Version -and $found[0].Hidden -ne 1) $What
 }
 
 $next = Join-Path $temp "plume-suivante.msi"
@@ -46,7 +66,7 @@ $missing = @(Get-ChildItem $Stage -Recurse -File | Where-Object {
     -not (Test-Path -LiteralPath (Join-Path $app $_.FullName.Substring($Stage.Length).TrimStart("\"))) })
 Check ($missing.Count -eq 0) "tous les fichiers sont installés"
 Check (@($links | Where-Object { Test-Path $_ }).Count -eq 2) "raccourcis du menu Démarrer et du bureau"
-Check ((Entries).Count -eq 1) "Plume figure dans les applications installées"
+CheckEntry $Version "Plume figure dans les applications installées"
 
 if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null }
 Set-ItemProperty -Path $run -Name "Plume" -Value "essai"
@@ -59,14 +79,13 @@ Start-Sleep -Seconds 1
 Check (-not $busy.HasExited) "un composant de Plume tourne avant la mise à jour"
 Msiexec "/i" $next
 Check ($busy.HasExited) "la mise à jour ferme Plume"
-$found = Entries
-Check ($found.Count -eq 1 -and $found[0].DisplayVersion -eq "99.0.0") "la nouvelle version remplace l'ancienne"
+CheckEntry "99.0.0" "la nouvelle version remplace l'ancienne"
 Check ($null -ne (Get-ItemProperty $run -Name "Plume" -ErrorAction SilentlyContinue)) "le lancement au démarrage survit à la mise à jour"
 
 Msiexec "/x" $next
 Check (-not (Test-Path $app)) "le dossier de Plume est supprimé"
 Check (@($links | Where-Object { Test-Path $_ }).Count -eq 0) "les raccourcis sont supprimés"
-Check ((Entries).Count -eq 0) "Plume a quitté les applications installées"
+Check (@(Entries).Count -eq 0) "Plume a quitté les applications installées"
 Check ($null -eq (Get-ItemProperty $run -Name "Plume" -ErrorAction SilentlyContinue)) "le lancement au démarrage est retiré"
 Check (Test-Path $data) "les données sont conservées"
 Remove-Item -LiteralPath $data -Force
