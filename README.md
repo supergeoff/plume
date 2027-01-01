@@ -3,8 +3,8 @@
 Application de dictée et de réunions pour Mac et Windows. Plume enregistre votre voix ou une réunion, l'envoie à
 **votre propre serveur** de transcription, puis colle ou range le texte. Aucun compte ni abonnement n'est nécessaire.
 
-Il vous faut l'adresse et la clé de deux serveurs : un serveur de transcription dictee et un serveur de texte serveur de texte
-(reformulation et résumés).
+Il vous faut l'adresse et la clé de deux serveurs : un serveur de transcription dictee et un serveur de texte compatible
+OpenAI (reformulation et résumés).
 
 ## Installer
 

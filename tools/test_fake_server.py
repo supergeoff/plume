@@ -734,7 +734,7 @@ class FakeServerTests(BaseFakeTest):
         self.assertEqual(st["audio_requests"], [])
         self.assertEqual(st["text_requests"], [])
 
-    def test_11_texte_models_chat_labels(self):
+    def test_11_text_models_chat_labels(self):
         status, obj, _, _ = self.request("GET", "/v1/models", headers=self.auth(TEXT_KEY))
         self.assertEqual(status, 200)
         self.assertEqual(obj["object"], "list")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Faux serveur local pour Plume (serveur audio dictee + serveur texte serveur de texte).
+"""Faux serveur local pour Plume (serveur audio dictee + serveur texte compatible OpenAI).
 
 Python 3 stdlib uniquement. Aucune vraie clé : deux clés factices configurables par
 FAKE_AUDIO_KEY et FAKE_TEXT_KEY. L'en-tête Authorization et les clés ne sont jamais

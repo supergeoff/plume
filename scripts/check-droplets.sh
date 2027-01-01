@@ -22,6 +22,7 @@ shasum -a 256 -c design/stack-ui/manifest.sha256 >/dev/null ||
 
 # Comparaison avec le commit amont (téléchargement vérifié). Si le réseau est absent,
 # on se rabat sur une copie locale du dépôt stack-ui si elle est exactement au bon commit.
+LOCAL_UI=${STACK_UI_DIR:-$ROOT/../stack-ui}
 UPSTREAM_URL=${STACK_UI_RAW:-https://raw.githubusercontent.com/supergeoff/stack-ui}
 REMOTE_OK=0
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/plume-droplets.XXXXXX")
@@ -33,12 +34,12 @@ if curl -fsSL --max-time 20 "$UPSTREAM_URL/$COMMIT/tokens.json" -o "$TMP/tokens.
     cmp -s "$TMP/fonts.ttf" design/stack-ui/fonts/Figtree-Variable.ttf ||
         fail "Figtree-Variable.ttf diffère du commit $COMMIT de stack-ui"
     REMOTE_OK=1
-elif [ -d "~/projets/stack-ui/.git" ]; then
-    LOCAL_HEAD=$(git -C "~/projets/stack-ui" rev-parse HEAD 2>/dev/null || true)
+elif [ -d "$LOCAL_UI/.git" ]; then
+    LOCAL_HEAD=$(git -C "$LOCAL_UI" rev-parse HEAD 2>/dev/null || true)
     if [ "$LOCAL_HEAD" = "$COMMIT" ]; then
-        cmp -s "~/projets/stack-ui/tokens.json" design/stack-ui/tokens.json ||
+        cmp -s "$LOCAL_UI/tokens.json" design/stack-ui/tokens.json ||
             fail "tokens.json diffère de la copie locale stack-ui"
-        cmp -s "~/projets/stack-ui/fonts/Figtree-Variable.ttf" design/stack-ui/fonts/Figtree-Variable.ttf ||
+        cmp -s "$LOCAL_UI/fonts/Figtree-Variable.ttf" design/stack-ui/fonts/Figtree-Variable.ttf ||
             fail "Figtree-Variable.ttf diffère de la copie locale stack-ui"
     else
         echo "avertissement : stack-ui amont injoignable et copie locale pas au commit $COMMIT" >&2
