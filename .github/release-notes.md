@@ -1,10 +1,10 @@
 Un seul fichier par système : le `.dmg` pour Mac, le `.msi` pour Windows.
 
-## Nouveautés de la 4.0.5
+## Nouveautés de la 4.0.6
 
-- **Sons** : le début et la fin d'un enregistrement sont signalés par un léger trait de crayon, identique sur Mac et Windows. Ils s'activent dans les réglages, « Sons de début et de fin ».
-- **Reformulation** : la consigne par défaut ne contient plus de français. Le texte reste dans la langue dictée.
-- **Résumé des réunions** : il est rédigé dans la langue de l'enregistrement.
+- **Clavier** : les choix des réglages montrent l'anneau de focus quand on les parcourt au clavier.
+- **Lecteur d'écran** : le nom de chaque interrupteur et de chaque choix est annoncé, et les titres de groupe sont reconnus comme des titres.
+- **Apparence** : les grands titres sont un peu plus serrés. Les couleurs ne changent pas.
 
 ## Plume pour Windows
 
