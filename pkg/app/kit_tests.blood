@@ -1,0 +1,22 @@
+namespace app
+
+/// `native/plume_tokens.h` ne peut pas lire le paquet : une nouvelle version de Stack UI doit y être reportée.
+test "la pastille native a les couleurs du thème sombre de Stack UI" {
+    provide { std.sys.Host } {
+        let header = std.text.from_utf8_lossy(std.sys.Fs.read("native/plume_tokens.h")?)
+        let p = stack_ui.DARK
+        assert header.contains("PLUME_PILL_BG ${hex(p.desktop_pane)}")
+        assert header.contains("PLUME_PILL_BORDER ${hex(p.desktop_outline)}")
+        assert header.contains("PLUME_PILL_CONTENT ${hex(p.foreground)}")
+    }
+}
+
+fn hex(argb: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = "0x"
+    for i in 0..6u32 {
+        let at = ((argb >> (20u32 - i * 4u32)) & 15u32).to_u64()
+        out.push(digits[at..at + 1u64])
+    }
+    out
+}

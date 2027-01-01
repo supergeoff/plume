@@ -1,4 +1,4 @@
-/* Généré par tools/gen_tokens.py depuis design/stack-ui/tokens.json. Ne pas modifier à la main. */
+/* Couleurs de la pastille, prises dans le thème sombre de Stack UI. Un test de pkg/app les compare au paquet stack_ui. */
 #ifndef PLUME_TOKENS_H
 #define PLUME_TOKENS_H
 #define PLUME_PILL_BG 0x151515u

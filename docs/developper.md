@@ -11,7 +11,7 @@
 - Helper natif Windows : `./scripts/build-native-win.ps1` (`native/win/*.c` vers `build\plume-native.exe`).
 - Réponses du vrai helper : `python3 tools/check_helper.py <helper>` (Mac et Windows, lancé par la CI). Toute commande ou tout champ ajouté au protocole s'y ajoute : les tests Blood lisent des réponses écrites à la main et ne voient pas un écart du helper.
 - Faux serveur : `./scripts/run-fake-server.sh [port]` (dictee + serveur de texte factices).
-- Générer les constantes de style : `python3 tools/gen_tokens.py` (lit `design/stack-ui/tokens.json`).
+- Changer de version de Stack UI : modifier le `tag` de `stack_ui` dans `pkg/app/package.blood`, puis lancer `blood pkg update stack_ui`. Si un test signale la pastille, reporter les couleurs dans `native/plume_tokens.h`.
 - Générer les sons embarqués : `python3 tools/gen_sounds.py` (lit `design/sounds/*.wav`).
 
 ## Architecture
@@ -23,5 +23,6 @@
 - `native/plume-native.m` : accès système macOS en Objective-C, lancé par l'application et piloté par lignes JSON sur stdin/stdout. Aucune règle métier.
 - `native/win/*.c` : helper Windows en C (WinHTTP, Gestionnaire d'identifiants, WASAPI, clavier/presse-papiers, Media Foundation), même protocole JSON lines. Aucune règle métier.
 - `packaging/windows/plume.wxs` : installateur Windows (WiX 5.0.2).
-- `design/stack-ui` : copie de `tokens.json` et de la police Figtree au commit noté dans `VERSION`.
+- `pkg/app/kit.blood` : composants propres à Plume. Les couleurs, les mesures et les composants communs viennent du paquet `stack_ui`.
+- `design/stack-ui` : copie de la police Figtree de la version épinglée de Stack UI, source des trois graisses de `design/plume-fonts`.
 - L'audio vit dans `~/Library/Application Support/Plume/audio/` sous macOS et `%APPDATA%\Plume\audio\` sous Windows ; la base SQLite et les journaux sont à côté. Le dossier d'export ne reçoit que du texte.

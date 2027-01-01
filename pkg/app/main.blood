@@ -47,10 +47,10 @@ fn register_font(
 }
 
 fn register_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, Native } {
-    register_font(mut r, tokens.FACE_REGULAR, "Figtree-Regular.ttf")
-    register_font(mut r, tokens.FACE_MEDIUM, "Figtree-Medium.ttf")
-    register_font(mut r, tokens.FACE_SEMIBOLD, "Figtree-SemiBold.ttf")
-    register_font(mut r, tokens.FACE_BOLD, "Figtree-SemiBold.ttf")
+    register_font(mut r, FACES.regular, "Figtree-Regular.ttf")
+    register_font(mut r, FACES.medium, "Figtree-Medium.ttf")
+    register_font(mut r, FACES.semibold, "Figtree-SemiBold.ttf")
+    register_font(mut r, FACES.bold, "Figtree-SemiBold.ttf")
 }
 
 fn shell_plume(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -70,11 +70,8 @@ fn shell_plume(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 pub fn apply_native_chrome(dark: bool) needs { Native } {
-    if dark {
-        native_set_chrome(tokens.dark_chrome_packed(), tokens.dark_outline_packed(), true)
-    } else {
-        native_set_chrome(tokens.light_chrome_packed(), tokens.light_outline_packed(), false)
-    }
+    let p = stack_ui.palette(dark)
+    native_set_chrome(p.desktop_chrome & 0xFFFFFFu32, p.desktop_outline & 0xFFFFFFu32, dark)
 }
 
 pub fn main() -> u8 {

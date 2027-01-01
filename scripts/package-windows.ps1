@@ -71,7 +71,6 @@ if (Test-Path -LiteralPath $stage) {
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stage "resources\fonts") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stage "resources\icones") -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $stage "resources\stack-ui") -Force | Out-Null
 
 Copy-Item -LiteralPath $appExe -Destination (Join-Path $stage "Plume.exe") -Force
 Copy-Item -LiteralPath $nativeExe -Destination (Join-Path $stage "plume-native.exe") -Force
@@ -80,10 +79,6 @@ foreach ($font in @("Figtree-Regular.ttf", "Figtree-Medium.ttf", "Figtree-SemiBo
     Copy-Item -LiteralPath (Join-Path $Root "design\plume-fonts\$font") `
         -Destination (Join-Path $stage "resources\fonts\$font") -Force
 }
-Copy-Item -LiteralPath (Join-Path $Root "design\stack-ui\tokens.json") `
-    -Destination (Join-Path $stage "resources\stack-ui\tokens.json") -Force
-Copy-Item -LiteralPath (Join-Path $Root "VERSION") `
-    -Destination (Join-Path $stage "resources\stack-ui\VERSION") -Force
 Copy-Item -LiteralPath (Join-Path $Root "assets\essai-deux-voix.flac") `
     -Destination (Join-Path $stage "resources\essai-deux-voix.flac") -Force
 foreach ($icon in @("plume-clair.ico", "plume-sombre.ico", "plume-barre-des-menus.svg")) {
