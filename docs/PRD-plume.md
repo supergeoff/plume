@@ -237,11 +237,11 @@ Un réglage « Type de serveur » vaut « dictee » ou « Compatible OpenAI ». 
 
 ### Design system
 
-L'interface suit **Stack UI** (dépôt `supergeoff/stack-ui`). Ce design system est livré en CSS, alors que l'application dessine des fenêtres natives. Le lien se fait donc par les jetons :
+L'interface suit **Stack UI** (dépôt `supergeoff/stack-ui`). Le dépôt fournit un paquet Blood, `stack_ui`, que l'application importe :
 
-- `tokens.json` et la police Figtree sont copiés depuis un commit précis du dépôt, dont le numéro est noté dans un fichier `VERSION`.
-- Un programme du dépôt transforme `tokens.json` en constantes Blood. Les couleurs et les tailles propres à la fenêtre de Plume sont dans `design/plume-ui.json` et passent par le même programme. Aucune couleur, taille ou espacement n'est écrit à la main ailleurs.
-- Les composants utiles sont reproduits avec leurs noms d'origine : `Button`, `Field`, `SecretInput`, `Switch`, `Segmented`, `ListGroup`, `ListRow`, `Notice`, `Progress`, `Modal`, `EmptyState` et `Nav`.
+- La version du paquet est épinglée dans `pkg/app/package.blood`, et la police Figtree est copiée depuis cette même version.
+- Les couleurs, les styles de texte et les mesures viennent de la densité de bureau du paquet. Aucune couleur n'est écrite à la main dans l'application.
+- `Button`, `Switch`, `Segmented`, `Status`, `Notice` et `ListRow` viennent du paquet. `Field`, `SecretInput`, `Progress`, `Modal`, `EmptyState` et `Nav` sont reproduits dans l'application avec leurs noms d'origine.
 - Un composant qui manque s'ajoute d'abord à Stack UI, sauf s'il n'a de sens que dans une fenêtre native. La liste de choix, le champ avec suggestions et l'état à point coloré sont dans ce cas.
 - Les thèmes clair et sombre suivent le réglage du système, sans sélecteur.
 
@@ -373,7 +373,7 @@ Chaque palier livre une application utilisable ou une réponse nette. Le Mac vie
 9. Changer le modèle de résumé dans les réglages s'applique au résumé suivant, sans redémarrage.
 10. Une recherche de `dk_` et de `sk-` dans les fichiers et les journaux de l'application ne trouve aucune clé. La base SQLite locale, où Plume range les clés, est la seule exception.
 11. « Transcrire de nouveau » lance un vrai nouveau calcul sur dictee.
-12. La copie de Stack UI est identique à celle du commit noté dans `VERSION`.
+12. La police Figtree est identique à celle de la version épinglée de Stack UI.
 
 ## 10. Décisions laissées à la réalisation
 

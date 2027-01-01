@@ -18,7 +18,7 @@ Version de Blood épinglée : `0.0.28` (`workspace.blood`). Une branche par pali
 | 9 | Changer le modèle de résumé s'applique au résumé suivant, sans redémarrage | Passage à `modele-b` puis « Refaire » : requête au nouveau modèle et résumé enregistré avec `summary_model=modele-b`, sans relancer Plume ; consigne personnalisée envoyée puis « Retour à la consigne par défaut » | prouvé |
 | 10 | Aucune clé `dk_`/`sk-` dans les fichiers, la base et les journaux | `scripts/find-secrets.sh` exécuté par `verify.sh` sur le dépôt et un dossier de données ; clés saisies uniquement dans l'interface, stockées dans le trousseau (comptes `audio_key`/`text_key`) et gardées en mémoire | prouvé |
 | 11 | « Transcrire de nouveau » lance un vrai nouveau calcul sur dictee | Nonce dans les métadonnées FLAC (octets PCM inchangés) ; dictée transcrite de nouveau : nonce différent, `compute_count` du faux serveur incrémenté, texte portant la nouvelle référence | prouvé |
-| 12 | La copie de Stack UI est identique au commit noté dans `VERSION` | `design/stack-ui/manifest.sha256` + comparaison avec le commit noté dans `VERSION` (téléchargement vérifié dans `verify.sh`) | prouvé |
+| 12 | La police Figtree est identique à celle de la version épinglée de Stack UI | Comparaison avec le fichier de cette version, téléchargé par `check-droplets.sh` | prouvé |
 
 ## Paliers
 
@@ -37,7 +37,7 @@ Version de Blood épinglée : `0.0.28` (`workspace.blood`). Une branche par pali
 ### Palier 2 : dictée
 
 - [x] Cœur : dictée, nettoyage, historique, recherche, conservation (7/30/90 jours ou sans limite), export `.md`/`.vtt`.
-- [x] Constantes générées depuis `tokens.json` (`tools/gen_tokens.py`), aucune couleur à la main (`check-droplets.sh`).
+- [x] Couleurs, mesures et composants communs pris dans le paquet `stack_ui`, aucune couleur à la main (`check-droplets.sh`).
 - [x] Fenêtre fixe 1040 × 660 points, fil d'Ariane, réglages sans défilement.
 - [x] Écrans : Dictées, Réglages, Serveur audio, Serveur de texte, Dictée, Réunions, Export et données, Application, Autorisations.
 - [x] Captures clair et sombre comparées aux maquettes (écarts de mise en page mineurs notés dans le rapport).

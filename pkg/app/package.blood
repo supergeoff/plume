@@ -8,6 +8,13 @@ Package {
         Dep { name: "ui.tokens", source: .Blood, caps: [] }
         Dep { name: "ui", source: .Blood, caps: [], allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, caps: [], allow_ffi: true }
+        Dep {
+            name: "stack_ui"
+            source: .Git { url: "https://github.com/supergeoff/stack-ui", tag: "v1.0.1", path: "blood/stack_ui" }
+            caps: []
+            allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio, .Random] }
     ]
     ffi: .Some { value: Ffi {

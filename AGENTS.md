@@ -13,7 +13,7 @@ Ce fichier ne garde que ce que la lecture du dépôt ne montre pas.
 ## Pièges de Blood 0.0.28
 
 - N'utilise pas le paquet `objc` : il est refusé en dépendance externe. Passe par le helper natif.
-- N'utilise pas les composants de `ui.kit` : ils ignorent les jetons de Stack UI. Passe par `pkg/app/kit.blood`.
+- N'utilise pas les composants de `ui.kit` : ils ignorent les jetons de Stack UI. Passe par le paquet `stack_ui`, puis par `pkg/app/kit.blood` pour ce qui est propre à Plume.
 - N'attends pas d'une fenêtre `ui.app.run` qu'elle change de taille : la pastille et la notification sont des fenêtres du helper.
 - Ne lis pas la sortie d'un enfant de `std.sys.spawn_io` comme un pipe bloquant : utilise `read_stdout_within`.
 - N'écris ni `/* */` ni `;`, et ne nomme rien `region`, `recur` ou `test`.
