@@ -25,13 +25,18 @@ jobs:
     env:
       APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.5-dev' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Installer Blood 0.0.28
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          "$HOME/.blood/toolchains/v0.0.28/blood" --version
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          dir="$HOME/.blood/toolchains/v0.0.28"
+          curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-macos-arm64.tar.gz"
+          echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  $archive" | shasum -a 256 -c -
+          mkdir -p "$dir"
+          tar -xzf "$archive" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/blood" --version
 
       - name: Construire l'application (signature ad hoc)
         env:
@@ -55,7 +60,7 @@ jobs:
         run: ./scripts/package-release.sh "${APP_VERSION#v}" release
 
       - name: Téléverser l'artefact de build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Plume-${{ env.APP_VERSION }}-macos-arm64
           path: release/
@@ -70,7 +75,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Installer Blood 0.0.28
         shell: pwsh
@@ -78,6 +83,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $zip = Join-Path $env:RUNNER_TEMP "blood-0.0.28-windows-x86_64.zip"
           Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash -ne "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b") { throw "empreinte SHA-256 inattendue pour $zip" }
           $dir = Join-Path $env:RUNNER_TEMP "blood-0.0.28"
           Expand-Archive -Path $zip -DestinationPath $dir -Force
           $exe = Get-ChildItem -Path $dir -Recurse -Filter "blood.exe" | Select-Object -First 1
@@ -88,7 +94,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "blood --version a échoué" }
 
       - name: Configurer MSVC, clang et le SDK Windows
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
       - name: Vérifier clang et lld-link
         shell: pwsh
@@ -142,7 +148,7 @@ jobs:
         run: ./scripts/check-msi.ps1 -Msi (Get-Item release/*.msi).FullName -Stage (Resolve-Path build/windows-stage).Path
 
       - name: Téléverser l'artefact de build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Plume-${{ env.APP_VERSION }}-windows-x64
           path: release/
@@ -155,10 +161,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Télécharger les artefacts macOS et Windows
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
           pattern: Plume-${{ github.ref_name }}-*
