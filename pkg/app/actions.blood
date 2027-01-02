@@ -3626,12 +3626,8 @@ fn halt_meeting_no_parts(mut s: AppState, id: u64, label: str) needs { std.sys.C
     halt_meeting(mut s, id, label)
 }
 
-fn prepare_meeting_parts(mut s: AppState, m: Meeting, now: u64) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
-    prepare_meeting_parts_within(mut s, m, now, core.PART_MAX_SECONDS, core.PART_MAX_MB)
-}
-
 /// Les limites sont des paramètres pour que les tests découpent sans produire des heures d'audio.
-fn prepare_meeting_parts_within(mut s: AppState, m: Meeting, now: u64, limit_s: u64, max_b: u64) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
+fn prepare_meeting_parts(mut s: AppState, m: Meeting, now: u64, limit_s: u64, max_b: u64) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
     let mic = act_read_bytes(session_file(m.audio_dir, "mic.pcm"))
     let sys = act_read_bytes(session_file(m.audio_dir, "system.pcm"))
     let mixed = if m.has_system && sys.len() > 0u64 {
@@ -3766,7 +3762,7 @@ fn resume_meeting(mut s: AppState, id: u64, now: u64) -> bool needs { Native, st
     }
     let parts = list_parts(s.db, id)
     if parts.len() == 0u64 {
-        if !prepare_meeting_parts(mut s, m, now) {
+        if !prepare_meeting_parts(mut s, m, now, core.PART_MAX_SECONDS, core.PART_MAX_MB) {
             drop_retry(mut s, "meeting_resume", id, 0u64)
             return true
         }

@@ -270,7 +270,7 @@ test "decoupage 6.2 : les parties d'une vraie reunion couvrent tout l'audio" {
             }
             let m = get_meeting(s.db, 1u64) ?? Meeting {}
             let _ = act_write_bytes(session_file(m.audio_dir, "mic.pcm"), son.view_of())
-            let prete = prepare_meeting_parts_within(mut s, Meeting { has_system: false, ..m.clone() }, now_ms(), max_s, max_mo)
+            let prete = prepare_meeting_parts(mut s, Meeting { has_system: false, ..m.clone() }, now_ms(), max_s, max_mo)
             t.show("entrée", "${total} échantillons, ${max_s} s, ${max_mo} Mo, prête ${prete}")
             let apres = get_meeting(s.db, 1u64) ?? Meeting {}
             // Une partie que même deux moitiés ne font pas tenir arrête la réunion avec une cause.

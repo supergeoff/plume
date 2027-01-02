@@ -2570,7 +2570,7 @@ test "actions parties bornees par la taille maximale et plages contigues" {
         let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
         let _ = update_meeting(s.db, placed)
         assert set_part_range(s.db, mid, 9u64, 0u64, 10u64)
-        assert prepare_meeting_parts_within(mut s, placed, 1000u64, 7200u64, 1u64)
+        assert prepare_meeting_parts(mut s, placed, 1000u64, 7200u64, 1u64)
         let mp = get_meeting(s.db, mid) ?? Meeting {}
         assert mp.audio_dir == mdir
         assert mp.parts_count == 3u64
@@ -2796,7 +2796,7 @@ test "actions parties recoupees sous la limite avec pcm non compressible" {
         let m0 = get_meeting(s.db, mid) ?? Meeting {}
         let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
         let _ = update_meeting(s.db, placed)
-        assert prepare_meeting_parts_within(mut s, placed, 1000u64, 7200u64, 1u64)
+        assert prepare_meeting_parts(mut s, placed, 1000u64, 7200u64, 1u64)
         let mp = get_meeting(s.db, mid) ?? Meeting {}
         assert mp.parts_count == 2u64
         let parts = list_parts(s.db, mid)
@@ -2839,7 +2839,7 @@ test "actions partie trop volumineuse apres recoupe arrete la reunion" {
         let _ = update_meeting(s.db, placed)
         reload_meetings(mut s)
         add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
-        assert !prepare_meeting_parts_within(mut s, placed, 1000u64, 7200u64, 1u64)
+        assert !prepare_meeting_parts(mut s, placed, 1000u64, 7200u64, 1u64)
         let mp = get_meeting(s.db, mid) ?? Meeting {}
         assert mp.parts_count == 0u64
         assert mp.halted == "Partie audio trop volumineuse pour la limite de 1 Mo."
@@ -2901,7 +2901,7 @@ test "actions parties echouent si la base refuse les parties" {
         let bad_db = std.path.join(td.path(), "base-dossier")
         assert act_ensure_dir(bad_db)
         s.db = bad_db
-        assert !prepare_meeting_parts_within(mut s, placed, 1000u64, 7200u64, 1u64)
+        assert !prepare_meeting_parts(mut s, placed, 1000u64, 7200u64, 1u64)
     }
 }
 
