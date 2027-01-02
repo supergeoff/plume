@@ -1,9 +1,8 @@
 Un seul fichier par système : le `.dmg` pour Mac, le `.msi` pour Windows.
 
-## Nouveautés de la 4.0.7
+## Nouveautés de la 4.0.8
 
-- **Mac** : Plume se connecte aux serveurs pendant que vous parlez. Le texte arrive un peu plus vite après la dictée.
-- **Mac et Windows** : pendant une dictée, Plume relève les réponses des serveurs plus souvent.
+- **Windows** : Plume se connecte aux serveurs pendant que vous parlez, comme sur Mac depuis la 4.0.7. Le texte arrive un peu plus vite après la dictée.
 
 ## Plume pour Windows
 

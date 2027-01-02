@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import queue
+import socket
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,58 @@ def pill_is_full():
     return "" if got == ["151515"] * 3 else "couleurs " + " ".join(got)
 
 
+def check_warm(h, drop):
+    """La requête réutilise la connexion ouverte d'avance, et survit si le serveur l'a fermée (drop)."""
+    seen = []
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def serve(conn, n):
+        try:
+            answer(conn, n)
+        except OSError:
+            pass  # le helper a coupé sa connexion
+
+    def answer(conn, n):
+        with conn, conn.makefile("rb") as f:
+            while True:
+                line = f.readline()
+                if not line:
+                    return
+                size = 0
+                while True:
+                    head = f.readline().strip().lower()
+                    if not head:
+                        break
+                    if head.startswith(b"content-length:"):
+                        size = int(head.split(b":")[1])
+                body = f.read(size)
+                seen.append((n, line.split()[0].decode(), body))
+                if drop and n == 1 and size:
+                    return
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    def accept():
+        n = 0
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            n += 1
+            threading.Thread(target=serve, args=(conn, n), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    url = "http://127.0.0.1:%d/v1" % srv.getsockname()[1]
+    name = "connexion ouverte d'avance" + (", fermée par le serveur" if drop else "")
+    check(name, h.ask("http.warm", urls=[url]), True)
+    time.sleep(1)
+    r = h.ask("http.request", method="POST", url=url, headers={}, body_base64=base64.b64encode(b"abc").decode("ascii"), timeout_s=5)
+    check(name + ", requête", r, True, status=200)
+    want = [(1, "HEAD", b""), (1, "POST", b"abc")] + ([(2, "POST", b"abc")] if drop else [])
+    check(name + ", trajet" + ("" if seen == want else " %r" % seen), {"ok": seen == want}, True)
+    srv.close()
+
+
 def main():
     h = Helper(os.path.abspath(sys.argv[1]))
     check("ping", h.ask("ping"), True, version=str)
@@ -142,9 +195,7 @@ def main():
                 break
             threading.Event().wait(0.25)
         check("liste des modèles", r, True, status=200, body=str)
-        if sys.platform == "darwin":
-            check("connexions ouvertes d'avance", h.ask("http.warm", urls=[url]), True)
-            check("connexions, urls absent", h.ask("http.warm"), False, error="bad_request")
+        check("connexions, urls absent", h.ask("http.warm"), False, error="bad_request")
         body = {"model": "plume-clean", "messages": [{"role": "system", "content": "Nettoie."}, {"role": "user", "content": "euh déjà"}]}
         b64 = base64.b64encode(json.dumps(body).encode("utf-8")).decode("ascii")
         r = h.ask("http.request", method="POST", url=url + "/chat/completions", headers=head, body_base64=b64, timeout_s=10)
@@ -157,6 +208,9 @@ def main():
         srv.kill()
         srv.wait()
     check("serveur injoignable", h.ask("http.request", method="GET", url="http://127.0.0.1:%d/v1/models" % port, headers={}, timeout_s=5), False, error=str)
+
+    check_warm(h, False)
+    check_warm(h, True)
 
     h.p.stdin.close()
     try:

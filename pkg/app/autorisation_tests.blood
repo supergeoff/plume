@@ -173,7 +173,6 @@ test "helper arrete : une transcription demandee part a son retour" {
 }
 
 test "dictee : les connexions s'ouvrent des le debut, sans cle" {
-    if is_windows() { return }
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-connexions")?
         defer td.close_quiet()

@@ -72,7 +72,7 @@ Réponse positive : `{"id":12,"ok":true,...}`. Réponse négative : `{"id":12,"o
 | `keychain.get` | `service`, `account` | `value` (chaîne ou `null`) |
 | `keychain.delete` | `service`, `account` | `{}` (idempotent) |
 | `http.request` | `method`, `url`, `headers`, `body_base64` ou `multipart`, `timeout_s` | `status`, `headers`, `body` ; `body_base64` en plus si le corps n'est pas de l'UTF-8 valide |
-| `http.warm` (macOS) | `urls` | `{}` sans attendre les serveurs ; ouvre d'avance une connexion par serveur |
+| `http.warm` | `urls` | `{}` sans attendre les serveurs ; ouvre d'avance une connexion par serveur |
 | `audio.inputs` | | `devices`: `[{uid, name, is_default}]` (périphériques ayant une entrée) |
 | `record.start` | `session_dir`, `mic_enabled`, `system_enabled`, `mic_uid`, `session_id` (facultatif ; généré en `s<UUID>` si absent) | `session_id` ; crée `mic.pcm`, `system.pcm` (PCM s16le mono 16 kHz, vides si la piste est désactivée) et `session.json`, puis démarre les pistes ; doublon actif : erreur `session_exists` ; fichiers, tampons ou manifeste impossibles à écrire : erreur `io` |
 | `record.stop` | `session_id` (facultatif ; vide ou absent : toutes les sessions actives) | `session_id`, `elapsed_ms`, `duration_ms` (égaux), `mic_bytes`, `system_bytes`, `interrupted`, `reason`, et `already_stopped:true` au rappel ; pour une session inconnue, champs à zéro avec `session_id` égal à celui demandé ; sans session active, champs à zéro avec `session_id:""` et `already_stopped:true` ; idempotent ; erreur `io` si une session a échoué en écriture |

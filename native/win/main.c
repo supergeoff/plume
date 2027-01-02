@@ -10,6 +10,7 @@
 
 // Handlers des autres modules.
 void http_handle_request(const JVal *req);
+void http_warm_handle(const JVal *req);
 void keychain_handle(const JVal *req, const char *cmd);
 void audio_inputs_handle(const JVal *req);
 void audio_record_start_handle(const JVal *req);
@@ -348,6 +349,11 @@ static bool dispatch_command(JVal *req) {
         } else {
             respond_error(req, "io", "Fil de collage indisponible");
         }
+        return false;
+    }
+    // Traité dans l'ordre des lignes : la requête suivante doit trouver la session ouverte d'avance.
+    if (strcmp(cmd, "http.warm") == 0) {
+        http_warm_handle(req);
         return false;
     }
     if (strcmp(cmd, "http.request") == 0) {
