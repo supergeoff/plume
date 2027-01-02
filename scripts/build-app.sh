@@ -9,7 +9,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-export PATH="$HOME/.blood/toolchains/v0.0.28:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 export BLOOD_TOOLCHAIN_AUTO=1
 
 VERSION=${PLUME_APP_VERSION:-4.0.9}

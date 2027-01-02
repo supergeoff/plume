@@ -10,7 +10,7 @@ Ce fichier ne garde que ce que la lecture du dépôt ne montre pas.
 - Ne change pas le PRD pour l'aligner sur le code : pour les fonctions, c'est le PRD qui fait foi.
 - Ne lance pas `scripts/check-msi.ps1` hors de la CI : il installe et désinstalle Plume.
 
-## Pièges de Blood 0.0.28
+## Pièges de Blood 0.0.30
 
 - N'utilise pas le paquet `objc` : il est refusé en dépendance externe. Passe par le helper natif.
 - N'utilise pas les composants de `ui.kit` : ils ignorent les jetons de Stack UI. Passe par le paquet `stack_ui`, puis par `pkg/app/kit.blood` pour ce qui est propre à Plume.

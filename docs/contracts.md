@@ -6,7 +6,7 @@ conventions entre modules pour permettre de les écrire en parallèle.
 ## Commandes
 
 ```sh
-export PATH="$HOME/.blood/toolchains/v0.0.28:$PATH"
+export PATH="$HOME/.blood/toolchains/v0.0.30:$PATH"
 export BLOOD_TOOLCHAIN_AUTO=1
 blood check --all-errors && blood lint && blood test
 ```

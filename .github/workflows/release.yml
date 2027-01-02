@@ -28,12 +28,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Installer Blood 0.0.28
+      - name: Installer Blood 0.0.30
         run: |
           archive="$RUNNER_TEMP/blood.tar.gz"
-          dir="$HOME/.blood/toolchains/v0.0.28"
-          curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-macos-arm64.tar.gz"
-          echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  $archive" | shasum -a 256 -c -
+          dir="$HOME/.blood/toolchains/v0.0.30"
+          curl -fsSL -o "$archive" "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-macos-arm64.tar.gz"
+          echo "302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed  $archive" | shasum -a 256 -c -
           mkdir -p "$dir"
           tar -xzf "$archive" -C "$dir"
           echo "$dir" >> "$GITHUB_PATH"
@@ -79,14 +79,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Installer Blood 0.0.28
+      - name: Installer Blood 0.0.30
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $zip = Join-Path $env:RUNNER_TEMP "blood-0.0.28-windows-x86_64.zip"
-          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip" -OutFile $zip
-          if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash -ne "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b") { throw "empreinte SHA-256 inattendue pour $zip" }
-          $dir = Join-Path $env:RUNNER_TEMP "blood-0.0.28"
+          $zip = Join-Path $env:RUNNER_TEMP "blood-0.0.30-windows-x86_64.zip"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip" -OutFile $zip
+          if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash -ne "cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec") { throw "empreinte SHA-256 inattendue pour $zip" }
+          $dir = Join-Path $env:RUNNER_TEMP "blood-0.0.30"
           Expand-Archive -Path $zip -DestinationPath $dir -Force
           $exe = Get-ChildItem -Path $dir -Recurse -Filter "blood.exe" | Select-Object -First 1
           if ($null -eq $exe) { throw "blood.exe introuvable dans l'archive" }
