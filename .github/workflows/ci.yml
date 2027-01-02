@@ -21,7 +21,8 @@ permissions:
 jobs:
   macos:
     if: ${{ !inputs.essai_windows }}
-    runs-on: macos-15
+    runs-on: macos-latest
+    timeout-minutes: 45
     env:
       APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.9-dev' }}
     steps:
@@ -69,6 +70,7 @@ jobs:
   windows:
     if: ${{ !inputs.essai_mac }}
     runs-on: windows-latest
+    timeout-minutes: 45
     env:
       APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.9-dev' }}
     defaults:
@@ -158,6 +160,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [macos, windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
