@@ -2554,6 +2554,24 @@ pub fn update_prevent_sleep(mut s: AppState) {
 
 // --- Dictée ---
 
+/// Ouvre les connexions pendant que l'utilisateur parle : la transcription et la reformulation n'attendent plus.
+priv fn warm_servers(mut s: AppState) {
+    // shortcut: macOS seulement, à étendre quand le helper Windows gardera sa session WinHTTP.
+    if is_windows() { return }
+    let urls: Vec<str> = []
+    if core.validate_server_url(s.settings.audio_url.trim()) is .Ok(url) { urls.push(url) }
+    if s.settings.cleanup_enabled && !s.settings.clean_model.trim().is_empty() {
+        if core.validate_server_url(s.settings.text_url.trim()) is .Ok(url) { urls.push(url) }
+    }
+    let rid = act_req(mut s, "http_warm", 0u64, "")
+    let _ = helper_send(s.helper, req_http_warm(rid, urls.view_of()))
+}
+
+/// Pause entre deux lectures du helper : courte pendant une dictée, où chaque lecture retarde le collage.
+pub fn tick_ms(dict_phase: u64) -> i64 {
+    if dict_phase == 1u64 || dict_phase == 2u64 { 20i64 } else { 80i64 }
+}
+
 fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, Native } {
     if s.dict_phase == 1u64 || s.dict_phase == 2u64 || helper_missing(mut s) {
         return
@@ -2595,6 +2613,7 @@ fn start_dictation(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, Native } 
     s.dict_pill_text = "Écoute…"
     let rid = act_req(mut s, "dict_start", id, s.dict_session.clone())
     let _ = helper_send(s.helper, req_record_start_session(rid, s.dict_session, dir, true, false, s.settings.mic_uid))
+    warm_servers(mut s)
     reload_dictations(mut s)
 }
 

@@ -66,7 +66,7 @@ fn shell_plume(s: AppState, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.on_close(Msg.Close)
     sh.on_change { w => Msg.Change { focused: w.focused } }
     sh.on_quit(Msg.Quit)
-    sh.every("tick", std.time.millis(80i64), Msg.Tick)
+    sh.every("tick", std.time.millis(tick_ms(s.dict_phase)), Msg.Tick)
 }
 
 pub fn apply_native_chrome(dark: bool) needs { Native } {

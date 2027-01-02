@@ -171,3 +171,34 @@ test "helper arrete : une transcription demandee part a son retour" {
         assert has_retry(s, "dict_send", id, 0u64) && s.status_line.contains("redémarre")
     }
 }
+
+test "dictee : les connexions s'ouvrent des le debut, sans cle" {
+    if is_windows() { return }
+    provide { std.sys.Host, Native } {
+        let td = std.test.TempDir.with_prefix("plume-connexions")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        s.settings.audio_url = "http://127.0.0.1:9/v1"
+        s.settings.text_url = "http://127.0.0.1:8/v1"
+        s.settings.clean_model = "simple"
+        s.audio_key = "cle-factice"
+        for actif in [true, false] {
+            s.settings.cleanup_enabled = actif
+            s.helper = test_echo_helper()
+            s.dict_phase = 0u64
+            start_dictation(mut s)
+            let line = app_test_line_with(app_test_drain_lines(s.helper, 300u64), "\"cmd\":\"http.warm\"")
+            assert line.contains("http://127.0.0.1:9/v1")
+            assert line.contains("http://127.0.0.1:8/v1") == actif
+            assert !line.contains("cle-factice")
+            helper_stop(s.helper)
+        }
+    }
+}
+
+test "dictee : le helper est lu plus souvent pendant l'ecoute et la transcription" {
+    assert tick_ms(0u64) == 80i64
+    assert tick_ms(1u64) == 20i64
+    assert tick_ms(2u64) == 20i64
+    assert tick_ms(3u64) == 80i64
+}
