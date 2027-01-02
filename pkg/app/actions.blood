@@ -2556,8 +2556,6 @@ pub fn update_prevent_sleep(mut s: AppState) {
 
 /// Ouvre les connexions pendant que l'utilisateur parle : la transcription et la reformulation n'attendent plus.
 priv fn warm_servers(mut s: AppState) {
-    // shortcut: macOS seulement, à étendre quand le helper Windows gardera sa session WinHTTP.
-    if is_windows() { return }
     let urls: Vec<str> = []
     if core.validate_server_url(s.settings.audio_url.trim()) is .Ok(url) { urls.push(url) }
     if s.settings.cleanup_enabled && !s.settings.clean_model.trim().is_empty() {

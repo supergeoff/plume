@@ -390,6 +390,195 @@ static void http_fail(const JVal *req, const char *code, const char *message) {
     respond_error(req, code, message);
 }
 
+// Session WinHTTP comptée : elle garde ses connexions ouvertes et se ferme avec son dernier usage.
+typedef struct HttpSession {
+    HINTERNET h;
+    LONG refs;
+} HttpSession;
+
+// Connexions ouvertes pendant la dictée. Au-delà de ce délai, une connexion a pu mourir sans bruit.
+#define PLUME_WARM_MS 300000u
+#define PLUME_WARM_TIMEOUT_MS 10000
+static SRWLOCK g_warm_lock = SRWLOCK_INIT;
+static HttpSession *g_warm = NULL; // protégé par g_warm_lock
+static ULONGLONG g_warm_at = 0;
+
+static HttpSession *session_open(void) {
+    HttpSession *s = (HttpSession *)calloc(1u, sizeof(HttpSession));
+    if (s == NULL) return NULL;
+    s->h = WinHttpOpen(L"Plume/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                       WINHTTP_NO_PROXY_BYPASS, 0);
+    if (s->h == NULL) {
+        s->h = WinHttpOpen(L"Plume/0.1", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
+                           WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (s->h == NULL) {
+        free(s);
+        return NULL;
+    }
+    s->refs = 1;
+    return s;
+}
+
+static void session_release(HttpSession *s) {
+    if (s != NULL && InterlockedDecrement(&s->refs) == 0) {
+        WinHttpCloseHandle(s->h);
+        free(s);
+    }
+}
+
+static HttpSession *session_warm(void) {
+    HttpSession *s = NULL;
+    AcquireSRWLockExclusive(&g_warm_lock);
+    if (g_warm != NULL && GetTickCount64() - g_warm_at < PLUME_WARM_MS) {
+        s = g_warm;
+        InterlockedIncrement(&s->refs);
+    }
+    ReleaseSRWLockExclusive(&g_warm_lock);
+    return s;
+}
+
+static HINTERNET request_open(HINTERNET hconnect, const wchar_t *method, const wchar_t *path,
+                              bool secure, bool loopback, int timeout_ms, DWORD disabled) {
+    DWORD flags = WINHTTP_FLAG_REFRESH | (secure ? WINHTTP_FLAG_SECURE : 0);
+    HINTERNET h = WinHttpOpenRequest(hconnect, method, path, NULL, WINHTTP_NO_REFERER,
+                                     WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (h == NULL) return NULL;
+    WinHttpSetTimeouts(h, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+    // La session est partagée : aucun cookie ne passe d'une requête à l'autre.
+    disabled |= WINHTTP_DISABLE_COOKIES;
+    WinHttpSetOption(h, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled));
+    if (secure && loopback) {
+        DWORD sec_flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA |
+                          SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE |
+                          SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
+                          SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
+        WinHttpSetOption(h, WINHTTP_OPTION_SECURITY_FLAGS, &sec_flags, sizeof(sec_flags));
+    }
+    return h;
+}
+
+/// Envoie la requête et reçoit les en-têtes. Rend ERROR_SUCCESS ou le code d'erreur de WinHTTP.
+static DWORD request_send(HINTERNET h, const wchar_t *headers, BodySource *body) {
+    uint64_t total = body->kind == 1 ? body->mem_len : body->kind == 2 ? body->file_len : 0;
+    if (!WinHttpSendRequest(h, headers != NULL ? headers : WINHTTP_NO_ADDITIONAL_HEADERS,
+                            headers != NULL ? (DWORD)-1 : 0, WINHTTP_NO_REQUEST_DATA, 0,
+                            (DWORD)total, 0)) {
+        return GetLastError();
+    }
+    DWORD written = 0;
+    if (body->kind == 1) {
+        for (size_t off = 0; off < body->mem_len; off += written) {
+            size_t left = body->mem_len - off;
+            DWORD chunk = left > 0x100000u ? 0x100000u : (DWORD)left;
+            if (!WinHttpWriteData(h, body->mem + off, chunk, &written)) return GetLastError();
+            if (written == 0) return ERROR_WRITE_FAULT;
+        }
+    } else if (body->kind == 2) {
+        LARGE_INTEGER start;
+        start.QuadPart = 0;
+        if (!SetFilePointerEx(body->file, start, NULL, FILE_BEGIN)) return GetLastError();
+        unsigned char *chunk = (unsigned char *)malloc(262144u);
+        if (chunk == NULL) return ERROR_NOT_ENOUGH_MEMORY;
+        DWORD got = 0;
+        DWORD err = ERROR_SUCCESS;
+        while (err == ERROR_SUCCESS && ReadFile(body->file, chunk, 262144u, &got, NULL) && got > 0) {
+            if (!WinHttpWriteData(h, chunk, got, &written)) {
+                err = GetLastError();
+            } else if (written == 0) {
+                err = ERROR_WRITE_FAULT;
+            }
+        }
+        free(chunk);
+        if (err != ERROR_SUCCESS) return err;
+    }
+    return WinHttpReceiveResponse(h, NULL) ? ERROR_SUCCESS : GetLastError();
+}
+
+typedef struct WarmJob {
+    HttpSession *session;
+    wchar_t host[256];
+    INTERNET_PORT port;
+    bool secure;
+    bool loopback;
+} WarmJob;
+
+static DWORD WINAPI warm_thread(LPVOID param) {
+    WarmJob *job = (WarmJob *)param;
+    HINTERNET hconnect = WinHttpConnect(job->session->h, job->host, job->port, 0);
+    if (hconnect != NULL) {
+        HINTERNET h = request_open(hconnect, L"HEAD", L"/", job->secure, job->loopback,
+                                   PLUME_WARM_TIMEOUT_MS, WINHTTP_DISABLE_REDIRECTS);
+        if (h != NULL) {
+            BodySource none;
+            memset(&none, 0, sizeof(none));
+            if (request_send(h, NULL, &none) == ERROR_SUCCESS) {
+                // Lire jusqu'au bout rend la connexion disponible pour la requête suivante.
+                DWORD avail = 0;
+                WinHttpQueryDataAvailable(h, &avail);
+            }
+            WinHttpCloseHandle(h);
+        }
+        WinHttpCloseHandle(hconnect);
+    }
+    session_release(job->session);
+    free(job);
+    return 0;
+}
+
+static void warm_start(HttpSession *session, const char *url) {
+    wchar_t *wurl = utf8_to_wide(url);
+    WarmJob *job = (WarmJob *)calloc(1u, sizeof(WarmJob));
+    URL_COMPONENTS uc;
+    memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    uc.dwHostNameLength = (DWORD)-1;
+    uc.dwUrlPathLength = (DWORD)-1;
+    if (wurl != NULL && job != NULL && WinHttpCrackUrl(wurl, 0, 0, &uc) &&
+        uc.dwHostNameLength > 0 && uc.dwHostNameLength < 256u) {
+        memcpy(job->host, uc.lpszHostName, (size_t)uc.dwHostNameLength * sizeof(wchar_t));
+        job->port = uc.nPort;
+        job->secure = uc.nScheme == INTERNET_SCHEME_HTTPS;
+        job->loopback = host_is_loopback(uc.lpszHostName, uc.dwHostNameLength);
+        job->session = session;
+        InterlockedIncrement(&session->refs);
+        HANDLE t = CreateThread(NULL, 0, warm_thread, job, 0, NULL);
+        if (t != NULL) {
+            CloseHandle(t);
+            job = NULL;
+        } else {
+            session_release(session);
+        }
+    }
+    free(job);
+    free(wurl);
+}
+
+/// Ouvre d'avance une connexion par serveur, sans clé ni contenu. N'attend aucune réponse.
+void http_warm_handle(const JVal *req) {
+    const JVal *urls = json_obj_get(req, "urls");
+    if (urls == NULL || urls->type != J_ARR) {
+        http_fail(req, "bad_request", "urls requis");
+        return;
+    }
+    HttpSession *fresh = session_open();
+    if (fresh == NULL) {
+        http_fail(req, "network", "Connexion impossible");
+        return;
+    }
+    for (size_t i = 0; i < urls->u.arr.len; i++) {
+        const JVal *item = urls->u.arr.items[i];
+        if (item != NULL && item->type == J_STR) warm_start(fresh, item->u.s);
+    }
+    AcquireSRWLockExclusive(&g_warm_lock);
+    HttpSession *old = g_warm;
+    g_warm = fresh;
+    g_warm_at = GetTickCount64();
+    ReleaseSRWLockExclusive(&g_warm_lock);
+    session_release(old);
+    respond_ok(req, "");
+}
+
 void http_handle_request(const JVal *req) {
     const char *url_str = json_obj_str(req, "url");
     if (url_str == NULL || url_str[0] == '\0') {
@@ -541,103 +730,44 @@ void http_handle_request(const JVal *req) {
     wchar_t *wheaders = headers.len > 0 ? utf8_to_wide(headers.data) : NULL;
     buf_free(&headers);
 
-    HINTERNET hsession = WinHttpOpen(L"Plume/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (hsession == NULL) {
-        hsession = WinHttpOpen(L"Plume/0.1", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME,
-                               WINHTTP_NO_PROXY_BYPASS, 0);
-    }
-    if (hsession == NULL) {
-        free(wheaders);
-        body_source_free(&body);
-        free(wpath);
-        free(host_buf);
-        free(wurl);
-        http_fail(req, "network", "Connexion impossible");
-        return;
-    }
-    WinHttpSetTimeouts(hsession, (int)timeout_ms, (int)timeout_ms, (int)timeout_ms,
-                       (int)timeout_ms);
-
-    HINTERNET hconnect = WinHttpConnect(hsession, host_buf, uc.nPort, 0);
-    DWORD flags = secure ? WINHTTP_FLAG_SECURE : 0;
-    flags |= WINHTTP_FLAG_REFRESH;
     wchar_t method_w[32];
     for (size_t i = 0; i <= mi; i++) {
         method_w[i] = (wchar_t)(unsigned char)method_upper[i];
     }
-    HINTERNET hrequest = hconnect != NULL
-                             ? WinHttpOpenRequest(hconnect, method_w, wpath, NULL,
-                                                  WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                                  flags)
-                             : NULL;
+    HttpSession *session = session_warm();
+    bool warm = session != NULL;
+    HINTERNET hconnect = NULL;
+    HINTERNET hrequest = NULL;
+    DWORD err = ERROR_SUCCESS;
+    for (;;) {
+        if (session == NULL) session = session_open();
+        hconnect = session != NULL ? WinHttpConnect(session->h, host_buf, uc.nPort, 0) : NULL;
+        hrequest = hconnect != NULL ? request_open(hconnect, method_w, wpath, secure, loopback,
+                                                   (int)timeout_ms, 0)
+                                    : NULL;
+        err = hrequest != NULL ? request_send(hrequest, wheaders, &body) : GetLastError();
+        // Le serveur a pu fermer la connexion ouverte d'avance : un seul nouvel essai, sur une neuve.
+        if (!warm || err != ERROR_WINHTTP_CONNECTION_ERROR) break;
+        warm = false;
+        if (hrequest != NULL) WinHttpCloseHandle(hrequest);
+        if (hconnect != NULL) WinHttpCloseHandle(hconnect);
+        session_release(session);
+        session = NULL;
+    }
     free(wurl);
-
-    if (hrequest != NULL && secure && loopback) {
-        DWORD sec_flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA |
-                          SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE |
-                          SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
-                          SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
-        WinHttpSetOption(hrequest, WINHTTP_OPTION_SECURITY_FLAGS, &sec_flags, sizeof(sec_flags));
-    }
-
-    uint64_t total_len = 0;
-    if (body.kind == 1) total_len = body.mem_len;
-    if (body.kind == 2) total_len = body.file_len;
-
-    BOOL ok = FALSE;
-    if (hrequest != NULL) {
-        ok = WinHttpSendRequest(hrequest,
-                                wheaders != NULL ? (LPCWSTR)wheaders : WINHTTP_NO_ADDITIONAL_HEADERS,
-                                wheaders != NULL ? -1L : 0, WINHTTP_NO_REQUEST_DATA, 0,
-                                (DWORD_PTR)total_len, 0);
-        if (ok && body.kind == 1 && body.mem_len > 0) {
-            size_t off = 0;
-            while (off < body.mem_len) {
-                DWORD chunk = (body.mem_len - off) > 0x100000u ? 0x100000u
-                                                               : (DWORD)(body.mem_len - off);
-                DWORD written = 0;
-                if (!WinHttpWriteData(hrequest, body.mem + off, chunk, &written) ||
-                    written == 0) {
-                    ok = FALSE;
-                    break;
-                }
-                off += written;
-            }
-        } else if (ok && body.kind == 2) {
-            unsigned char *chunk = (unsigned char *)malloc(262144u);
-            if (chunk == NULL) {
-                ok = FALSE;
-            } else {
-                DWORD got = 0;
-                while (ReadFile(body.file, chunk, 262144u, &got, NULL) && got > 0) {
-                    DWORD written = 0;
-                    if (!WinHttpWriteData(hrequest, chunk, got, &written) || written == 0) {
-                        ok = FALSE;
-                        break;
-                    }
-                }
-                free(chunk);
-            }
-        }
-        if (ok) {
-            ok = WinHttpReceiveResponse(hrequest, NULL);
-        }
-    }
     free(wheaders);
     body_source_free(&body);
 
     DWORD status = 0;
     DWORD status_size = sizeof(status);
     bool have_status = false;
-    if (hrequest != NULL) {
+    if (hrequest != NULL && err == ERROR_SUCCESS) {
         have_status = WinHttpQueryHeaders(
                           hrequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                           WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
                           WINHTTP_NO_HEADER_INDEX) != 0;
     }
-    if (!ok || !have_status) {
-        DWORD err = GetLastError();
+    if (!have_status) {
         const char *msg = "Connexion impossible";
         if (err == ERROR_WINHTTP_TIMEOUT) {
             msg = "Délai dépassé";
@@ -650,7 +780,7 @@ void http_handle_request(const JVal *req) {
         }
         if (hrequest != NULL) WinHttpCloseHandle(hrequest);
         if (hconnect != NULL) WinHttpCloseHandle(hconnect);
-        WinHttpCloseHandle(hsession);
+        session_release(session);
         free(wpath);
         free(host_buf);
         http_fail(req, "network", msg);
@@ -716,7 +846,7 @@ void http_handle_request(const JVal *req) {
     }
     WinHttpCloseHandle(hrequest);
     WinHttpCloseHandle(hconnect);
-    WinHttpCloseHandle(hsession);
+    session_release(session);
     free(wpath);
     free(host_buf);
 
