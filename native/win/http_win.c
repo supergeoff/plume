@@ -747,7 +747,11 @@ void http_handle_request(const JVal *req) {
                                     : NULL;
         err = hrequest != NULL ? request_send(hrequest, wheaders, &body) : GetLastError();
         // Le serveur a pu fermer la connexion ouverte d'avance : un seul nouvel essai, sur une neuve.
-        if (!warm || err != ERROR_WINHTTP_CONNECTION_ERROR) break;
+        // WinHTTP appelle « réponse invalide » une fermeture propre avant tout octet de réponse.
+        if (!warm || (err != ERROR_WINHTTP_CONNECTION_ERROR &&
+                      err != ERROR_WINHTTP_INVALID_SERVER_RESPONSE)) {
+            break;
+        }
         warm = false;
         if (hrequest != NULL) WinHttpCloseHandle(hrequest);
         if (hconnect != NULL) WinHttpCloseHandle(hconnect);
