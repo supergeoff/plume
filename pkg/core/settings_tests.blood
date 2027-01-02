@@ -65,17 +65,17 @@ test "settings normalisation de cle sans exposer la cle" {
 }
 
 test "settings classify_http_failure" {
-    assert classify_http_failure(401, "", ServerKind.Dictee) == TestOutcome.KeyRefused
-    assert classify_http_failure(403, "forbidden", ServerKind.OpenAiCompatible) == TestOutcome.KeyRefused
-    assert classify_http_failure(404, "not found", ServerKind.Dictee) == TestOutcome.ModelUnknown
-    assert classify_http_failure(400, "{\"error\":\"model_not_found\"}", ServerKind.OpenAiCompatible) == TestOutcome.ModelUnknown
-    assert classify_http_failure(400, "The model does not exist", ServerKind.OpenAiCompatible) == TestOutcome.ModelUnknown
-    assert classify_http_failure(500, "unknown model xyz", ServerKind.OpenAiCompatible) == TestOutcome.ModelUnknown
-    assert classify_http_failure(400, "fichier refuse", ServerKind.Dictee) == TestOutcome.BadRequest
-    assert classify_http_failure(500, "boom", ServerKind.Dictee) == TestOutcome.ServerError
-    assert classify_http_failure(503, "indisponible", ServerKind.OpenAiCompatible) == TestOutcome.ServerError
-    assert classify_http_failure(0, "", ServerKind.Dictee) == TestOutcome.Unreachable
-    assert classify_http_failure(200, "{}", ServerKind.Dictee) == TestOutcome.Ok
+    assert classify_http_failure(401, "") == TestOutcome.KeyRefused
+    assert classify_http_failure(403, "forbidden") == TestOutcome.KeyRefused
+    assert classify_http_failure(404, "not found") == TestOutcome.ModelUnknown
+    assert classify_http_failure(400, "{\"error\":\"model_not_found\"}") == TestOutcome.ModelUnknown
+    assert classify_http_failure(400, "The model does not exist") == TestOutcome.ModelUnknown
+    assert classify_http_failure(500, "unknown model xyz") == TestOutcome.ModelUnknown
+    assert classify_http_failure(400, "fichier refuse") == TestOutcome.BadRequest
+    assert classify_http_failure(500, "boom") == TestOutcome.ServerError
+    assert classify_http_failure(503, "indisponible") == TestOutcome.ServerError
+    assert classify_http_failure(0, "") == TestOutcome.Unreachable
+    assert classify_http_failure(200, "{}") == TestOutcome.Ok
 }
 
 test "settings test_outcome_label" {

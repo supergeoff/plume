@@ -990,12 +990,8 @@ fn draw_settings_audio(s: AppState, mut v: ui.View<Msg>, k: stack_ui.Kit) {
     padded_top(mut v, "form", 0.0, |mut v| {
         v.col("form-col", ui.Box { w: .Fill, h: .Hug, gap: 20.0 }, |mut v| {
             v.row("r1", ui.Box { w: .Fill, gap: 32.0, align: .Start }, |mut v| {
-                v.col("kind", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
-                    text_line(mut v, "kl", "Type de serveur", control_font(), p.foreground)
-                    let labels: [str] = ["dictee", "Compatible OpenAI"]
-                    stack_ui.segmented(mut v, k, "seg", "Type de serveur", labels, .Some(s.settings.audio_kind), |ix| action_msg("audio:kind:${ix}"), .Within { pt: 368.0 })
-                })
                 field(mut v, "audio_url", "Adresse", s.settings.audio_url, k, |move x| Msg.Field { field: "audio_url", value: move x })
+                secret_input(mut v, "audio-key", "Clé", s.key_editing == "audio", s.audio_key_set, s.key_value, k, action_msg("key:edit:audio"), action_msg("key:cancel"), action_msg("key:save:audio"), |move x| Msg.Field { field: "key_value", value: move x })
             })
             v.row("r2", ui.Box { w: .Fill, gap: 32.0, align: .Start }, |mut v| {
                 field(mut v, "audio_model", "Modèle des dictées", s.settings.audio_model, k, |move x| Msg.Field { field: "audio_model", value: move x })
@@ -1003,10 +999,6 @@ fn draw_settings_audio(s: AppState, mut v: ui.View<Msg>, k: stack_ui.Kit) {
                     field(mut v, "meeting_model", "Modèle des réunions", s.settings.meeting_model, k, |move x| Msg.Field { field: "meeting_model", value: move x })
                     text_line(mut v, "mnote", "Le test vérifie que ce modèle sépare les locuteurs.", caption_font(), p.muted_foreground)
                 })
-            })
-            v.row("r3", ui.Box { w: .Fill, gap: 32.0, align: .Start }, |mut v| {
-                secret_input(mut v, "audio-key", "Clé", s.key_editing == "audio", s.audio_key_set, s.key_value, k, action_msg("key:edit:audio"), action_msg("key:cancel"), action_msg("key:save:audio"), |move x| Msg.Field { field: "key_value", value: move x })
-                v.spacer("rest", .Fill, .Hug)
             })
         })
     })
@@ -1127,18 +1119,6 @@ fn draw_settings_meetings(s: AppState, mut v: ui.View<Msg>, k: stack_ui.Kit) {
             setting_texts(mut v, "Résumer automatiquement", "Après chaque transcription.", k)
             stack_ui.switch(mut v, k, "sw", "Résumer automatiquement", s.settings.summarize_auto, action_msg("setting:toggle:summarize"))
         })
-        if s.settings.audio_kind == 1u64 {
-            stack_ui.divider(mut v, k, "d3")
-            stack_ui.list_row(mut v, k, "r-max-seconds", .None, |mut v| {
-                setting_texts(mut v, "Durée maximale par envoi", "En secondes, pour le serveur compatible OpenAI.", k)
-                field_inline(mut v, "max_seconds", "", "${s.settings.max_seconds}", 100.0, k, |move x| Msg.Field { field: "max_seconds", value: move x })
-            })
-            stack_ui.divider(mut v, k, "d4")
-            stack_ui.list_row(mut v, k, "r-max-mb", .None, |mut v| {
-                setting_texts(mut v, "Taille maximale par envoi", "En mégaoctets, pour le serveur compatible OpenAI.", k)
-                field_inline(mut v, "max_mb", "", "${s.settings.max_mb}", 100.0, k, |move x| Msg.Field { field: "max_mb", value: move x })
-            })
-        }
     })
 }
 

@@ -155,15 +155,9 @@ pub fn find_split_sample(pcm16_le: [u8], max_samples: u64, search_samples: u64, 
     std.num.min(best_idx, total)
 }
 
-pub fn effective_chunk_limits(server_kind: core.ServerKind, max_seconds: u64, max_mb: u64) -> (u64, u64) {
-    if server_kind is .OpenAiCompatible {
-        let seconds = std.num.max(max_seconds, 60u64)
-        let mb = if max_mb > 0u64 { max_mb } else { 300u64 }
-        (seconds, mb)
-    } else {
-        (7200u64, 300u64)
-    }
-}
+/// Limites de dictee pour un envoi : 2 heures et 300 Mo (PRD 4.4).
+pub const PART_MAX_SECONDS: u64 = 7200u64
+pub const PART_MAX_MB: u64 = 300u64
 
 pub fn max_samples_for_bytes(max_mb: u64) -> u64 {
     let samples = if max_mb > 35184372088831u64 {

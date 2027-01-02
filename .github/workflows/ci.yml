@@ -23,7 +23,7 @@ jobs:
     if: ${{ !inputs.essai_windows }}
     runs-on: macos-15
     env:
-      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.8-dev' }}
+      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.9-dev' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -70,7 +70,7 @@ jobs:
     if: ${{ !inputs.essai_mac }}
     runs-on: windows-latest
     env:
-      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.8-dev' }}
+      APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '4.0.9-dev' }}
     defaults:
       run:
         shell: pwsh

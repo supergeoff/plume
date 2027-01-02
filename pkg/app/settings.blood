@@ -4,7 +4,6 @@ namespace app
 
 pub struct Settings {
     pub audio_url: str = ""
-    pub audio_kind: u64 = 0u64
     pub audio_model: str = "dictee"
     pub meeting_model: str = "dictee-diarize"
     pub audio_key: str = ""
@@ -33,8 +32,6 @@ pub struct Settings {
     pub launch_at_login: bool = false
     pub menu_bar_icon: bool = false
     pub onboarded: bool = false
-    pub max_seconds: u64 = 7200u64
-    pub max_mb: u64 = 300u64
 }
 
 priv fn default_settings() -> Settings { Settings {} }
@@ -79,7 +76,6 @@ pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
     let d = Settings {}
     Settings {
         audio_url: str_or(get_setting(path, "audio_url"), d.audio_url)
-        audio_kind: parse_u64(get_setting(path, "audio_kind"), d.audio_kind)
         audio_model: str_or(get_setting(path, "audio_model"), d.audio_model)
         meeting_model: str_or(get_setting(path, "meeting_model"), d.meeting_model)
         audio_key: str_or(get_setting(path, "audio_key"), d.audio_key)
@@ -108,8 +104,6 @@ pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
         launch_at_login: parse_bool(get_setting(path, "launch_at_login"), d.launch_at_login)
         menu_bar_icon: parse_bool(get_setting(path, "menu_bar_icon"), d.menu_bar_icon)
         onboarded: parse_bool(get_setting(path, "onboarded"), d.onboarded)
-        max_seconds: parse_u64(get_setting(path, "max_seconds"), d.max_seconds)
-        max_mb: parse_u64(get_setting(path, "max_mb"), d.max_mb)
     }
 }
 
@@ -117,7 +111,6 @@ pub fn load_settings(path: str) -> Settings needs { std.sys.Fs } {
 pub fn save_settings(path: str, s: Settings) -> bool needs { std.sys.Fs } {
     let ok = true
     ok = set_setting(path, "audio_url", s.audio_url) && ok
-    ok = set_setting(path, "audio_kind", "${s.audio_kind}") && ok
     ok = set_setting(path, "audio_model", s.audio_model) && ok
     ok = set_setting(path, "meeting_model", s.meeting_model) && ok
     ok = set_setting(path, "audio_key", s.audio_key) && ok
@@ -146,13 +139,7 @@ pub fn save_settings(path: str, s: Settings) -> bool needs { std.sys.Fs } {
     ok = set_setting(path, "launch_at_login", if s.launch_at_login { "1" } else { "0" }) && ok
     ok = set_setting(path, "menu_bar_icon", if s.menu_bar_icon { "1" } else { "0" }) && ok
     ok = set_setting(path, "onboarded", if s.onboarded { "1" } else { "0" }) && ok
-    ok = set_setting(path, "max_seconds", "${s.max_seconds}") && ok
-    ok = set_setting(path, "max_mb", "${s.max_mb}") && ok
     ok
-}
-
-pub fn server_kind(s: Settings) -> core.ServerKind {
-    if s.audio_kind == 1u64 { core.ServerKind.OpenAiCompatible } else { core.ServerKind.Dictee }
 }
 
 pub fn output_mode(s: Settings) -> core.OutputMode {
@@ -195,11 +182,9 @@ test "settings valeurs par défaut et enregistrement" {
         assert d.retention_days == 30u64
         assert d.cleanup_enabled && d.sounds_enabled && d.detect_enabled && d.summarize_auto
         assert !d.onboarded && !d.launch_at_login && !d.menu_bar_icon
-        assert server_kind(d) is .Dictee
 
         let s = Settings {
             audio_url: "https://dictee.exemple/v1"
-            audio_kind: 1u64
             text_url: "https://texte.exemple/v1"
             clean_model: "modele-rapide"
             summary_model: "modele-precis"
@@ -214,8 +199,6 @@ test "settings valeurs par défaut et enregistrement" {
         assert save_settings(path, s)
         let back = load_settings(path)
         assert back.audio_url == "https://dictee.exemple/v1"
-        assert back.audio_kind == 1u64
-        assert server_kind(back) is .OpenAiCompatible
         assert back.clean_model == "modele-rapide"
         assert back.summary_model == "modele-precis"
         assert back.audio_key == "cle-audio-test"

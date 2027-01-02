@@ -257,9 +257,8 @@ test "decoupage 6.2 : les parties d'une vraie reunion couvrent tout l'audio" {
         verify.property(name: "parties", seed: 622u64, trials: 12u64, shrink_replays: 8u64) { mut t =>
             let s = r.app.clone()
             ver_remettre(s.db, r.base.view_of())
-            s.settings.audio_kind = 1u64
-            s.settings.max_seconds = 60u64 + t.pick(30u64)
-            s.settings.max_mb = [1u64, 2u64, 300u64][t.pick(3u64)]
+            let max_s = 60u64 + t.pick(30u64)
+            let max_mo = [1u64, 2u64, 300u64][t.pick(3u64)]
             let total = 16000u64 * (50u64 + t.pick(150u64)) + t.pick(16000u64)
             let bruit = t.pick(3u64) + 1u64
             let son = Vec.new<u8>()
@@ -271,8 +270,8 @@ test "decoupage 6.2 : les parties d'une vraie reunion couvrent tout l'audio" {
             }
             let m = get_meeting(s.db, 1u64) ?? Meeting {}
             let _ = act_write_bytes(session_file(m.audio_dir, "mic.pcm"), son.view_of())
-            let prete = prepare_meeting_parts(mut s, Meeting { has_system: false, ..m.clone() }, now_ms())
-            t.show("entrée", "${total} échantillons, ${s.settings.max_seconds} s, ${s.settings.max_mb} Mo, prête ${prete}")
+            let prete = prepare_meeting_parts(mut s, Meeting { has_system: false, ..m.clone() }, now_ms(), max_s, max_mo)
+            t.show("entrée", "${total} échantillons, ${max_s} s, ${max_mo} Mo, prête ${prete}")
             let apres = get_meeting(s.db, 1u64) ?? Meeting {}
             // Une partie que même deux moitiés ne font pas tenir arrête la réunion avec une cause.
             if !prete { return !apres.halted.is_empty() }
@@ -281,9 +280,9 @@ test "decoupage 6.2 : les parties d'une vraie reunion couvrent tout l'audio" {
             for k in 1..apres.parts_count + 1u64 {
                 if get_part_range(s.db, 1u64, k) is .Some(p) { plan.push((p.0, p.1)) }
                 let taille = act_read_bytes(session_file(m.audio_dir, "part-${k}.flac")).len()
-                if taille == 0u64 || !core.fits_payload(taille, s.settings.max_mb) { bon = false }
+                if taille == 0u64 || !core.fits_payload(taille, max_mo) { bon = false }
             }
-            bon && rep_plan_casse(plan.view_of(), total, s.settings.max_seconds * 16000u64).is_empty()
+            bon && rep_plan_casse(plan.view_of(), total, max_s * 16000u64).is_empty()
         }
         helper_stop(r.app.helper)
     }

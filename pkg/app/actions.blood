@@ -812,9 +812,6 @@ fn handle_action(mut s: AppState, name: str, mut cmds: ui.Cmds<Msg>) needs { std
         ask_delete_dictation(mut s, id)
     } else if name == "audio:test" {
         start_audio_test(mut s)
-    } else if name.starts_with("audio:kind:") {
-        s.settings.audio_kind = act_parse_u64(name[11..].clone(), 0u64)
-        act_save_settings(mut s)
     } else if name == "text:test" {
         start_text_test(mut s)
     } else if name.starts_with("key:edit:") {
@@ -1120,14 +1117,6 @@ fn handle_field(mut s: AppState, field: str, value: str) needs { std.sys.Clock, 
     } else if field == "mic_uid" {
         s.settings.mic_uid = value.clone()
         mark_settings_dirty(mut s)
-    } else if field == "max_seconds" {
-        let n = act_parse_u64(value, s.settings.max_seconds)
-        s.settings.max_seconds = n
-        mark_settings_dirty(mut s)
-    } else if field == "max_mb" {
-        let n = act_parse_u64(value, s.settings.max_mb)
-        s.settings.max_mb = n
-        mark_settings_dirty(mut s)
     }
 }
 
@@ -1266,9 +1255,8 @@ fn start_audio_test(mut s: AppState) needs { std.sys.Clock, std.sys.Fs, std.sys.
 fn on_test_audio(mut s: AppState, line: str) needs { std.sys.Clock, std.sys.Fs } {
     let status = resp_u64(line, "status")
     let body = resp_str(line, "body")
-    let server = server_kind(s.settings)
     if status < 200u64 || status >= 300u64 {
-        let outcome = core.classify_http_failure(http_status(status), body, server)
+        let outcome = core.classify_http_failure(http_status(status), body)
         s.audio_test_msg = core.test_outcome_label(outcome)
         s.audio_test_tone = 0u64
         s.audio_connected = false
@@ -1354,7 +1342,7 @@ fn on_test_text(mut s: AppState, line: str) needs { std.sys.Clock, std.sys.Fs } 
     let status = resp_u64(line, "status")
     let body = resp_str(line, "body")
     if status < 200u64 || status >= 300u64 {
-        let outcome = core.classify_http_failure(http_status(status), body, core.ServerKind.OpenAiCompatible)
+        let outcome = core.classify_http_failure(http_status(status), body)
         s.text_test_msg = core.test_outcome_label(outcome)
         s.text_test_tone = 0u64
         s.text_connected = false
@@ -2916,7 +2904,7 @@ fn on_dict_transcribe(mut s: AppState, pending: PendingReq, ok: bool, line: str)
     let immediate = act_parse_u64(bits[2], 0u64) == 1u64
     let status = resp_u64(line, "status")
     let body = resp_str(line, "body")
-    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(http_status(status), body, server_kind(s.settings)) }
+    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(http_status(status), body, false) }
     if kind is core.ErrorKind.None {
         match core.parse_dictation_text(body) {
             .Ok(raw) => {
@@ -3638,7 +3626,8 @@ fn halt_meeting_no_parts(mut s: AppState, id: u64, label: str) needs { std.sys.C
     halt_meeting(mut s, id, label)
 }
 
-fn prepare_meeting_parts(mut s: AppState, m: Meeting, now: u64) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
+/// Les limites sont des paramètres pour que les tests découpent sans produire des heures d'audio.
+fn prepare_meeting_parts(mut s: AppState, m: Meeting, now: u64, limit_s: u64, max_b: u64) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
     let mic = act_read_bytes(session_file(m.audio_dir, "mic.pcm"))
     let sys = act_read_bytes(session_file(m.audio_dir, "system.pcm"))
     let mixed = if m.has_system && sys.len() > 0u64 {
@@ -3650,7 +3639,6 @@ fn prepare_meeting_parts(mut s: AppState, m: Meeting, now: u64) -> bool needs { 
         halt_meeting_no_parts(mut s, m.id, "Aucun audio enregistré.")
         return false
     }
-    let (limit_s, max_b) = core.effective_chunk_limits(server_kind(s.settings), s.settings.max_seconds, s.settings.max_mb)
     let byte_s = core.max_samples_for_bytes(max_b) / 16000u64
     let max_s = std.num.min(limit_s, std.num.max(byte_s, 60u64))
     let total_samples = mixed.len() / 2u64
@@ -3774,7 +3762,7 @@ fn resume_meeting(mut s: AppState, id: u64, now: u64) -> bool needs { Native, st
     }
     let parts = list_parts(s.db, id)
     if parts.len() == 0u64 {
-        if !prepare_meeting_parts(mut s, m, now) {
+        if !prepare_meeting_parts(mut s, m, now, core.PART_MAX_SECONDS, core.PART_MAX_MB) {
             drop_retry(mut s, "meeting_resume", id, 0u64)
             return true
         }
@@ -3836,12 +3824,8 @@ fn send_meeting_part(mut s: AppState, id: u64, part_no: u64, attempt: u64, now: 
         return true
     }
     let model = if s.settings.meeting_model.trim().is_empty() { "dictee-diarize" } else { s.settings.meeting_model.trim().clone() }
-    let background = match server_kind(s.settings) {
-        .Dictee => true
-        .OpenAiCompatible => false
-    }
     let parts: Vec<MultipartPart> = []
-    for f in core.build_transcription_fields(model, "diarized_json", background, "", "") {
+    for f in core.build_transcription_fields(model, "diarized_json", true, "", "") {
         parts.push(multipart_text(f.0, f.1))
     }
     parts.push(multipart_file("file", "reunion-${id}-${part_no}.flac", upload, "audio/flac"))
@@ -3932,7 +3916,7 @@ fn on_meeting_send(mut s: AppState, pending: PendingReq, ok: bool, line: str) ne
     let attempt = act_parse_u64(bits[1], 0u64)
     let status = resp_u64(line, "status")
     let body = resp_str(line, "body")
-    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(http_status(status), body, server_kind(s.settings)) }
+    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(http_status(status), body, false) }
     if kind is core.ErrorKind.None {
         let parsed = core.parse_task(body)
         match parsed {
@@ -4044,7 +4028,7 @@ fn on_meeting_poll(mut s: AppState, pending: PendingReq, ok: bool, line: str) ne
     let attempt = act_parse_u64(bits[1], 0u64)
     let status = resp_u64(line, "status")
     let body = resp_str(line, "body")
-    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(http_status(status), body, server_kind(s.settings)) }
+    let kind = if !ok { core.ErrorKind.Unreachable } else { core.classify_http_status(http_status(status), body, true) }
     if !(kind is core.ErrorKind.None) {
         if kind is core.ErrorKind.TaskExpired {
             resend_meeting_audio(mut s, id, part_no, attempt + 1u64, now_ms() + 800u64)
@@ -4159,8 +4143,7 @@ fn detect_me_for_part(mut s: AppState, m: Meeting, part_no: u64, speakers: [core
         .None => {
             let mixed = core.mix_16k_mono(mic.view_of(), sys.view_of())
             let total_samples = mixed.len() / 2u64
-            let max_s = if s.settings.max_seconds < 60u64 { 60u64 } else { s.settings.max_seconds }
-            let plan = core.chunk_plan(total_samples, max_s, 16000u64, mixed.view_of(), 5u64)
+            let plan = core.chunk_plan(total_samples, core.PART_MAX_SECONDS, 16000u64, mixed.view_of(), 5u64)
             let start_s = 0u64
             let end_s = total_samples
             if plan.len() > 0u64 {
@@ -4425,7 +4408,7 @@ fn on_meeting_summary(mut s: AppState, pending: PendingReq, ok: bool, line: str)
                 let label = if !ok {
                     "Serveur de texte injoignable."
                 } else {
-                    match core.classify_http_failure(http_status(status), body, core.ServerKind.OpenAiCompatible) {
+                    match core.classify_http_failure(http_status(status), body) {
                         .KeyRefused => "Clé refusée par le serveur de texte."
                         .ModelUnknown => "Modèle de résumé inconnu."
                         .Unreachable => "Serveur de texte injoignable."

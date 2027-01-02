@@ -236,7 +236,7 @@ l'enregistrement, et Blood pilote `prevent_sleep` tant qu'une session est active
   la session en cours.
 - **Import et parties bornées** : l'import est refusé pendant une capture en cours (enregistrement ou dictée), pas pendant la transcription, l'URL
   audio est validée avant toute extraction et un échec supprime le dossier créé. Les parties sont
-  bornées par `max_mb` (`effective_chunk_limits`, `max_samples_for_bytes`, `fits_payload`), recoupées
+  bornées par `PART_MAX_SECONDS` et `PART_MAX_MB` (`max_samples_for_bytes`, `fits_payload`), recoupées
   une fois dans un silence si besoin, et leurs bornes sont mémorisées dans `meeting_part_ranges`.
 - **Essais persistants** : la table `retries` conserve les essais en attente entre deux lancements
   et un essai non consommé est replanifié sans être perdu.

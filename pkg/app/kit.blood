@@ -160,20 +160,6 @@ pub fn field_compact<Msg: std.Clone>(
     v.field(key, "", value, ui.FieldSpec { style: st, h: .Fixed { pt: k.measures.button_height } }, |move s| send(move s))
 }
 
-pub fn field_inline<Msg: std.Clone>(
-    mut v: ui.View<Msg>,
-    key: str,
-    placeholder: str,
-    value: str,
-    width: f32,
-    k: stack_ui.Kit,
-    send: |move str| -> Msg,
-) {
-    let id = v.scope_id().child(key)
-    let st = field_style(mut v, k, id, FIELD_PAD_X)
-    v.field(key, placeholder, value, ui.FieldSpec { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: k.measures.button_height } }, |move s| send(move s))
-}
-
 pub fn search_field<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     key: str,

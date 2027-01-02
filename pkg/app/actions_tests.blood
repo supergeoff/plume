@@ -2550,12 +2550,11 @@ test "actions import bloque pendant un enregistrement" {
     }
 }
 
-test "actions parties bornees par max_mb et plages contigues" {
+test "actions parties bornees par la taille maximale et plages contigues" {
     provide { std.sys.Host, Native } {
         let td = std.test.TempDir.with_prefix("plume-parts-borne")?
         defer td.close_quiet()
         let s = app_test_state(td.path())
-        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
         let mid = insert_meeting(s.db, Meeting {
             title: "Réunion longue"
             created_at: 1000u64
@@ -2571,7 +2570,7 @@ test "actions parties bornees par max_mb et plages contigues" {
         let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
         let _ = update_meeting(s.db, placed)
         assert set_part_range(s.db, mid, 9u64, 0u64, 10u64)
-        assert prepare_meeting_parts(mut s, placed, 1000u64)
+        assert prepare_meeting_parts(mut s, placed, 1000u64, 7200u64, 1u64)
         let mp = get_meeting(s.db, mid) ?? Meeting {}
         assert mp.audio_dir == mdir
         assert mp.parts_count == 3u64
@@ -2740,6 +2739,28 @@ test "actions causes arret reprises par envoi et suivi" {
     }
 }
 
+test "actions 404 a l'envoi attend le serveur et 404 au suivi renvoie l'audio" {
+    provide { std.sys.Host } {
+        let td = std.test.TempDir.with_prefix("plume-404")?
+        defer td.close_quiet()
+        let s = app_test_state(td.path())
+        let mid = insert_meeting(s.db, Meeting { title: "Serveur arrêté", created_at: 1000u64, status: "recorded" })
+        reload_meetings(mut s)
+        let before = now_ms()
+        on_meeting_send(mut s, PendingReq { id: 1u64, kind: "meeting_send", ref_id: mid, extra: "1:1" }, true, "{\"status\":404,\"body\":\"404 page not found\"}")
+        let sent = get_meeting(s.db, mid) ?? Meeting {}
+        assert sent.status == "waiting" && sent.halted.is_empty()
+        assert sent.attempt == 0u64
+        assert sent.next_try_at >= before / 1000u64 + 15u64
+        assert has_retry(s, "meeting_send", mid, 1u64)
+
+        on_meeting_poll(mut s, PendingReq { id: 2u64, kind: "meeting_poll", ref_id: mid, extra: "1:0" }, true, "{\"status\":404,\"body\":\"\"}")
+        let polled = get_meeting(s.db, mid) ?? Meeting {}
+        assert polled.status == "waiting" && polled.halted.is_empty()
+        assert polled.attempt == 1u64
+    }
+}
+
 test "store suppression reunion purge les plages" {
     provide { std.sys.Host } {
         let td = std.test.TempDir.with_prefix("plume-store-delete-range")?
@@ -2759,7 +2780,6 @@ test "actions parties recoupees sous la limite avec pcm non compressible" {
         let td = std.test.TempDir.with_prefix("plume-parts-recut")?
         defer td.close_quiet()
         let s = app_test_state(td.path())
-        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
         let mid = insert_meeting(s.db, Meeting {
             title: "Réunion bruitée"
             created_at: 1000u64
@@ -2776,7 +2796,7 @@ test "actions parties recoupees sous la limite avec pcm non compressible" {
         let m0 = get_meeting(s.db, mid) ?? Meeting {}
         let placed = Meeting { audio_dir: mdir.clone(), ..m0 }
         let _ = update_meeting(s.db, placed)
-        assert prepare_meeting_parts(mut s, placed, 1000u64)
+        assert prepare_meeting_parts(mut s, placed, 1000u64, 7200u64, 1u64)
         let mp = get_meeting(s.db, mid) ?? Meeting {}
         assert mp.parts_count == 2u64
         let parts = list_parts(s.db, mid)
@@ -2801,7 +2821,6 @@ test "actions partie trop volumineuse apres recoupe arrete la reunion" {
         let td = std.test.TempDir.with_prefix("plume-parts-overflow")?
         defer td.close_quiet()
         let s = app_test_state(td.path())
-        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
         let mid = insert_meeting(s.db, Meeting {
             title: "Réunion hors limite"
             created_at: 1000u64
@@ -2820,7 +2839,7 @@ test "actions partie trop volumineuse apres recoupe arrete la reunion" {
         let _ = update_meeting(s.db, placed)
         reload_meetings(mut s)
         add_retry(mut s, "meeting_resume", mid, 0u64, 1000u64, 0u64)
-        assert !prepare_meeting_parts(mut s, placed, 1000u64)
+        assert !prepare_meeting_parts(mut s, placed, 1000u64, 7200u64, 1u64)
         let mp = get_meeting(s.db, mid) ?? Meeting {}
         assert mp.parts_count == 0u64
         assert mp.halted == "Partie audio trop volumineuse pour la limite de 1 Mo."
@@ -2867,7 +2886,6 @@ test "actions parties echouent si la base refuse les parties" {
         let td = std.test.TempDir.with_prefix("plume-parts-db-echec")?
         defer td.close_quiet()
         let s = app_test_state(td.path())
-        s.settings = Settings { audio_kind: 1u64, max_seconds: 7200u64, max_mb: 1u64 }
         let mid = insert_meeting(s.db, Meeting {
             title: "Base indisponible"
             created_at: 1000u64
@@ -2883,7 +2901,7 @@ test "actions parties echouent si la base refuse les parties" {
         let bad_db = std.path.join(td.path(), "base-dossier")
         assert act_ensure_dir(bad_db)
         s.db = bad_db
-        assert !prepare_meeting_parts(mut s, placed, 1000u64)
+        assert !prepare_meeting_parts(mut s, placed, 1000u64, 7200u64, 1u64)
     }
 }
 
