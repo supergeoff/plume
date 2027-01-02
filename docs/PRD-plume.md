@@ -116,7 +116,7 @@ L'application repère qu'**une autre application utilise le micro**, puis cherch
 ### 4.4 Transcription et locuteurs
 
 - **Envoi.** L'application mélange les deux pistes en un seul fichier FLAC mono à 16 kHz, puis demande `dictee-diarize`. Les deux pistes d'origine restent sur le disque.
-- **Attente.** Sur dictee, l'envoi se fait en arrière-plan (`background=true`). L'application garde l'identifiant de la tâche et suit son avancement. Elle peut être fermée pendant ce temps : elle reprend le suivi à sa réouverture. dictee garde le résultat 24 heures ; au-delà, l'application renvoie l'audio.
+- **Attente.** L'envoi se fait en arrière-plan (`background=true`). L'application garde l'identifiant de la tâche et suit son avancement. Elle peut être fermée pendant ce temps : elle reprend le suivi à sa réouverture. dictee garde le résultat 24 heures ; au-delà, l'application renvoie l'audio.
 - **Locuteurs.** Le serveur les nomme A, B, C. L'application n'ajoute, ne fusionne et ne sépare aucun locuteur.
 - **« Moi ».** L'application compare les passages de chaque locuteur aux deux pistes. Elle nomme « Moi » celui qui parle surtout quand le micro est actif et le son du système muet. Sans piste du système, ou en cas de doute, les lettres restent.
 - **Renommage.** L'utilisateur donne un nom à un locuteur une fois, et ce nom s'applique à toute la réunion, au résumé affiché et aux exports. Deux locuteurs peuvent recevoir le même nom.
@@ -214,7 +214,7 @@ L'application connaît deux serveurs, réglés séparément.
 | | Serveur audio | Serveur de texte |
 |---|---|---|
 | **Usage** | Dictées, réunions, imports | Nettoyage et résumé |
-| **Serveur prévu** | dictee | Compatible OpenAI |
+| **Serveur prévu** | dictee, compatible OpenAI | Compatible OpenAI |
 | **Adresse** | URL se terminant par `/v1` | URL se terminant par `/v1` |
 | **Clé** | `Authorization: Bearer` | `Authorization: Bearer` |
 | **Modèles** | `dictee` pour la dictée, `dictee-diarize` pour les réunions | Un pour le nettoyage, un pour le résumé |
@@ -224,14 +224,14 @@ L'application connaît deux serveurs, réglés séparément.
 - **Test de connexion.** Un bouton par serveur vérifie l'adresse, la clé et le modèle. Il distingue un serveur injoignable, une clé refusée et un modèle inconnu. dictee accepte tout nom de modèle et rend alors le texte brut : le test audio envoie donc un court extrait à deux voix, fourni avec l'application, et vérifie que le modèle des réunions renvoie bien des locuteurs.
 - **HTTPS.** Il est obligatoire, sauf pour une adresse locale.
 
-### Autre serveur que dictee
+### Un seul type de serveur audio
 
-Un réglage « Type de serveur » vaut « dictee » ou « Compatible OpenAI ». Dans le second cas :
+dictee parle le protocole d'OpenAI. Plume ne demande donc pas le type du serveur, et traite de la même façon tout serveur audio :
 
-- l'envoi attend la réponse au lieu de passer en arrière-plan ;
+- l'envoi d'une réunion demande toujours l'arrière-plan ; si le serveur répond directement par le résultat, l'application l'utilise tel quel ;
 - la demande utilise `response_format=diarized_json`, et l'application fabrique le VTT à partir des passages reçus ;
 - une réponse sans locuteurs donne une transcription sans noms, signalée comme telle ;
-- la durée et la taille maximales par envoi se règlent, car elles changent selon le serveur.
+- la durée et la taille maximales par envoi sont celles de dictee (section 4.4) et ne se règlent pas.
 
 ## 6. Interface
 

@@ -1,9 +1,6 @@
 namespace core
 
 @derive(Copy, std.Eq, std.Show)
-pub enum ServerKind { Dictee, OpenAiCompatible }
-
-@derive(Copy, std.Eq, std.Show)
 pub enum OutputMode { Paste, CopyOnly, HistoryOnly }
 
 @derive(Copy, std.Eq, std.Show)

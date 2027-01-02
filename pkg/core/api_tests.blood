@@ -53,22 +53,23 @@ test "api url des routes" {
 }
 
 test "api classification des statuts" {
-    assert classify_http_status(401u16, "", .Dictee) == .Unauthorized
-    assert classify_http_status(403u16, "", .OpenAiCompatible) == .Unauthorized
-    assert classify_http_status(404u16, "{\"error\":\"not found\"}", .Dictee) == .TaskExpired
-    assert classify_http_status(404u16, "", .OpenAiCompatible) == .ModelUnknown
-    assert classify_http_status(404u16, "model_not_found", .Dictee) == .ModelUnknown
-    assert classify_http_status(400u16, "{\"code\":\"incompatible_response_format\"}", .Dictee) == .IncompatibleFormat
-    assert classify_http_status(400u16, "unknown model foo", .OpenAiCompatible) == .ModelUnknown
-    assert classify_http_status(400u16, "invalid audio", .Dictee) == .FileRejected
-    assert classify_http_status(413u16, "", .Dictee) == .PayloadTooLarge
-    assert classify_http_status(429u16, "", .Dictee) == .RateLimited
-    assert classify_http_status(500u16, "", .Dictee) == .ServerError
-    assert classify_http_status(503u16, "", .Dictee) == .ServerError
-    assert classify_http_status(0u16, "", .Dictee) == .Unreachable
-    assert classify_http_status(200u16, "", .Dictee) == .None
-    assert classify_http_status(204u16, "", .OpenAiCompatible) == .None
-    assert classify_http_status(418u16, "", .Dictee) == .BadRequest
+    assert classify_http_status(401u16, "", false) == .Unauthorized
+    assert classify_http_status(403u16, "", false) == .Unauthorized
+    assert classify_http_status(404u16, "{\"error\":\"not found\"}", true) == .TaskExpired
+    assert classify_http_status(404u16, "404 page not found", false) == .Unreachable
+    assert classify_http_status(404u16, "model_not_found", false) == .ModelUnknown
+    assert classify_http_status(404u16, "model_not_found", true) == .ModelUnknown
+    assert classify_http_status(400u16, "{\"code\":\"incompatible_response_format\"}", false) == .IncompatibleFormat
+    assert classify_http_status(400u16, "unknown model foo", false) == .ModelUnknown
+    assert classify_http_status(400u16, "invalid audio", false) == .FileRejected
+    assert classify_http_status(413u16, "", false) == .PayloadTooLarge
+    assert classify_http_status(429u16, "", false) == .RateLimited
+    assert classify_http_status(500u16, "", false) == .ServerError
+    assert classify_http_status(503u16, "", false) == .ServerError
+    assert classify_http_status(0u16, "", false) == .Unreachable
+    assert classify_http_status(200u16, "", false) == .None
+    assert classify_http_status(204u16, "", false) == .None
+    assert classify_http_status(418u16, "", false) == .BadRequest
 }
 
 test "api retryabilite backoff plafonne et messages francais" {

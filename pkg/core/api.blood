@@ -151,7 +151,8 @@ fn body_mentions_model(body: str) -> bool {
         || std.text.contains(low, "model_unavailable")
 }
 
-pub fn classify_http_status(status: u16, body: str, server: core.ServerKind) -> ErrorKind {
+/// `following_task` est vrai pour le suivi d'une tâche, faux pour un envoi.
+pub fn classify_http_status(status: u16, body: str, following_task: bool) -> ErrorKind {
     if status == 0u16 {
         .Unreachable
     } else if status >= 200u16 && status < 300u16 {
@@ -161,10 +162,11 @@ pub fn classify_http_status(status: u16, body: str, server: core.ServerKind) -> 
     } else if status == 404u16 {
         if body_mentions_model(body) {
             .ModelUnknown
-        } else if server is .OpenAiCompatible {
-            .ModelUnknown
-        } else {
+        } else if following_task {
             .TaskExpired
+        } else {
+            // Un proxy répond 404 quand le serveur audio est arrêté : l'envoi doit repartir à son retour.
+            .Unreachable
         }
     } else if status == 413u16 {
         .PayloadTooLarge

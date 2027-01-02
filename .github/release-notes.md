@@ -1,8 +1,9 @@
 Un seul fichier par système : le `.dmg` pour Mac, le `.msi` pour Windows.
 
-## Nouveautés de la 4.0.8
+## Nouveautés de la 4.0.9
 
-- **Windows** : Plume se connecte aux serveurs pendant que vous parlez, comme sur Mac depuis la 4.0.7. Le texte arrive un peu plus vite après la dictée.
+- **Réglages plus simples** : le choix « Type de serveur » et les limites par envoi disparaissent. Plume ne demande plus que l'adresse, la clé et les modèles du serveur audio.
+- **Serveur audio arrêté** : quand le serveur répond « introuvable », Plume espace ses essais au lieu de renvoyer l'audio chaque seconde. L'envoi repart seul à son retour.
 
 ## Plume pour Windows
 

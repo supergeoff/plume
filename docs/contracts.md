@@ -28,16 +28,15 @@ affine. Pour lire une liste passer `[T]` (tranche) ; pour en rendre une, rendre 
 - Serveur audio dictee : base URL finissant par `/v1`, ex. `https://dictee.example/v1` :
   - `POST <base>/audio/transcriptions` (multipart) : champs `file`, `model` (`dictee` pour une dictée,
     `dictee-diarize` pour une réunion), `response_format` (`json` pour une dictée, `diarized_json` pour une réunion),
-    `background=true` pour une réunion sur type dictee, `language` facultatif.
+    `background=true` pour une réunion, `language` facultatif.
   - Tâche en arrière-plan : réponse `{id:"trn_...", status:"queued"|"in_progress"|"completed"|"failed"|"cancelled",
     progress:0..1, output:..., error:{code,message}, created_at, completed_at, expires_at, duration}`.
   - `GET <base>/audio/transcriptions/<id>?response_format=diarized_json` : même objet ; 404 si inconnue ou expirée.
   - Résultat `diarized_json` : `{"text":"...", "segments":[{"start":0.0,"end":1.2,"speaker":"A","text":"Bonjour."}]}`.
     Les locuteurs sont `A`, `B`, `C` dans l'ordre de leur première prise de parole. `start`/`end` en secondes.
   - Résultat dictée `json` : `{"text":"..."}` (ou `{"text":...}` sans locuteurs).
-  - Compatible OpenAI : `POST <base>/audio/transcriptions`, pas de `background=true`, `response_format=diarized_json`,
-    limites de durée et de taille réglables, et le même format d'objet `diarized_json` (une réponse sans
-    `segments` ou sans `speaker` donne une transcription sans noms, signalée comme telle).
+  - Un serveur qui ignore `background` répond directement par le résultat, et Plume l'utilise tel quel. Une réponse sans
+    `segments` ou sans `speaker` donne une transcription sans noms, signalée comme telle.
   - Erreurs : 401 clé refusée ; 400 fichier rejeté ou `incompatible_response_format` ; 404 tâche inconnue/expirée ;
     413 trop volumineux ; 5xx serveur.
 - Serveur de texte compatible OpenAI : base URL finissant par `/v1` :
@@ -50,7 +49,7 @@ affine. Pour lire une liste passer `[T]` (tranche) ; pour en rendre une, rendre 
 
 ## Cœur (`namespace core`)
 
-`model.blood` est partagé et ne doit pas être modifié par les modules parallèles. Il définit déjà `ServerKind`,
+`model.blood` est partagé et ne doit pas être modifié par les modules parallèles. Il définit déjà
 `OutputMode`, `ShortcutMode`, `Retention`, `TaskStatus`, `Segment`, `Speaker`.
 
 ### `text.blood` (règles)
@@ -175,7 +174,7 @@ affine. Pour lire une liste passer `[T]` (tranche) ; pour en rendre une, rendre 
   la casse), ne journalise jamais la clé.
 - `auth_header_value(raw_key: str) -> str` : `"Bearer " + normalize_key_input(raw_key)`.
 - `TestOutcome` (enum) : `Ok`, `NoSpeakers`, `KeyRefused`, `ModelUnknown`, `Unreachable`, `ServerError`, `BadRequest`.
-- `classify_http_failure(status: u16, body: str, server: core.ServerKind) -> TestOutcome` : 401/403 →
+- `classify_http_failure(status: u16, body: str) -> TestOutcome` : 401/403 →
   `KeyRefused` ; 404 ou message de modèle inconnu (`model_not_found`, `does not exist`, `unknown model`) →
   `ModelUnknown` ; 400 → `BadRequest` ; 5xx → `ServerError` ; sinon `Unreachable` pour 0.
 - `test_outcome_label(o: TestOutcome) -> str` : message français court (`Connecté`, `Clé refusée`, `Modèle inconnu`,
@@ -204,8 +203,7 @@ affine. Pour lire une liste passer `[T]` (tranche) ; pour en rendre une, rendre 
   : intervalles `[début, fin)` en échantillons couvrant tous les échantillons, chaque morceau ≤ `max_seconds`
   (sauf si un seul morceau), coupé dans un silence via `find_split_sample`. Le paramètre taille max (octets) est
   traité par l'appelant qui peut réduire `max_seconds`.
-- `effective_chunk_limits(server_kind: core.ServerKind, max_seconds: u64, max_mb: u64) -> (u64, u64)` : pour
-  `.OpenAiCompatible`, rend `(max(max_seconds, 60), max_mb si > 0 sinon 300)` ; pour `.Dictee`, rend `(7200, 300)`.
+- `PART_MAX_SECONDS` (7200) et `PART_MAX_MB` (300) : limites d'un envoi, celles de dictee.
 - `max_samples_for_bytes(max_mb: u64) -> u64` : `(max_mb * 1024 * 1024) / 2` échantillons s16le, moins une marge
   de 1 % pour l'en-tête FLAC, avec saturation à `u64::MAX` avant la marge.
 - `fits_payload(encoded_bytes: u64, max_mb: u64) -> bool` : vrai si `encoded_bytes <= max_mb * 1024 * 1024`,
@@ -259,8 +257,9 @@ affine. Pour lire une liste passer `[T]` (tranche) ; pour en rendre une, rendre 
 - `multipart_boundary(seed: u64) -> str` : frontière déterministe `----plume-<seed>`.
 - `ErrorKind` (enum) : `None`, `Unreachable`, `Unauthorized`, `ModelUnknown`, `IncompatibleFormat`, `TaskExpired`,
   `FileRejected`, `PayloadTooLarge`, `RateLimited`, `ServerError`, `BadRequest`.
-- `classify_http_status(status: u16, body: str, server: core.ServerKind) -> ErrorKind` : 0 → `Unreachable` ;
-  401/403 → `Unauthorized` ; 404 → `TaskExpired` (contexte tâche) ou `ModelUnknown` si le corps parle de modèle ;
+- `classify_http_status(status: u16, body: str, following_task: bool) -> ErrorKind` : 0 → `Unreachable` ;
+  401/403 → `Unauthorized` ; 404 → `ModelUnknown` si le corps parle de modèle, sinon
+  `TaskExpired` pour le suivi d'une tâche et `Unreachable` pour un envoi (un proxy répond 404 quand le serveur est arrêté) ;
   413 → `PayloadTooLarge` ; 429 → `RateLimited` ; 400 → `IncompatibleFormat` si `incompatible_response_format`,
   sinon `ModelUnknown` si le corps parle de modèle, sinon `FileRejected` ; 5xx → `ServerError` ; 2xx → `None`.
 - `is_retryable(kind: ErrorKind) -> bool` : `Unreachable`, `RateLimited`, `ServerError` → vrai ;
@@ -416,7 +415,7 @@ Réponse `{"id":N,"ok":true,...}` ou `{"id":N,"ok":false,"error":"code","message
   interrupteur « Micro seulement » dans Réglages › Réunions (`setting:toggle:meeting_mic_only`). `start_meeting`
   envoie `system_enabled:false` et crée la réunion avec `has_system:false` quand il est actif ; le changer pendant
   un enregistrement ne modifie pas la session en cours.
-- Parties bornées : `prepare_meeting_parts` applique `effective_chunk_limits`, borne la durée par
+- Parties bornées : `prepare_meeting_parts` applique `PART_MAX_SECONDS` et `PART_MAX_MB`, borne la durée par
   `max_samples_for_bytes(max_b) / 16000` (minimum 60 s), encode avec `chunk_plan` et vérifie `fits_payload`. Une
   partie trop volumineuse est recoupée une fois au milieu d'un silence (ou au milieu de la plage), sinon la réunion
   s'arrête avec `halted: "Partie audio trop volumineuse pour la limite de ${max_b} Mo."`. `clear_part_ranges` puis
