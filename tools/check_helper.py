@@ -142,6 +142,9 @@ def main():
                 break
             threading.Event().wait(0.25)
         check("liste des modèles", r, True, status=200, body=str)
+        if sys.platform == "darwin":
+            check("connexions ouvertes d'avance", h.ask("http.warm", urls=[url]), True)
+            check("connexions, urls absent", h.ask("http.warm"), False, error="bad_request")
         body = {"model": "plume-clean", "messages": [{"role": "system", "content": "Nettoie."}, {"role": "user", "content": "euh déjà"}]}
         b64 = base64.b64encode(json.dumps(body).encode("utf-8")).decode("ascii")
         r = h.ask("http.request", method="POST", url=url + "/chat/completions", headers=head, body_base64=b64, timeout_s=10)

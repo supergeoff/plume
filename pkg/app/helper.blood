@@ -122,6 +122,13 @@ pub fn req_http(
     "${head},\"body_base64\":${jstr(base64_encode(bytes.view_of()))}}"
 }
 
+/// Ouvre d'avance une connexion vers chaque serveur, sans clé ni contenu.
+pub fn req_http_warm(id: u64, urls: [str]) -> str {
+    let quoted: Vec<str> = []
+    for url in urls { quoted.push(jstr(url)) }
+    "${req_head(id, "http.warm")},\"urls\":[${std.text.join(quoted, ",")}]}"
+}
+
 /// Partie de formulaire multipart : soit une valeur texte, soit un fichier.
 pub struct MultipartPart {
     pub name: str = ""
@@ -608,6 +615,7 @@ test "helper base64 et requêtes JSON" {
     assert h.contains("\"body_base64\":\"eyJhIjoxfQ==\"")
     let g = req_http(6u64, "GET", "https://exemple.fr/v1/models", [], "", 10u64)
     assert !g.contains("body_base64")
+    assert req_http_warm(6u64, ["https://a.fr/v1", "https://b.fr/v1"]) == "{\"id\":6,\"cmd\":\"http.warm\",\"urls\":[\"https://a.fr/v1\",\"https://b.fr/v1\"]}"
     let mp = req_http_multipart(7u64, "POST", "https://exemple.fr/v1/audio/transcriptions", [("Authorization", "Bearer x")], "----plume-7", [
         multipart_text("model", "dictee")
         multipart_file("file", "audio.flac", "/tmp/a.flac", "audio/flac")

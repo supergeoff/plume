@@ -350,6 +350,12 @@ static void handleKeychain(NSDictionary *req, id rid, NSString *cmd) {
     self.error = error;
     dispatch_semaphore_signal(self.sem);
 }
+@end
+
+@interface HTTPTrustDelegate : NSObject <NSURLSessionDelegate>
+@end
+
+@implementation HTTPTrustDelegate
 - (void)URLSession:(NSURLSession *)session didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completionHandler {
     if ([challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust]) {
         NSString *host = challenge.protectionSpace.host.lowercaseString;
@@ -383,6 +389,77 @@ static NSString *httpErrorMessage(NSError *err) {
 
 static NSString *mpEscape(NSString *s) {
     return [(s ?: @"") stringByReplacingOccurrencesOfString:@"\"" withString:@"%22"];
+}
+
+static NSURLSession *newHTTPSession(void) {
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.URLCache = nil;
+    cfg.HTTPCookieStorage = nil;
+    cfg.HTTPShouldSetCookies = NO;
+    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    return [NSURLSession sessionWithConfiguration:cfg delegate:[[HTTPTrustDelegate alloc] init] delegateQueue:nil];
+}
+
+// Connexions ouvertes pendant la dictée. Au-delà de ce délai, une connexion a pu mourir sans bruit.
+static const uint64_t kPlumeWarmMs = 300000;
+static NSURLSession *gWarmSession = nil; // protégé par @synchronized([HTTPTrustDelegate class])
+static uint64_t gWarmAtMs = 0;
+
+static NSURLSessionTask *makeHTTPTask(NSURLSession *session, NSURLRequest *urlReq, NSString *uploadPath, NSData *bodyData) {
+    if (uploadPath) return [session uploadTaskWithRequest:urlReq fromFile:[NSURL fileURLWithPath:uploadPath]];
+    if (bodyData) return [session uploadTaskWithRequest:urlReq fromData:bodyData];
+    return [session dataTaskWithRequest:urlReq];
+}
+
+/// Envoie la requête et attend sa fin. Rend nil si le délai est dépassé.
+static HTTPDelegate *runHTTPTask(NSURLRequest *urlReq, NSString *uploadPath, NSData *bodyData, double timeoutS, BOOL allowWarm, BOOL *usedWarm) {
+    HTTPDelegate *delegate = [[HTTPDelegate alloc] init];
+    delegate.sem = dispatch_semaphore_create(0);
+    NSURLSessionTask *task = nil;
+    *usedWarm = NO;
+    if (allowWarm) {
+        @synchronized([HTTPTrustDelegate class]) {
+            if (gWarmSession && nowMs() - gWarmAtMs < kPlumeWarmMs) {
+                task = makeHTTPTask(gWarmSession, urlReq, uploadPath, bodyData);
+                *usedWarm = YES;
+            }
+        }
+    }
+    NSURLSession *own = nil;
+    if (!task) {
+        own = newHTTPSession();
+        task = makeHTTPTask(own, urlReq, uploadPath, bodyData);
+    }
+    task.delegate = delegate;
+    [task resume];
+    long late = dispatch_semaphore_wait(delegate.sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutS * NSEC_PER_SEC)));
+    if (late) [task cancel];
+    [own finishTasksAndInvalidate];
+    return late ? nil : delegate;
+}
+
+/// Ouvre d'avance une connexion par serveur, sans clé ni contenu. N'attend aucune réponse.
+static void handleHTTPWarm(NSDictionary *req, id rid) {
+    id urls = req[@"urls"];
+    if (![urls isKindOfClass:[NSArray class]]) { respondError(rid, @"bad_request", @"urls requis"); return; }
+    NSURLSession *fresh = newHTTPSession();
+    for (id item in (NSArray *)urls) {
+        NSURL *base = [item isKindOfClass:[NSString class]] ? [NSURL URLWithString:item] : nil;
+        NSURL *root = base.host.length ? [NSURL URLWithString:@"/" relativeToURL:base] : nil;
+        if (!root) continue;
+        NSMutableURLRequest *head = [NSMutableURLRequest requestWithURL:root];
+        head.HTTPMethod = @"HEAD";
+        head.timeoutInterval = 10;
+        [[fresh dataTaskWithRequest:head] resume];
+    }
+    NSURLSession *old = nil;
+    @synchronized([HTTPTrustDelegate class]) {
+        old = gWarmSession;
+        gWarmSession = fresh;
+        gWarmAtMs = nowMs();
+    }
+    [old finishTasksAndInvalidate];
+    respondFields(rid, @{});
 }
 
 static void handleHTTPRequest(NSDictionary *req, id rid) {
@@ -491,39 +568,17 @@ static void handleHTTPRequest(NSDictionary *req, id rid) {
         bodyData = decoded;
     }
 
-    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    cfg.URLCache = nil;
-    cfg.HTTPCookieStorage = nil;
-    cfg.HTTPShouldSetCookies = NO;
-    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-    cfg.timeoutIntervalForRequest = timeoutS;
-    cfg.timeoutIntervalForResource = timeoutS;
-
-    HTTPDelegate *delegate = [[HTTPDelegate alloc] init];
-    delegate.sem = dispatch_semaphore_create(0);
-    NSOperationQueue *opq = [[NSOperationQueue alloc] init];
-    opq.maxConcurrentOperationCount = 1;
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:delegate delegateQueue:opq];
-
-    NSURLSessionTask *task = nil;
-    if (tempUploadPath) {
-        task = [session uploadTaskWithRequest:urlReq fromFile:[NSURL fileURLWithPath:tempUploadPath]];
-    } else if (bodyData) {
-        task = [session uploadTaskWithRequest:urlReq fromData:bodyData];
-    } else {
-        task = [session dataTaskWithRequest:urlReq];
+    BOOL usedWarm = NO;
+    HTTPDelegate *delegate = runHTTPTask(urlReq, tempUploadPath, bodyData, timeoutS, YES, &usedWarm);
+    // Le serveur a pu fermer la connexion ouverte d'avance : un seul nouvel essai, sur une connexion neuve.
+    if (usedWarm && delegate.error.code == NSURLErrorNetworkConnectionLost && !delegate.response) {
+        delegate = runHTTPTask(urlReq, tempUploadPath, bodyData, timeoutS, NO, &usedWarm);
     }
-    [task resume];
-
-    long waitResult = dispatch_semaphore_wait(delegate.sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((timeoutS + 10.0) * NSEC_PER_SEC)));
-    if (waitResult != 0) {
-        [session invalidateAndCancel];
-        if (tempUploadPath) unlink(tempUploadPath.UTF8String);
+    if (tempUploadPath) unlink(tempUploadPath.UTF8String);
+    if (!delegate) {
         respondError(rid, @"network", @"Délai dépassé");
         return;
     }
-    [session finishTasksAndInvalidate];
-    if (tempUploadPath) unlink(tempUploadPath.UTF8String);
 
     if (delegate.error && !delegate.response) {
         respondError(rid, @"network", httpErrorMessage(delegate.error));
@@ -3943,6 +3998,12 @@ static void dispatchCommand(NSDictionary *req) {
     }
     if ([cmd isEqualToString:@"target.capture"]) {
         dispatch_async(dispatch_get_main_queue(), ^{ handleTargetCapture(rid); });
+        return;
+    }
+
+    // Traité dans l'ordre des lignes : la requête suivante doit trouver la session ouverte d'avance
+    if ([cmd isEqualToString:@"http.warm"]) {
+        handleHTTPWarm(req, rid);
         return;
     }
 
