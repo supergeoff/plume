@@ -98,6 +98,12 @@ def check_warm(h, drop):
     srv = socket.create_server(("127.0.0.1", 0))
 
     def serve(conn, n):
+        try:
+            answer(conn, n)
+        except OSError:
+            pass  # le helper a coupé sa connexion
+
+    def answer(conn, n):
         with conn, conn.makefile("rb") as f:
             while True:
                 line = f.readline()
