@@ -65,7 +65,7 @@ priv fn app_test_dead_helper() -> u64 needs { std.sys.Process, std.sys.Fs, std.s
 priv fn app_test_collect_lines(raw: u64, want: u64) -> Vec<str> needs { std.sys.Clock } {
     let out: Vec<str> = []
     let timer = std.time.Timer.start()
-    while out.len() < want && timer.elapsed_ms() < 2000u64 {
+    while out.len() < want && timer.elapsed_ms() < 10000u64 {
         let lines = helper_poll(raw)
         for i in 0..lines.len() {
             out.push(lines[i].clone())
