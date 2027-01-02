@@ -1,9 +1,8 @@
 Un seul fichier par système : le `.dmg` pour Mac, le `.msi` pour Windows.
 
-## Nouveautés de la 4.0.9
+## Nouveautés de la 4.0.10
 
-- **Réglages plus simples** : le choix « Type de serveur » et les limites par envoi disparaissent. Plume ne demande plus que l'adresse, la clé et les modèles du serveur audio.
-- **Serveur audio arrêté** : quand le serveur répond « introuvable », Plume espace ses essais au lieu de renvoyer l'audio chaque seconde. L'envoi repart seul à son retour.
+- **Nouvelle base technique** : Plume est désormais construit avec Blood 0.0.30. Aucune fonction ne change.
 
 ## Plume pour Windows
 
