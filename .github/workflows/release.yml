@@ -1,4 +1,4 @@
-name: CI et release
+name: release
 
 # Les tests se jouent pendant le développement. Ils sont rejoués une seule fois ici, au tag v*, avant la publication.
 on:
