@@ -15,6 +15,7 @@ import re
 import ssl
 import sys
 import tempfile
+import socketserver
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1634,6 +1635,11 @@ class FakeHTTPServer(ThreadingHTTPServer):
     def __init__(self, server_address, handler_class, app):
         self.app = app
         super().__init__(server_address, handler_class)
+
+    def server_bind(self):
+        # HTTPServer cherche ici le nom réseau de la machine, ce qui prend plusieurs secondes sous macOS 26.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def build_arg_parser():
